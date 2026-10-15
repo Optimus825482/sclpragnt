@@ -9,6 +9,7 @@ import BottomNav from "./BottomNav";
 import { reconcilePushSubscription } from "../lib/push";
 import UserShell from "./user/UserShell";
 import { useIsUserView } from "../lib/adminView";
+import AssistantWidget from "./AssistantWidget";
 
 const CURRENT_BUILD = process.env.NEXT_PUBLIC_BUILD_ID || "dev";
 
@@ -41,7 +42,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   if (userView && !embeddedAnalysis) {
-    return <UserShell>{children}</UserShell>;
+    return (
+      <>
+        <UserShell>{children}</UserShell>
+        <AssistantWidget />
+      </>
+    );
   }
   if (embeddedAnalysis) {
     return <main className="min-h-screen overflow-y-auto"><div className="content-shell">{children}</div></main>;
@@ -55,6 +61,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       </main>
       <BottomNav />
       <RadarAlertModal />
+      <AssistantWidget />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 /* Asistan / Chat sayfası — sade, mobil öncelikli, temaya uyumlu.
    Renkler değişkenlerden gelir: koyu tema varsayılan, [data-theme="light"] (kullanıcı arayüzü) üzerine yazar. */
-.asst-page {
+.asst-page, .asst-fab, .asst-panel {
+  --a-bg: #0b1220;
   --a-surface: #0f172a;
   --a-surface-2: #131f38;
   --a-border: #22304d;
@@ -12,6 +13,8 @@
   --a-user-bg: rgb(52 211 153 / .14);
   --a-danger: #f87171;
   --a-warn: #fbbf24;
+}
+.asst-page {
   --asst-offset: 8.25rem; /* yönetici kabuğu: üst bar + içerik boşlukları */
   display: flex;
   flex-direction: column;
@@ -22,7 +25,8 @@
   color: var(--a-text);
   font-family: var(--font-sans), system-ui, sans-serif;
 }
-[data-theme="light"] .asst-page {
+[data-theme="light"] .asst-page, [data-theme="light"] .asst-fab, [data-theme="light"] .asst-panel {
+  --a-bg: #f5f7fb;
   --a-surface: #ffffff;
   --a-surface-2: #f5f7fb;
   --a-border: #e3e8f2;
@@ -34,9 +38,9 @@
   --a-user-bg: #e4f5ec;
   --a-danger: #b42335;
   --a-warn: #8a5a00;
-  /* Kullanıcı kabuğu: pt-4 + pb-8 (masaüstü, üstte ~3.3rem menü) */
-  --asst-offset: 7.75rem;
 }
+/* Kullanıcı kabuğu: pt-4 + pb-8 (masaüstü, üstte ~3.3rem menü) */
+[data-theme="light"] .asst-page { --asst-offset: 7.75rem; }
 @media (max-width: 767px) {
   /* Yönetici kabuğu mobil: üst bar + sabit alt menü */
   .asst-page { --asst-offset: calc(10.5rem + env(safe-area-inset-bottom)); }
@@ -164,7 +168,7 @@
 .asst-voice-text em { color: var(--a-muted); }
 
 /* Yönetici ayrıntı paneli */
-.asst-sheet-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-end; justify-content: center; background: rgb(2 6 23 / .55); }
+.asst-sheet-backdrop { position: fixed; inset: 0; z-index: 120; display: flex; align-items: flex-end; justify-content: center; background: rgb(2 6 23 / .55); }
 .asst-sheet { width: 100%; max-height: 82dvh; overflow-y: auto; padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom)); border: 1px solid var(--a-border); border-radius: 1.2rem 1.2rem 0 0; background: var(--a-surface); color: var(--a-text); outline: none; }
 @media (min-width: 768px) {
   .asst-sheet-backdrop { align-items: stretch; justify-content: flex-end; }
@@ -187,3 +191,19 @@
 @media (prefers-reduced-motion: reduce) {
   .asst-page *, .asst-sheet, .asst-sheet-backdrop { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Her sayfada açılan yüzen asistan */
+.asst-fab { position: fixed; right: 1rem; bottom: calc(6rem + env(safe-area-inset-bottom)); z-index: 70; display: inline-flex; align-items: center; gap: .5rem; min-height: 3rem; padding: 0 1.1rem; border: 0; border-radius: 999px; background: var(--a-accent); color: var(--a-accent-ink); font: 600 .9rem/1 var(--font-sans), system-ui, sans-serif; box-shadow: 0 8px 24px rgb(2 6 23 / .35); cursor: pointer; transition: transform .15s, filter .15s; }
+.asst-fab:hover { filter: brightness(1.06); transform: translateY(-1px); }
+.asst-fab:focus-visible { outline: 2px solid var(--a-text); outline-offset: 3px; }
+.asst-panel { display: none; position: fixed; inset: 0; z-index: 90; flex-direction: column; padding: calc(.75rem + env(safe-area-inset-top)) .75rem calc(.75rem + env(safe-area-inset-bottom)); background: var(--a-bg); color: var(--a-text); }
+.asst-panel.open { display: flex; }
+.asst-loading { margin: auto; color: var(--a-muted); font-size: .9rem; }
+.asst-page.embedded { flex: 1 1 auto; width: 100%; min-width: 0; height: auto; max-width: none; min-height: 0; margin: 0; }
+html.asst-open body { overflow: hidden; }
+@media (min-width: 768px) {
+  .asst-fab { right: 1.25rem; bottom: 1.25rem; }
+  .asst-panel { inset: auto 1.25rem 1.25rem auto; width: 27rem; height: min(42rem, calc(100dvh - 2.5rem)); padding: .75rem; border: 1px solid var(--a-border); border-radius: 1.2rem; box-shadow: 0 20px 60px rgb(2 6 23 / .45); }
+  html.asst-open body { overflow: auto; }
+}
+@media (prefers-reduced-motion: reduce) { .asst-fab { transition: none; } }
