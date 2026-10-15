@@ -42,9 +42,13 @@ describe("confidenceBadge", () => {
 });
 
 describe("visibleMenu / isUserRole", () => {
-  it("varsayılan 8 öğe", () =>
+  it("varsayılan 9 öğe (asistan ana sayfadan hemen sonra)", () =>
     expect(visibleMenu([]).map((m) => m.id)).toEqual(
-      ["home", "notifications", "radar", "portfolio", "charts", "reports", "profile", "settings"]));
+      ["home", "assistant", "notifications", "radar", "portfolio", "charts", "reports", "profile", "settings"]));
+  it("asistan gizlenebilir ama varsayılanda görünür ve alt menünün ilk 4'ünde", () => {
+    expect(visibleMenu([]).slice(0, 4).map((m) => m.id)).toContain("assistant");
+    expect(visibleMenu(["assistant"]).some((m) => m.id === "assistant")).toBe(false);
+  });
   it("gizlenir", () => expect(visibleMenu(["charts"]).some((m) => m.id === "charts")).toBe(false));
   it("kilitliler gizlenemez", () => {
     const ids = visibleMenu(["home", "settings"]).map((m) => m.id);

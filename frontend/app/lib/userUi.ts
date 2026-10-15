@@ -42,6 +42,7 @@ export type MenuItem = { id: string; href: string; label: string; icon: string; 
 /** Kimlikler backend `app/ui_prefs.py` MENU_IDS ile AYNIDIR. */
 export const MENU_ITEMS: readonly MenuItem[] = [
   { id: "home", href: "/", label: "Ana sayfa", icon: "🏠", locked: true },
+  { id: "assistant", href: "/chat", label: "Asistan", icon: "💬" },
   { id: "notifications", href: "/notifications", label: "Bildirimler", icon: "🔔" },
   { id: "radar", href: "/monitoring", label: "Radar", icon: "📡" },
   { id: "portfolio", href: "/portfolio", label: "Portföy", icon: "💼" },

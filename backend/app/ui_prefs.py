@@ -1,7 +1,7 @@
 """Kullanıcı menü tercihleri — doğrulama (saf). Kimlikler frontend `MENU_ITEMS` ile AYNIDIR."""
 
 MENU_IDS: tuple[str, ...] = (
-    "home", "notifications", "radar", "portfolio", "charts", "reports", "profile", "settings")
+    "home", "assistant", "notifications", "radar", "portfolio", "charts", "reports", "profile", "settings")
 LOCKED_IDS: frozenset[str] = frozenset({"home", "settings"})
 
 

@@ -1,18 +1,17 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, apiRequest, getJSON } from "../lib/api";
 import { toMs } from "../lib/format";
 import { inspectTtsSettings, TTS_PERSIST_WARNING } from "../lib/ttsSettings";
 import { useVisibleInterval } from "../lib/useVisibleInterval";
+import { useModalA11y } from "../lib/useModalA11y";
 import MarkdownMessage from "../components/MarkdownMessage";
 import SymbolLink from "../components/SymbolLink";
 import { streamChat, numOrNull } from "../lib/streamChat";
 import { useLiveMessages } from "../lib/liveSocket";
 import Link from "next/link";
-import { Badge, Button, Card } from "../components/ui";
 import { useAuth } from "../lib/auth";
-import AppLoader from "../components/AppLoader";
 
 type ScoutCandidate = {
   symbol: string;
@@ -52,6 +51,8 @@ type Message = {
   content: string;
   scout?: ScoutResult;
   time?: string;
+  /** Karşılama mesajı: metin kullanıcının adıyla çizim anında üretilir. */
+  welcome?: boolean;
 };
 
 type Skill = { id: string; name: string; description: string; enabled: boolean };
@@ -98,6 +99,24 @@ const TOOL_GROUPS: readonly [string, readonly string[]][] = [
     ],
   ],
   [
+    // Asistan analiz yaparken kullanan tahmin, türev, makro, haber ve dış veri
+    // araçları. Sunucu bunları her zaman açık tutar; liste yalnız arayüz tutarlılığı içindir.
+    "Analiz Motorları ve Dış Veri",
+    [
+      "get_orderbook_pressure",
+      "get_master_surge_prediction",
+      "get_ml_price_forecast",
+      "get_surge_learning_bias",
+      "get_derivatives_intel",
+      "get_macro_market_sentiment",
+      "get_crypto_news_catalysts",
+      "get_symbol_recent_outcomes",
+      "get_coin_fundamentals",
+      "get_global_crypto_market",
+      "get_global_price_check",
+    ],
+  ],
+  [
     "Sistem & Hesap",
     [
       "get_auto_paper_status",
@@ -130,41 +149,55 @@ const TOOL_GROUPS: readonly [string, readonly string[]][] = [
 
 const ALL_TOOLS = TOOL_GROUPS.flatMap(([, names]) => names);
 
-const QUICK_PROMPTS = [
+type Suggestion = { icon: string; title: string; hint: string; prompt?: string; prefill?: string };
+
+/** Sade dille yazılmış başlangıç önerileri (teknik terim yok). */
+const SUGGESTIONS: readonly Suggestion[] = [
   {
     icon: "📈",
-    label: "Piyasa Özeti & Trendler",
-    prompt: "Binance TR piyasasındaki güncel görünümü, güçlü yükseliş trendinde olan sembolleri ve genel piyasa yapısını bir trader gözüyle özetle.",
+    title: "Piyasa nasıl?",
+    hint: "Genel görünüm ve öne çıkan coinler",
+    prompt: "Binance TR piyasasının güncel durumunu, öne çıkan coinleri ve genel yönü sade bir dille özetler misin?",
   },
   {
     icon: "⚡",
-    label: "Hacim & Momentum Liderleri",
-    prompt: "Şu anda en belirgin hacim artışı ve momentum gösteren TRY işlem çiftleri hangileri? Destek/direnç seviyeleriyle açıkla.",
+    title: "Hızlı yükselenler",
+    hint: "Şu an en çok hareket eden coinler",
+    prompt: "Şu anda en hızlı yükselen ve alım ilgisi artan TRY çiftleri hangileri? Nedenini ve dikkat edilecek seviyeleri kısaca anlat.",
   },
   {
-    icon: "🎯",
-    label: "Kritik Destek & Dirençler",
-    prompt: "BTC/TRY ve piyasayı sürükleyen coinlerdeki kritik destek, direnç ve olası kırılım seviyeleri nerelerde?",
+    icon: "🔍",
+    title: "Bir coini incele",
+    hint: "Örn. INIT, BTC, SOL",
+    prefill: "için kısa vadeli analiz yapar mısın? Şu an ne oluyor, bundan sonra ne olabilir?",
   },
   {
     icon: "🛡️",
-    label: "Risk & İptal Seviyeleri",
-    prompt: "Potansiyel işlem senaryolarını risk/kazanç (R:R) ve geçersizlik (invalidation) seviyeleri açısından değerlendir.",
+    title: "Risk nerede?",
+    hint: "Dikkat edilecek durumlar",
+    prompt: "Şu an piyasada dikkat etmem gereken riskler neler? Bitcoin'in yönü ve genel ruh hali nasıl?",
+  },
+  {
+    icon: "💼",
+    title: "Portföyüm",
+    hint: "Açık pozisyonlar ve durum",
+    prompt: "Paper portföyümün ve açık pozisyonlarımın durumunu sade bir dille özetler misin?",
   },
   {
     icon: "📊",
-    label: "Strateji İstatistikleri",
-    prompt: "Aktif bot stratejilerinin net PnL, başarı oranı ve genel performans durumunu özetle.",
+    title: "Sistem nasıl gidiyor?",
+    hint: "Stratejilerin genel performansı",
+    prompt: "Aktif stratejilerin genel performansını ve başarı oranını sade bir dille özetler misin?",
   },
 ] as const;
 
-const starter: Message[] = [
-  {
-    role: "assistant",
-    content: "Hazır. Binance TR piyasası, trend yönü, kritik seviyeler veya strateji analizi hakkında ne araştırmak istersin?",
-    time: "Şimdi",
-  },
-];
+const LEGACY_STARTER =
+  "Hazır. Binance TR piyasası, trend yönü, kritik seviyeler veya strateji analizi hakkında ne araştırmak istersin?";
+
+const starter: Message[] = [{ role: "assistant", content: "", welcome: true, time: "Şimdi" }];
+
+const isWelcomeMessage = (message: Message | undefined, index: number) =>
+  index === 0 && message?.role === "assistant" && (message.welcome === true || message.content === LEGACY_STARTER);
 
 const CHAT_STORAGE_KEY = "scalperagent:chat:main:v1";
 const CHAT_SESSION_KEY = "scalperagent:chat:session:v1";
@@ -190,68 +223,71 @@ const fmtScoutPrice = (value: number | null | undefined) =>
         : Number(value).toFixed(6)
     : "—";
 
-function UpsideScoutCard({ scout }: { scout: ScoutResult }) {
+function AssistantIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3l1.9 4.7L18.6 9.6l-4.7 1.9L12 16.2l-1.9-4.7L5.4 9.6l4.7-1.9L12 3z" />
+      <path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2z" />
+    </svg>
+  );
+}
+
+function UpsideScoutCard({ scout, isAdmin }: { scout: ScoutResult; isAdmin: boolean }) {
   const candidates = scout.candidates || [];
   if (!candidates.length && !scout.symbols.length) return null;
   return (
-    <div className="card mb-3 border-emerald-500/30 bg-emerald-950/20 p-3 text-xs font-mono">
-      <div className="flex items-center justify-between gap-2 border-b border-bunker-700/60 pb-2">
-        <span className="font-bold text-neon-green flex items-center gap-1.5">
-          <span>🎯</span>
-          <span>EN HIZLI YÜKSELİŞ TESPİTLERİ (5DK + 15DK HARMAN)</span>
-        </span>
-        {scout.generated_at && (
-          <span className="text-[10px] text-bunker-muted">
-            {new Date(toMs(scout.generated_at)).toLocaleTimeString("tr-TR")}
+    <div className="asst-scout">
+      <h4>
+        En hızlı yükselen adaylar
+        {scout.generated_at ? (
+          <span style={{ fontWeight: 400, marginLeft: ".4rem", color: "var(--a-muted)" }}>
+            · {new Date(toMs(scout.generated_at)).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })}
           </span>
-        )}
-      </div>
-      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        ) : null}
+      </h4>
+      <div className="asst-scout-grid">
         {candidates.map((candidate) => {
           const m5 = candidate.profiles?.["5m"];
           const m15 = candidate.profiles?.["15m"];
           return (
-            <div
-              key={candidate.symbol}
-              className="rounded border border-bunker-700/80 bg-bunker-900/60 p-2 text-[11px]"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-white">
-                  <SymbolLink symbol={candidate.symbol} />
+            <div key={candidate.symbol} className="asst-scout-item">
+              <div className="row">
+                <SymbolLink symbol={candidate.symbol} />
+                <span className="asst-pos">{Number(candidate.upside_rank || 0).toFixed(1)} puan</span>
+              </div>
+              <div className="row">
+                <span>Fiyat</span>
+                <span>₺{fmtScoutPrice(candidate.current_price)}</span>
+              </div>
+              <div className="row">
+                <span>Beklenen artış</span>
+                <span>+%{Number(candidate.target_pct || 0).toFixed(2)}</span>
+              </div>
+              <div className="row">
+                <span>5 dk / 15 dk</span>
+                <span>
+                  {m5 ? `+%${Number(m5.target_pct || 0).toFixed(1)}` : "—"} / {m15 ? `+%${Number(m15.target_pct || 0).toFixed(1)}` : "—"}
                 </span>
-                <span className="rounded bg-neon-green/10 px-1.5 py-0.5 text-neon-green font-bold">
-                  {Number(candidate.upside_rank || 0).toFixed(1)} puan
-                </span>
               </div>
-              <div className="mt-1 flex items-center justify-between text-bunker-muted">
-                <span>Anlık: ₺{fmtScoutPrice(candidate.current_price)}</span>
-                <span>Hedef: +%{Number(candidate.target_pct || 0).toFixed(2)}</span>
-              </div>
-              <div className="mt-1 flex items-center justify-between text-[10px] text-bunker-muted">
-                <span>5dk: {m5 ? `+%{${Number(m5.target_pct || 0).toFixed(1)}}` : "—"}</span>
-                <span>15dk: {m15 ? `+%{${Number(m15.target_pct || 0).toFixed(1)}}` : "—"}</span>
-                <span>Hız: {Number(candidate.velocity_score || 0).toFixed(1)}</span>
-              </div>
-              {candidate.ml_hit_probability != null && (
-                <div className="mt-1 text-[10px] text-emerald-400/90">
-                  ML olasılık: %{(Number(candidate.ml_hit_probability) * 100).toFixed(1)}
-                  {candidate.ml_target_pct != null ? ` (hedef +%${Number(candidate.ml_target_pct).toFixed(2)})` : ""}
+              {isAdmin && candidate.ml_hit_probability != null && (
+                <div className="row">
+                  <span>ML olasılık</span>
+                  <span>%{(Number(candidate.ml_hit_probability) * 100).toFixed(1)}</span>
                 </div>
               )}
             </div>
           );
         })}
       </div>
-      <p className="text-[10px] text-bunker-muted mt-2">
-        Sembol adına tıklayınca M1 grafiği açılır · 5dk-%2 ve 15dk-%3 hız profilleri harmanlandı ·{" "}
-        {scout.journal_saved ?? candidates.length} tahmin journal&apos;a kaydedildi.
-      </p>
+      <small>Coin adına dokununca grafik açılır. Bu yalnızca bir tarama sonucudur, kesin sonuç değildir.</small>
     </div>
   );
 }
 
 function ChatPageInner() {
   const { username, role } = useAuth();
+  const isAdmin = role === "admin";
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [messages, setMessages] = useState<Message[]>(starter);
   const [input, setInput] = useState("");
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -513,7 +549,7 @@ function ChatPageInner() {
   }, []);
 
   useEffect(() => {
-    if (!chatSettingsReady.current) return;
+    if (!chatSettingsReady.current || !isAdmin) return;
     const timer = window.setTimeout(() => {
       apiRequest(`${API_BASE}/api/llm/chat-settings`, {
         method: "PUT",
@@ -534,18 +570,20 @@ function ChatPageInner() {
         .catch((e) => { console.error("chat-settings otomatik kaydı başarısız:", e); setChatSettingsSaveFailed(true); window.setTimeout(() => setChatSettingsSaveFailed(false), 4000); });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [activeTools, activeSkills, ttsRate, ttsPitch]);
+  }, [activeTools, activeSkills, ttsRate, ttsPitch, isAdmin]);
 
   // Sekme gizliyken yapılan yoklama anlamsız (veri zaten görünmüyor) ve pil/CPU
   // israfıdır → repo standardı `useVisibleInterval`. İlk yükleme ayrıca
   // effect ile tetiklenir (hook yalnız periyodik döngüyü kurar).
   const loadToolLogs = useCallback(() => {
+    if (!isAdmin) return;
     getJSON<{ logs?: ToolLog[] }>("/api/llm/tool-logs?limit=24")
       .then((data) => setLogs(data.logs || []))
       .catch(() => undefined);
-  }, []);
+  }, [isAdmin]);
 
   const loadSidePanels = useCallback(() => {
+    if (!isAdmin) return;
     Promise.all([
       getJSON<{ evaluations?: AgentEvaluation[] }>("/api/llm/evaluations?limit=8"),
       getJSON<{ instincts?: unknown[] }>("/api/llm/instincts?status=active&limit=6"),
@@ -559,7 +597,7 @@ function ChatPageInner() {
       // Promise.all: biri reddederse diğerleri de düşer. Bileşenler null-korumalı
       // olduğu için mevcut veri korunur; en kötü ihtimalle liste eski kalır.
       .catch(() => undefined);
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => { loadToolLogs(); }, [loadToolLogs]);
   useVisibleInterval(loadToolLogs, 3000);
@@ -613,12 +651,13 @@ function ChatPageInner() {
     };
   }, []);
   useEffect(() => {
-    if (stickToBottomRef.current)
+    // Karşılama ekranında (tek mesaj) en üstte kal; yalnız konuşma başlayınca alta yapış.
+    if (stickToBottomRef.current && messages.length > 1)
       endRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
   }, [messages, busy]);
 
   useLiveMessages((msg: any) => {
-    if (msg.type !== "model_activity") return;
+    if (msg.type !== "model_activity" || !isAdmin) return;
     const d = msg.data || {};
     const text: string = typeof d.summary === "string" && d.summary
       ? d.summary
@@ -666,7 +705,7 @@ function ChatPageInner() {
           session_id: sessionId,
           username: username,
           user_role: role || "user",
-          plain_turkish: true,
+          plain_turkish: !isAdmin,
           max_tokens: 4096,
         },
         {
@@ -801,498 +840,293 @@ function ChatPageInner() {
         ? "warning"
         : "normal";
 
+  const pickSuggestion = (item: Suggestion) => {
+    if (busy) return;
+    if (item.prompt) {
+      void sendMessage(item.prompt);
+      return;
+    }
+    setInput(` ${item.prefill || ""}`);
+    window.setTimeout(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(0, 0);
+    }, 0);
+  };
+
+  const sheetA11y = useModalA11y(controlsOpen, () => setControlsOpen(false), "Teknik ayrıntılar");
+  const welcomeOnly = messages.length <= 1 && isWelcomeMessage(messages[0], 0);
+  const greetingName = username ? username : "";
+  const lastMessage = messages[messages.length - 1];
+  const waitingFirstToken = busy && lastMessage?.role === "assistant" && !lastMessage.content;
+  const canSend = !!input.trim() && !busy;
+
   return (
-    <div className="chat-page">
-      <div className="chat-layout">
-        <Card className="chat-conversation">
-          {/* Üst Başlık & Kontrol Çubuğu */}
-          <div className="chat-top-bar flex flex-wrap items-center justify-between gap-2 pb-3 mb-2 border-b border-bunker-800">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-base">
-                💬
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h1 className="font-mono text-sm font-bold text-white tracking-wide">
-                    CHAT MERKEZİ
-                  </h1>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${role === "admin" ? "bg-purple-500/20 text-purple-300 border border-purple-500/40" : "bg-emerald-500/20 text-neon-green border border-emerald-500/40"}`}>
-                    {role === "admin" ? "🛡️ YÖNETİCİ" : "📈 UZMAN TRADER"}
-                  </span>
-                  <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-mono text-bunker-muted">
-                    <span className={`w-1.5 h-1.5 rounded-full ${busy ? "bg-amber-400 animate-ping" : "bg-neon-green"}`} />
-                    {busy ? "YANITLANIYOR" : "HAZIR"}
-                  </span>
-                </div>
-                <p className="text-[11px] text-bunker-muted">
-                  {username ? `${username} ile aktif sohbet · ` : ""}Canlı Binance TR piyasa analizi
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 sm:gap-2">
-              <span className={`chat-context-meter text-[11px] font-mono px-2 py-1 rounded bg-black/40 border border-bunker-800 ${contextTone}`}>
-                {Math.min(100, contextRatio * 100).toFixed(1)}% hafıza
-              </span>
-              <Button variant="secondary" onClick={startNewChat} className="text-xs px-2.5 py-1.5 font-mono">
-                ＋ YENİ SOHBET
-              </Button>
-              <button
-                type="button"
-                onClick={() => setControlsOpen((v) => !v)}
-                className="ui-button ui-button-secondary text-xs px-2.5 py-1.5 flex items-center gap-1 font-mono md:hidden"
-                title="Model Akışını Aç/Kapat"
-              >
-                <span>⚡</span>
-                <span>AKIŞ</span>
-                {activities.length > 0 && (
-                  <span className="w-4 h-4 rounded-full bg-emerald-500/30 text-neon-green text-[9px] flex items-center justify-center font-bold">
-                    {Math.min(activities.length, 99)}
-                  </span>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {contextTone !== "normal" && (
-            <div className={`chat-context-alert ${contextTone} mb-2`} role="status">
-              <span>
-                {contextTone === "critical"
-                  ? "Context penceresi dolmaya çok yakın. Yeni sohbet başlatmanız önerilir."
-                  : "Sohbet context penceresinin %80'ini geçti."}
-              </span>
-              <span>
-                ~{contextTokens.toLocaleString("tr-TR")} / {CONTEXT_WINDOW_TOKENS.toLocaleString("tr-TR")} token
-              </span>
-            </div>
+    <div className="asst-page">
+      <header className="asst-header">
+        <div className="asst-avatar" aria-hidden="true"><AssistantIcon /></div>
+        <div className="asst-head-text">
+          <h1>Asistan</h1>
+          <p className="asst-sub">
+            <span className={`asst-dot ${busy ? "busy" : ""}`} aria-hidden="true" />
+            <span>{busy ? "Yanıt hazırlanıyor…" : "Canlı piyasa asistanı"}</span>
+          </p>
+        </div>
+        <div className="asst-head-actions">
+          {isAdmin && (
+            <button type="button" className={`asst-btn ghost ${controlsOpen ? "active" : ""}`} onClick={() => setControlsOpen(true)} aria-haspopup="dialog">
+              Ayrıntılar{activities.length > 0 ? ` (${Math.min(activities.length, 99)})` : ""}
+            </button>
           )}
+          <button type="button" className="asst-btn" onClick={startNewChat}>
+            Yeni sohbet
+          </button>
+        </div>
+      </header>
 
-          {/* Mesaj Akışı */}
-          <div className="chat-messages flex-1 overflow-y-auto space-y-3 p-1">
-            {messages.length <= 1 && (
-              <div className="chat-welcome-card card border-bunker-700/60 bg-gradient-to-br from-bunker-900/90 via-bunker-950/80 to-emerald-950/20 p-4 sm:p-5 shadow-xl mb-3">
-                <div className="flex items-center gap-3 mb-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-xl">
-                    📈
-                  </div>
-                  <div>
-                    <h2 className="text-white font-mono font-bold text-sm sm:text-base flex items-center gap-2">
-                      SCALPER AI <span className="text-xs px-2 py-0.5 rounded bg-emerald-500/20 text-neon-green border border-emerald-500/40">{role === "admin" ? "YÖNETİCİ MODU" : "UZMAN TRADER MODU"}</span>
-                    </h2>
-                    <p className="text-xs text-bunker-muted">
-                      {username ? `Hoş geldin ${username}! ` : ""}Canlı Binance TR piyasa yönü, teknik seviyeler ve risk yönetimi için hazır.
-                    </p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-3 border-t border-bunker-800/80 text-xs">
-                  <div className="flex items-start gap-2 text-bunker-muted">
-                    <span className="text-neon-green font-bold">✓</span>
-                    <span>Kapanmış mumlarla teyitli destek, direnç ve kırılım analizleri</span>
-                  </div>
-                  <div className="flex items-start gap-2 text-bunker-muted">
-                    <span className="text-neon-green font-bold">✓</span>
-                    <span>Hacim patlamaları, hız avcısı ve momentum tespitleri</span>
-                  </div>
-                  <div className="flex items-start gap-2 text-bunker-muted">
-                    <span className="text-neon-green font-bold">✓</span>
-                    <span>Net risk/ödül oranı, stop seviyeleri ve senaryo planları</span>
-                  </div>
-                  <div className="flex items-start gap-2 text-bunker-muted">
-                    <span className="text-neon-green font-bold">✓</span>
-                    <span>Mikrofon simgesine (🎙️) basarak sesli soru gönderebilirsiniz</span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {messages.map((message, index) => {
-              const isUser = message.role === "user";
-              return (
-                <div
-                  key={index}
-                  className={`chat-message group flex gap-2.5 ${isUser ? "justify-end" : "justify-start"}`}
-                >
-                  {!isUser && (
-                    <div className="chat-avatar shrink-0 w-8 h-8 rounded-xl bg-bunker-800 border border-emerald-500/40 text-neon-green flex items-center justify-center font-mono text-xs font-bold shadow-md">
-                      AI
-                    </div>
-                  )}
-
-                  <div className={`chat-bubble-container max-w-[92%] sm:max-w-[85%] flex flex-col ${isUser ? "items-end" : "items-start"}`}>
-                    <div className="flex items-center gap-2 mb-1 px-1 text-[11px] font-mono text-bunker-muted">
-                      <span className="font-semibold text-slate-300">
-                        {isUser ? `SİZ ${username ? `(${username})` : ""}` : `Scalper ${role === "admin" ? "· Yönetici" : "· Uzman Trader"}`}
-                      </span>
-                      {message.time && <span>{message.time}</span>}
-                    </div>
-
-                    <div
-                      className={`chat-bubble rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-lg ${
-                        isUser
-                          ? "bg-gradient-to-br from-emerald-950/40 to-bunker-900 border border-emerald-500/30 text-emerald-100 rounded-tr-sm"
-                          : "bg-bunker-900/95 border border-bunker-700/70 text-slate-200 rounded-tl-sm"
-                      }`}
-                    >
-                      {message.scout ? (
-                        <div className="space-y-2.5">
-                          <UpsideScoutCard scout={message.scout} />
-                          {message.content && <MarkdownMessage content={message.content} />}
-                        </div>
-                      ) : (
-                        <MarkdownMessage content={message.content} />
-                      )}
-
-                      {!isUser && message.content && (
-                        <div className="flex items-center justify-end gap-1.5 mt-2.5 pt-2 border-t border-bunker-800/80 text-xs">
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(message.content, index)}
-                            className="chat-action-btn"
-                            title="Metni Kopyala"
-                          >
-                            <span>{copiedIndex === index ? "✓" : "📋"}</span>
-                            <span>{copiedIndex === index ? "Kopyalandı" : "Kopyala"}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => speakingIndex === index ? stopSpeaking() : void speak(message.content, index)}
-                            className={`chat-action-btn ${speakingIndex === index ? "text-neon-green border-emerald-500/50 bg-emerald-500/10" : ""}`}
-                            title={speakingIndex === index ? "Seslendirmeyi Durdur" : "Seslendir"}
-                          >
-                            <span>{speakingIndex === index ? "⏹" : "🔊"}</span>
-                            <span>{speakingIndex === index ? "Durdur" : "Dinle"}</span>
-                          </button>
-                        </div>
-                      )}
-                      {isUser && (
-                        <div className="flex items-center justify-end mt-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(message.content, index)}
-                            className="chat-action-btn text-[10px] py-0.5"
-                            title="Mesajı Kopyala"
-                          >
-                            <span>{copiedIndex === index ? "✓" : "📋"}</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {isUser && (
-                    <div className="chat-avatar shrink-0 w-8 h-8 rounded-xl bg-emerald-500 text-black flex items-center justify-center font-mono text-xs font-bold shadow-md">
-                      {username ? username.slice(0, 2).toUpperCase() : "SİZ"}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-
-            {busy && (
-              <div className="my-3 transition-all duration-300">
-                <AppLoader
-                  variant="card"
-                  label="SCALPER AI YANITI HAZIRLANIYOR…"
-                  sublabel="Piyasa verileri, teknik seviyeler ve emir defteri derinliği analiz ediliyor"
-                  className="!p-6 !bg-bunker-900/80 border-emerald-500/30"
-                />
-              </div>
-            )}
-
-            {livePriceWatch && (
-              <div className="chat-price-watch mb-2" role="status" aria-live="polite">
-                <div>
-                  <p className="eyebrow">CANLI FİYAT TAKİBİ · {livePriceWatch.symbol}</p>
-                  <strong>
-                    {Number.isFinite(livePriceWatch.price)
-                      ? `₺${livePriceWatch.price?.toLocaleString("tr-TR", { maximumFractionDigits: 8 })}`
-                      : "Bağlanıyor…"}
-                  </strong>
-                  <span className={livePriceWatch.changePct == null || !Number.isFinite(livePriceWatch.changePct) ? "text-bunker-muted" : livePriceWatch.changePct >= 0 ? "text-neon-green" : "text-neon-red"}>
-                    {Number.isFinite(livePriceWatch.changePct) ? `%${(livePriceWatch.changePct || 0) >= 0 ? "+" : ""}${livePriceWatch.changePct?.toFixed(3)}` : ""}
+      <div className="asst-scroll" role="log" aria-live="polite" aria-label="Sohbet">
+        {welcomeOnly ? (
+          <section className="asst-hero">
+            <div className="asst-avatar" aria-hidden="true"><AssistantIcon size={26} /></div>
+            <h2>{greetingName ? `Merhaba ${greetingName}` : "Merhaba"}</h2>
+            <p>
+              Piyasayı birlikte inceleyelim. Bir konu seçin ya da merak ettiğiniz coini yazın.
+              Analizde uygulamadaki tüm sistemleri ve gerekirse dış piyasa verilerini kullanırım.
+            </p>
+            <div className="asst-suggest">
+              {SUGGESTIONS.map((item) => (
+                <button key={item.title} type="button" className="asst-suggest-card" onClick={() => pickSuggestion(item)} disabled={busy}>
+                  <span className="ico" aria-hidden="true">{item.icon}</span>
+                  <span>
+                    <strong>{item.title}</strong>
+                    <small>{item.hint}</small>
                   </span>
-                </div>
-                <div className="chat-price-watch-range">
-                  <span>Düşük: {livePriceWatch.low ?? "—"}</span>
-                  <span>Yüksek: {livePriceWatch.high ?? "—"}</span>
-                  <span>Örnek: {livePriceWatch.samples ?? 0}</span>
-                </div>
-                {busy && livePriceWatch.status !== "completed" && (
-                  <Button variant="secondary" onClick={stopLiveWatch}>TAKİBİ DURDUR</Button>
-                )}
-              </div>
-            )}
-
-            <div ref={endRef} />
-          </div>
-
-          {/* Hızlı İşlemler & Soru Önerileri */}
-          <div className="chat-quick-toolbar flex flex-col gap-1.5 my-2">
-            <div className="flex items-center gap-2">
-              <Button
-                variant="secondary"
-                className="chat-scan-button-wide flex-1 min-h-[2.4rem] font-mono text-xs border-emerald-500/30 hover:border-emerald-500/60 bg-emerald-950/20"
-                onClick={runUpsideScout}
-                disabled={upsideScoutBusy || busy}
-              >
-                {upsideScoutBusy ? (
-                  <span className="upside-scout-loading flex items-center justify-center gap-2">
-                    <span className="upside-scout-spinner" />
-                    <span className="upside-scout-text text-neon-green font-bold">EN HIZLI YÜKSELİŞ KEŞFEDİLİYOR</span>
-                  </span>
-                ) : (
-                  <span className="flex items-center justify-center gap-1.5 text-neon-green font-bold">
-                    <span>🎯</span>
-                    <span>EN HIZLI YÜKSELİŞ ANALİZİ (5DK + 15DK)</span>
-                  </span>
-                )}
-              </Button>
-            </div>
-
-            <div className="chat-quick-prompts flex overflow-x-auto gap-1.5 pb-1" aria-label="Hızlı soru önerileri">
-              {QUICK_PROMPTS.map((item, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => sendMessage(item.prompt)}
-                  disabled={busy}
-                  className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-bunker-900/80 border border-bunker-700/70 hover:border-emerald-500/50 hover:bg-emerald-950/30 text-slate-300 hover:text-neon-green text-xs font-mono transition-all disabled:opacity-40"
-                >
-                  <span>{item.icon}</span>
-                  <span>{item.label}</span>
                 </button>
               ))}
             </div>
-          </div>
-
-          {/* Mesaj Yazma & Sesli Giriş Bölümü */}
-          <div className="chat-composer-section pt-1">
-            {/* Canlı Ses Kaydı Paneli */}
-            {isListening && (
-              <div className="chat-voice-panel card mb-2 border-red-500/50 bg-gradient-to-r from-red-950/40 via-bunker-900/95 to-bunker-950 p-3 shadow-2xl rounded-xl">
-                <div className="flex items-center justify-between gap-3 mb-2">
-                  <div className="flex items-center gap-2.5">
-                    <span className="relative flex h-3 w-3">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
-                    </span>
-                    <span className="text-xs font-mono font-bold text-red-400 uppercase tracking-wider">
-                      Ses Kaydediliyor (tr-TR)
-                    </span>
-                    <div className="flex items-end gap-1 h-4 ml-1" aria-hidden="true">
-                      <span className="w-1 bg-red-400 rounded-full animate-voice-bar-1" />
-                      <span className="w-1 bg-red-400 rounded-full animate-voice-bar-2" />
-                      <span className="w-1 bg-red-400 rounded-full animate-voice-bar-3" />
-                      <span className="w-1 bg-red-400 rounded-full animate-voice-bar-4" />
-                      <span className="w-1 bg-red-400 rounded-full animate-voice-bar-5" />
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => stopListening("cancel")}
-                      className="text-xs text-bunker-muted hover:text-white px-2 py-1 rounded bg-bunker-800/80 hover:bg-bunker-700 transition-colors font-mono"
-                    >
-                      ✕ İptal
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => stopListening("insert")}
-                      className="text-xs text-yellow-300 hover:text-yellow-200 px-2.5 py-1 rounded bg-yellow-500/20 border border-yellow-500/40 hover:bg-yellow-500/30 transition-colors font-mono font-semibold"
-                    >
-                      ✏️ Düzenle
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const fullText = ((speechTranscript || "") + (speechInterim ? " " + speechInterim : "")).trim();
-                        handleVoiceSend(fullText);
-                      }}
-                      disabled={!((speechTranscript || "") + (speechInterim || "")).trim()}
-                      className="text-xs text-black bg-neon-green hover:bg-emerald-400 px-3 py-1 rounded font-mono font-bold transition-all disabled:opacity-40 flex items-center gap-1"
-                    >
-                      <span>➤</span>
-                      <span>Gönder</span>
-                    </button>
+          </section>
+        ) : (
+          messages.map((message, index) => {
+            if (isWelcomeMessage(message, index)) return null;
+            const isUser = message.role === "user";
+            const isLast = index === messages.length - 1;
+            if (!isUser && isLast && !message.content && busy) {
+              return (
+                <div key={index} className="asst-msg assistant">
+                  <div className="asst-avatar sm" aria-hidden="true"><AssistantIcon size={16} /></div>
+                  <div className="asst-typing" role="status">
+                    <span aria-hidden="true"><i /><i /><i /></span>
+                    <span>Piyasa verilerini inceliyorum…</span>
                   </div>
                 </div>
-                <div className="min-h-[2.2rem] max-h-24 overflow-y-auto rounded bg-black/50 p-2.5 text-xs font-mono border border-bunker-800/80">
-                  <span className="text-white font-medium">{speechTranscript}</span>
-                  <span className="text-bunker-muted italic ml-1">{speechInterim || (speechTranscript ? "" : "Mikrofon dinliyor… konuşmaya başlayın")}</span>
-                </div>
-              </div>
-            )}
-
-            {/* Metin & Ses Giriş Formu */}
-            <form onSubmit={send} className="chat-input-form relative">
-              <div className="flex items-end gap-2 p-2 bg-bunker-900/95 border border-bunker-700/80 rounded-xl focus-within:border-emerald-500/70 focus-within:ring-1 focus-within:ring-emerald-500/30 transition-all shadow-xl backdrop-blur-md">
-                {/* Mikrofon Tuşu */}
-                <button
-                  type="button"
-                  onClick={() => isListening ? stopListening("insert") : startListening()}
-                  className={`chat-mic-btn ${isListening ? "is-active" : ""}`}
-                  title={isListening ? "Kaydı Durdur ve Düzenle" : "Sesli Mesaj Gönder (tr-TR)"}
-                  aria-label="Sesli mesaj"
-                  disabled={busy}
-                >
-                  <span className="text-base leading-none">{isListening ? "⏹" : "🎙️"}</span>
-                  {isListening && <span className="mic-pulse-ring" />}
-                </button>
-
-                {/* Mesaj Metin Alanı */}
-                <textarea
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  placeholder={isListening ? "Mikrofon dinliyor… konuşabilirsiniz" : "Bir soru sor… örn. BTC/TRY direnç ve trend analizi yap (veya 🎙️ ile sesli sor)"}
-                  rows={1}
-                  disabled={busy}
-                  className="flex-1 bg-transparent border-0 text-white placeholder-bunker-muted resize-none text-sm py-2 px-1 max-h-36 min-h-[38px] leading-relaxed outline-none font-sans"
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      if (!busy && input.trim()) {
-                        sendMessage(input);
-                      }
-                    }
-                  }}
-                />
-
-                {/* Gönder / Durdur Butonu */}
-                {busy ? (
-                  <Button
-                    variant="danger"
-                    type="button"
-                    onClick={stopResponse}
-                    className="text-xs px-3 py-2 shrink-0 font-mono font-bold"
-                    title="Yanıtı Durdur"
-                  >
-                    ⏹ DURDUR
-                  </Button>
-                ) : (
-                  <Button
-                    variant="primary"
-                    type="submit"
-                    disabled={!input.trim()}
-                    className="text-xs px-3.5 py-2 shrink-0 font-mono font-bold flex items-center gap-1.5 disabled:opacity-40"
-                    title="Gönder (Enter)"
-                  >
-                    <span>GÖNDER</span>
-                    <span className="text-xs">➤</span>
-                  </Button>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between text-[10px] text-bunker-muted mt-1 px-1 font-mono">
-                <span>💡 Enter: Gönder · Shift+Enter: Yeni Satır · 🎙️: Sesli Mesaj</span>
-                {input.length > 0 && <span>{input.length} karakter</span>}
-              </div>
-            </form>
-            {error && <p className="mt-2 text-xs text-neon-red font-mono bg-red-950/20 border border-red-500/30 p-2 rounded">{error}</p>}
-            {chatSettingsSaveFailed && <p className="mt-2 text-xs text-neon-red font-mono bg-red-950/20 border border-red-500/30 p-2 rounded">Araç/yetki ayarları kaydedilemedi — seçimleriniz kalıcı olmayabilir.</p>}
-          </div>
-        </Card>
-
-        {/* Sağ Panel: Model Akışı & Arka Plan Etkinlikleri */}
-        <Card className={`chat-controls ${controlsOpen ? "is-open" : ""}`}>
-          <div className="chat-controls-header flex items-center justify-between gap-2 pb-2 border-b border-bunker-800">
-            <div>
-              <p className="eyebrow">ARKA PLAN İŞLERİ</p>
-              <h2 className="font-mono text-sm font-bold text-white flex items-center gap-2">
-                <span>MODEL AKIŞI</span>
-                <span className="w-2 h-2 rounded-full bg-neon-green animate-pulse" />
-              </h2>
-            </div>
-            <div className="flex items-center gap-1.5">
-              {role === "admin" && (
-                <Link href="/settings?tab=chat" className="ui-button ui-button-secondary text-[10px] px-2 py-1 font-mono" style={{ textDecoration: "none" }}>
-                  ⚙ AYARLAR
-                </Link>
-              )}
-              <button
-                type="button"
-                onClick={() => setControlsOpen(false)}
-                className="md:hidden text-bunker-muted hover:text-white text-xs px-2 py-1 rounded bg-bunker-800"
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className="chat-controls-toggle"
-            onClick={() => setControlsOpen((v) => !v)}
-            aria-expanded={controlsOpen}
-            aria-controls="chat-controls-body"
-          >
-            <span className="chat-controls-toggle-label">
-              <span>
-                <span className="eyebrow block text-left">ARKA PLAN İŞLERİ</span>
-                <span className="block text-left font-mono text-sm font-bold text-white">MODEL AKIŞI</span>
-              </span>
-              <span className="chat-controls-toggle-icon" aria-hidden="true">{controlsOpen ? "−" : "+"}</span>
-            </span>
-          </button>
-
-          <div id="chat-controls-body" className="chat-controls-body">
-            {ttsPersistent === false && (
-              <p role="status" className="mb-2 rounded-lg border border-yellow-400/40 bg-yellow-400/10 px-2.5 py-1.5 text-[10px] leading-snug text-yellow-300">
-                ⚠ {TTS_PERSIST_WARNING}
-              </p>
-            )}
-            <div className="chat-log-panel">
-              <div className="flex items-center justify-between mb-2">
-                <p className="eyebrow">CANLI ETKİNLİK AKIŞI</p>
-                <span className="status-dot" />
-              </div>
-              <div className="model-activity-stream" aria-live="polite">
-                {activities.length === 0 && (
-                  <p className="text-xs text-bunker-muted">$ Model boşta; bir şey sorduğunda araç çağrıları ve hesaplamalar buraya akmaya başlar…</p>
-                )}
-                {activities.map((a) => (
-                  <div key={a.key} className={`model-activity-row ${a.kind === "tool" ? (a.success ? "ok" : "err") : a.kind}`}>
-                    <span className="text-bunker-muted text-[10px] font-mono shrink-0">{a.time}</span>
-                    <span className="min-w-0 flex-1">{a.text}</span>
-                    {a.kind === "tool" && a.duration_ms != null && (
-                      <span className={a.success ? "text-neon-green text-[10px] shrink-0" : "text-neon-red text-[10px] shrink-0"}>
-                        {Math.round(a.duration_ms)}ms
-                      </span>
+              );
+            }
+            return (
+              <div key={index} className={`asst-msg ${isUser ? "user" : "assistant"}`}>
+                {!isUser && <div className="asst-avatar sm" aria-hidden="true"><AssistantIcon size={16} /></div>}
+                <div className="asst-col">
+                  <div className="asst-meta">
+                    <b>{isUser ? username || "Siz" : "Asistan"}</b>
+                    {message.time ? ` · ${message.time}` : ""}
+                  </div>
+                  <div className="asst-bubble">
+                    {message.scout ? (
+                      <>
+                        <UpsideScoutCard scout={message.scout} isAdmin={isAdmin} />
+                        {message.content && <MarkdownMessage content={message.content} />}
+                      </>
+                    ) : isUser ? (
+                      <span style={{ whiteSpace: "pre-wrap" }}>{message.content}</span>
+                    ) : (
+                      <MarkdownMessage content={message.content} />
                     )}
                   </div>
-                ))}
-                <div ref={activityEndRef} />
+                  {!isUser && message.content && !(busy && isLast) && (
+                    <div className="asst-actions">
+                      <button type="button" className="asst-btn ghost" onClick={() => handleCopy(message.content, index)}>
+                        {copiedIndex === index ? "✓ Kopyalandı" : "Kopyala"}
+                      </button>
+                      <button
+                        type="button"
+                        className={`asst-btn ghost ${speakingIndex === index ? "active" : ""}`}
+                        onClick={() => (speakingIndex === index ? stopSpeaking() : void speak(message.content, index))}
+                      >
+                        {speakingIndex === index ? "⏹ Durdur" : "🔊 Dinle"}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
+            );
+          })
+        )}
 
-            <div className="chat-log-panel">
-              <p className="eyebrow mb-2">ÖZET PERFORMANS</p>
-              <div className="chat-trace-grid grid grid-cols-3 gap-2 text-[10px] font-mono">
-                <span className="rounded border border-bunker-700 p-2 text-center">
-                  <span className="block text-bunker-muted">Trace</span>
-                  <span className="text-white font-bold">{traces.length}</span>
-                </span>
-                <span className="rounded border border-bunker-700 p-2 text-center">
-                  <span className="block text-bunker-muted">Eval</span>
-                  <span className="text-neon-green font-bold">
-                    {evaluations.filter((item) => item.passed).length}/{evaluations.length || 0}
-                  </span>
-                </span>
-                <span className="rounded border border-bunker-700 p-2 text-center">
-                  <span className="block text-bunker-muted">Kural</span>
-                  <span className="text-white font-bold">{instincts.length}</span>
-                </span>
-              </div>
+        {livePriceWatch && (
+          <div className="asst-watch" role="status" aria-live="polite">
+            <div>
+              <small>Canlı fiyat takibi · {livePriceWatch.symbol}</small>
+              <strong>
+                {Number.isFinite(livePriceWatch.price)
+                  ? `₺${livePriceWatch.price?.toLocaleString("tr-TR", { maximumFractionDigits: 8 })}`
+                  : "Bağlanıyor…"}
+              </strong>{" "}
+              <span className={Number.isFinite(livePriceWatch.changePct) && (livePriceWatch.changePct || 0) >= 0 ? "asst-pos" : ""}>
+                {Number.isFinite(livePriceWatch.changePct) ? `%${(livePriceWatch.changePct || 0) >= 0 ? "+" : ""}${livePriceWatch.changePct?.toFixed(3)}` : ""}
+              </span>
             </div>
+            <small>
+              En düşük {livePriceWatch.low ?? "—"} · En yüksek {livePriceWatch.high ?? "—"}
+            </small>
+            {busy && livePriceWatch.status !== "completed" && (
+              <button type="button" className="asst-btn" onClick={stopLiveWatch}>Takibi durdur</button>
+            )}
           </div>
-        </Card>
+        )}
+        <div ref={endRef} />
       </div>
 
-      <footer className="chat-footer">
-        <span>SCALPERAGENT · CHAT & SESLİ ASİSTAN</span>
-        <span className="chat-footer-status">
-          <span className="status-dot" /> PAPER ONLY · CANLI PUBLIC DATA
-        </span>
-      </footer>
+      <div className="asst-dock">
+        {contextTone !== "normal" && (
+          <div className="asst-notice" role="status">
+            <span>
+              {contextTone === "critical"
+                ? "Sohbet çok uzadı. Daha doğru yanıtlar için yeni bir sohbet başlatmanız önerilir."
+                : "Sohbet uzamaya başladı. Yeni bir konuya geçecekseniz yeni sohbet açabilirsiniz."}
+            </span>
+            <button type="button" className="asst-btn" onClick={startNewChat}>Yeni sohbet</button>
+          </div>
+        )}
+
+        {!welcomeOnly && (
+          <div className="asst-chips" aria-label="Hızlı öneriler">
+            <button type="button" className="asst-chip" onClick={runUpsideScout} disabled={upsideScoutBusy || busy}>
+              <span aria-hidden="true">🎯</span>
+              {upsideScoutBusy ? "Taranıyor…" : "En hızlı yükselenler"}
+            </button>
+            {SUGGESTIONS.map((item) => (
+              <button key={item.title} type="button" className="asst-chip" onClick={() => pickSuggestion(item)} disabled={busy}>
+                <span aria-hidden="true">{item.icon}</span>
+                {item.title}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {isListening && (
+          <div className="asst-voice" role="status">
+            <div className="asst-voice-top">
+              <span>● Dinleniyor…</span>
+              <span style={{ display: "flex", gap: ".4rem" }}>
+                <button type="button" className="asst-btn ghost" onClick={() => stopListening("cancel")}>İptal</button>
+                <button type="button" className="asst-btn" onClick={() => stopListening("insert")}>Düzenle</button>
+                <button
+                  type="button"
+                  className="asst-btn primary"
+                  onClick={() => handleVoiceSend(((speechTranscript || "") + (speechInterim ? ` ${speechInterim}` : "")).trim())}
+                  disabled={!((speechTranscript || "") + (speechInterim || "")).trim()}
+                >
+                  Gönder
+                </button>
+              </span>
+            </div>
+            <div className="asst-voice-text">
+              <span>{speechTranscript}</span>{" "}
+              <em>{speechInterim || (speechTranscript ? "" : "Konuşmaya başlayabilirsiniz")}</em>
+            </div>
+          </div>
+        )}
+
+        <form onSubmit={send}>
+          <div className="asst-composer">
+            <button
+              type="button"
+              className={`asst-btn icon asst-mic ${isListening ? "on" : ""}`}
+              onClick={() => (isListening ? stopListening("insert") : startListening())}
+              aria-label={isListening ? "Kaydı durdur" : "Sesle yaz"}
+              title={isListening ? "Kaydı durdur" : "Sesle yaz"}
+              disabled={busy}
+            >
+              {isListening ? "⏹" : "🎙️"}
+            </button>
+            <textarea
+              ref={inputRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder={isListening ? "Dinleniyor…" : "Sorunuzu yazın…"}
+              aria-label="Mesajınız"
+              rows={1}
+              disabled={busy}
+              enterKeyHint="send"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (canSend) sendMessage(input);
+                }
+              }}
+            />
+            {busy ? (
+              <button type="button" className="asst-btn icon danger" onClick={stopResponse} aria-label="Yanıtı durdur" title="Yanıtı durdur">⏹</button>
+            ) : (
+              <button type="submit" className="asst-btn icon primary" disabled={!canSend} aria-label="Gönder" title="Gönder">➤</button>
+            )}
+          </div>
+          <p className="asst-hint">
+            <span className="kbd">Enter: gönder · Shift+Enter: yeni satır</span>
+            <span>Sanal (paper) işlem · canlı piyasa verisi</span>
+          </p>
+        </form>
+        {error && <p className="asst-error" role="alert">{error}</p>}
+        {isAdmin && chatSettingsSaveFailed && (
+          <p className="asst-error" role="alert">Araç ayarları kaydedilemedi; seçimleriniz kalıcı olmayabilir.</p>
+        )}
+      </div>
+
+      {isAdmin && controlsOpen && (
+        <div className="asst-sheet-backdrop" onClick={() => setControlsOpen(false)}>
+          <div
+            className="asst-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={sheetA11y.label}
+            ref={sheetA11y.ref as RefObject<HTMLDivElement>}
+            tabIndex={-1}
+            onKeyDown={sheetA11y.onKeyDown}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="asst-sheet-head">
+              <h3>Teknik ayrıntılar</h3>
+              <span style={{ display: "flex", gap: ".4rem" }}>
+                <Link href="/settings?tab=chat" className="asst-btn ghost" style={{ textDecoration: "none" }}>Ayarlar</Link>
+                <button type="button" className="asst-btn" onClick={() => setControlsOpen(false)}>Kapat</button>
+              </span>
+            </div>
+            {ttsPersistent === false && <p className="asst-warn" role="status">⚠ {TTS_PERSIST_WARNING}</p>}
+            <h4>Canlı etkinlik akışı</h4>
+            <div className="asst-feed" aria-live="polite">
+              {activities.length === 0 && <p style={{ margin: 0, color: "var(--a-muted)" }}>Henüz etkinlik yok. Bir soru sorduğunuzda araç çağrıları burada görünür.</p>}
+              {activities.map((a) => (
+                <div key={a.key} className={`row ${a.kind === "tool" && !a.success ? "err" : ""}`}>
+                  <time>{a.time}</time>
+                  <span style={{ minWidth: 0, flex: 1 }}>{a.text}</span>
+                  {a.kind === "tool" && a.duration_ms != null && <span>{Math.round(a.duration_ms)} ms</span>}
+                </div>
+              ))}
+              <div ref={activityEndRef} />
+            </div>
+            <h4>Özet</h4>
+            <div className="asst-stats">
+              <span className="asst-stat"><b>{traces.length}</b>İzleme</span>
+              <span className="asst-stat"><b>{evaluations.filter((item) => item.passed).length}/{evaluations.length || 0}</b>Değerlendirme</span>
+              <span className="asst-stat"><b>{instincts.length}</b>Kural</span>
+            </div>
+            <h4>Bağlam</h4>
+            <p style={{ margin: 0, fontSize: ".82rem", color: "var(--a-muted)" }}>
+              ~{contextTokens.toLocaleString("tr-TR")} / {CONTEXT_WINDOW_TOKENS.toLocaleString("tr-TR")} token (%{Math.min(100, contextRatio * 100).toFixed(1)})
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
