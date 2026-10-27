@@ -1386,6 +1386,75 @@ class AutoPaperTradePlanManageTests(unittest.IsolatedAsyncioTestCase):
         close.assert_not_awaited()
 
 
+class AutoPaperTradePlanFixRound1Tests(unittest.IsolatedAsyncioTestCase):
+    """2026-10-27 fix round 1: dondurulmuş plan korunur; iz süren/başabaş/TP iptali kapalı; süresi geçmiş plan açılmaz."""
+    SETTINGS = AutoPaperTradePlanManageTests.SETTINGS
+    _trade = AutoPaperTradePlanManageTests._trade
+    _manage = AutoPaperTradePlanManageTests._manage
+
+    async def test_update_existing_trade_does_not_touch_plan_tp(self):
+        calls = []
+        orig = auto_paper.database
+        auto_paper.database = _FakeDatabase(calls)
+        try:
+            trade = _make_open_trade(entry=100.0, target_pct=2.0)
+            trade["exit_profile"] = "plan"
+            out = await auto_paper._update_existing_trade(trade, _make_notification(target_pct=9.0), 101.0)
+        finally:
+            auto_paper.database = orig
+        self.assertEqual("no_change", out["status"])
+        self.assertEqual([], calls)
+
+    async def test_plan_trade_no_trailing_breakeven_or_tp_cancel(self):
+        now = time.time()
+        trade = self._trade(now, exit_at=now + 600, peak_price=101.6)
+        settings = {"trailing_enabled": True, "trailing_trigger_pct": 1.0, "trailing_gap_pct": 0.3,
+                    "breakeven_enabled": True, "breakeven_buffer_pct": 0.02,
+                    "tp_cancel_on_trail": True, "tp_primary_exit_enabled": False, "max_hold_minutes": 120.0}
+        mk = MagicMock()
+        mk.symbols = ["plantry"]
+        mk.get_ticker = MagicMock(return_value={"last_price": 101.5, "timestamp": now * 1000})
+        close = AsyncMock(return_value=None)
+        trail = AsyncMock()
+        be = AsyncMock()
+        cancel = AsyncMock()
+        with patch.object(auto_paper, "market", mk), \
+             patch.object(auto_paper, "_close_trade", close), \
+             patch.object(auto_paper.database, "update_auto_paper_peak", AsyncMock()), \
+             patch.object(auto_paper.database, "update_auto_paper_trailing", trail, create=True), \
+             patch.object(auto_paper.database, "update_auto_paper_breakeven", be, create=True), \
+             patch.object(auto_paper.database, "cancel_auto_paper_trade_tp", cancel, create=True):
+            await auto_paper._manage_single_trade(trade, now, 1.0, settings)
+            # fiyat zirveden geri çekilir: iz süren olsaydı 101.6×(1-0.003)=101.29 altında kapatırdı
+            mk.get_ticker = MagicMock(return_value={"last_price": 101.0, "timestamp": now * 1000})
+            await auto_paper._manage_single_trade(trade, now, 1.0, settings)
+        close.assert_not_awaited()
+        trail.assert_not_awaited()
+        be.assert_not_awaited()
+        cancel.assert_not_awaited()
+
+    async def test_plan_check_yields_to_take_profit(self):
+        now = time.time()
+        close = await self._manage(self._trade(now, exit_at=now - 60), now, 104.0)
+        close.assert_awaited_once()
+        self.assertEqual("take_profit", close.await_args.args[4])
+
+    async def test_plan_check_yields_to_stop_loss(self):
+        now = time.time()
+        # ek süre de bitti (plan "cik" der) ama fiyat stop altında → stop_loss kendi dolum modeliyle
+        close = await self._manage(self._trade(now, exit_at=now - 50 * 60 + 60, grace=1.0), now, 95.0)
+        close.assert_awaited_once()
+        self.assertEqual("stop_loss", close.await_args.args[4])
+
+    async def test_plan_expired_at_open_is_blocked(self):
+        t = AutoPaperTradePlanOpenTests()
+        notif = t._notif(_plan(exit_at=time.time() - 3600, grace_minutes=1.0))
+        res, trade = await t._open(notif)
+        self.assertEqual("blocked", res["status"])
+        self.assertEqual("plan_expired", res["reason"])
+        self.assertEqual({}, trade)
+
+
 if __name__ == "__main__":
     unittest.main()
 

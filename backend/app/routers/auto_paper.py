@@ -219,6 +219,7 @@ async def _log_blocked_decision(symbol: str, reason: str, price: float, extra: d
             "notification_already_processed": "Bu bildirim anahtarıyla daha önce işlem açılmıştı (saatte en fazla bir)",
             "reopen_not_allowed": f"Aynı bildirimle yeniden açma koşulları sağlanmadı ({extra.get('detail')})",
             "zero_quantity": "Hesaplanan adet sıfır (bakiye/fiyat)",
+            "plan_expired": "İşlem planının süresi geçmiş (çıkış zamanı + ek süre doldu), açılmadı",
             # 2026-10-18: push kapısı ve nabız istisnası artık try_open_from_notification içinde (tüm yollar).
             _REASON_NO_PUSH: "Bu sinyal için push bildirimi gönderilmedi (AUTO_PAPER_ONLY_ON_PUSH)",
             _REASON_HEARTBEAT: "Teyitsiz sessizlik nabzı bildirimi otonom paper açmaz",
@@ -1143,6 +1144,10 @@ async def _open_new_trade(symbol: str, notification: dict, current_price: float,
         if plan_exit is not None:
             trade_exit_profile = PLAN_EXIT_PROFILE
             trade_max_hold = (plan_exit["exit_at"] - now + plan_exit["grace_minutes"] * 60) / 60.0
+            if trade_max_hold <= 0:
+                # Süresi geçmiş plan: açılsa ilk turda kapanırdı; max_hold<=0 / 0.0 genel-ayar düşüşü de olmaz.
+                return _blocked(symbol, "plan_expired", price=current_price,
+                                exit_at=plan_exit["exit_at"], grace_minutes=plan_exit["grace_minutes"])
             plan_context = json.dumps({"exit_at": plan_exit["exit_at"],
                                        "grace_minutes": plan_exit["grace_minutes"],
                                        "plan_key": plan_exit["plan_key"]})
@@ -1270,6 +1275,10 @@ async def _update_existing_trade(open_trade: dict, notification: dict, current_p
     # Eski davranış (2026-09-18): trailing aktifken TP güncelleme tamamen
     # engelleniyordu çünkü TP siliniyordu. Artık TP korunduğu için
     # güncellemeye izin vermek mantıklı.
+    # 2026-10-27 (işlem planı): plan işleminin hedefi DONDURULMUŞTUR — sonraki bildirim TP'ye dokunmaz.
+    # `no_change` reopen akışında başarı sayılır (_blocked docstring'i).
+    if open_trade.get("exit_profile") == PLAN_EXIT_PROFILE:
+        return {"status": "no_change", "trade_id": open_trade["id"], "symbol": open_trade["symbol"]}
     try:
         target_pct = _effective_target_pct(notification)
         if target_pct <= 0:
@@ -1469,6 +1478,9 @@ async def _manage_single_trade(trade: dict, now: float, breakeven_trigger_pct: f
     _profile_manage = ma_buy_profiles.manage_params(trade.get("exit_profile"))
     profile_no_trail = _profile_manage is not None and not _profile_manage["trailing"]
     profile_no_breakeven = _profile_manage is not None and not _profile_manage.get("breakeven", False)
+    # 2026-10-27 (işlem planı): plan işleminde iz süren / başabaş / TP iptali KAPALI — çıkış yalnız plan hedefi,
+    # plan stopu, plan süre kuralı ve rejim/LLM/bayat fiyat güvenlik çıkışları (hedef min. %3 net).
+    is_plan_trade = trade.get("exit_profile") == PLAN_EXIT_PROFILE
     if (not price_is_fresh and max_hold_minutes > 0
             and hold_minutes >= max_hold_minutes * _STALE_FORCE_CLOSE_FACTOR):
         logger.warning("auto_paper %s: taze fiyat alınamıyor ve süre %.1f dk >= max_hold %.0f dk × %.1f — "
@@ -1484,10 +1496,22 @@ async def _manage_single_trade(trade: dict, now: float, breakeven_trigger_pct: f
         if _plan_ctx is not None and _plan_ctx.get("exit_at") is not None:
             try:
                 _advice = notification_plan.exit_advice(_plan_ctx, entry_price, current_price, now,
-                                                        config.effective_commission_pct())
+                                                        commission_pct)
             except Exception as plan_exc:
                 logger.warning("auto_paper %s: plan çıkış önerisi hatası: %s", symbol, plan_exc)
                 _advice = None
+            # Hedef / stop aynı anda tetiklendiyse onlar kendi adı ve dolum modeliyle kapanır
+            # (aşağıdaki max_hold'a düşmeden, burada).
+            if _advice == "cik" and not tp_cancelled and take_profit is not None and current_price >= take_profit:
+                await _close_trade(trade_id, symbol, paper_ledger.exit_fill("take_profit", current_price, take_profit),
+                                   now, "take_profit")
+                return
+            if _advice == "cik" and effective_stop_loss is not None and current_price <= effective_stop_loss:
+                _sl_reason = "breakeven_stop" if (effective_stop_loss != stop_loss) else "stop_loss"
+                await _close_trade(trade_id, symbol,
+                                   paper_ledger.exit_fill(_sl_reason, current_price, effective_stop_loss),
+                                   now, _sl_reason)
+                return
             if _advice == "cik":
                 logger.info("auto_paper %s: PLAN SÜRESİ DOLDU (%.1f dk) — pozisyon kapatılıyor (çıkış=%.6f)",
                             symbol, hold_minutes, current_price)
@@ -1595,7 +1619,7 @@ async def _manage_single_trade(trade: dict, now: float, breakeven_trigger_pct: f
     # Breakeven kontrolü (isteğe bağlı — erken minik kârla çıkıp ralliyi kaçırmamak için
     # varsayılan KAPALI, 2026-09-22 Erkan kararı).
     breakeven_enabled = bool((settings or {}).get("breakeven_enabled", getattr(config, "AUTO_PAPER_BREAKEVEN_ENABLED", False))) \
-        and not profile_no_trail and not profile_no_breakeven
+        and not profile_no_trail and not profile_no_breakeven and not is_plan_trade
     BREAKEVEN_TRAIL_GAP_PCT = float(_exit_def["trailing_gap_pct"])  # 2026-10-16 (maliyet/çıkış): profil
     if breakeven_enabled:
         breakeven_activated = bool(trade.get("breakeven_activated", False))
@@ -1660,7 +1684,9 @@ async def _manage_single_trade(trade: dict, now: float, breakeven_trigger_pct: f
     # ayarlardan kapatılabilir (trailing_enabled=false).
     # 2026-10-21 19:46: profilli işlemde (MA BUY H4) iz süren stop ayarlardan BAĞIMSIZ — profil açık diyorsa açık,
     # tetik/mesafe profilden, dinamik tetik/mesafe ve breakeven kısıtı uygulanmaz (replay simülasyonuyla birebir).
-    if _profile_manage is not None:
+    if is_plan_trade:
+        trailing_enabled = False
+    elif _profile_manage is not None:
         trailing_enabled = bool(_profile_manage["trailing"])
     else:
         trailing_enabled = bool((settings or {}).get("trailing_enabled", config.AUTO_PAPER_TRAILING_ENABLED))
