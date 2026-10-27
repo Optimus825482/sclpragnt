@@ -4,10 +4,12 @@ Bildirim planından açılmış (order_requests DONE, result.exit_at dolu) pozis
   aşama 1: now >= exit_at            → "→ çık" (net ≥ 0) ya da "→ stop'a kadar bekle"
   aşama 2: now >= exit_at + grace dk → her zaman "→ çık" (grace 0/None ise aşama 2 yok)
 Her aşama bir kez (`database.mark_exit_reminder` atomik). OCO tetiklendiyse veya coin bakiyesi
-< executed_qty × 0.5 ise push yok, satır "kapali" işaretlenir.
+< executed_qty × 0.5 ise push yok, satır "kapali" işaretlenir. Kapanış YALNIZ bakiyeden anlaşılır (koordinatör
+kararı): OCO'yu iptal edip coini tutan kullanıcı yine hatırlatılır; açık emir listesinde orderListId olmasa da
+korumalı pozisyonlar susturulmaz.
 
 GÜVENLİK: bu modül HİÇBİR EMİR göndermez / iptal etmez / değiştirmez. Borsaya yalnız SALT OKUNUR
-çağrılar (bakiye, açık emirler, fiyat) yapılır; tek yan etki push ve hatırlatma işaretidir.
+çağrılar (bakiye, fiyat) yapılır; tek yan etki push ve hatırlatma işaretidir.
 
 Push yolu: `alerting.deliver_web_push(..., usernames=[sahip])` — `monitoring._send_push` TÜM abonelere
 yayın yapar ve günlük "sembol başına 1 push" sayacına takılır; gerçek pozisyon bilgisi yalnız sahibine gider.
@@ -29,7 +31,11 @@ LOOP_INTERVAL_SEC = 60
 STARTUP_DELAY_SEC = 90
 SOLD_FRACTION = 0.5
 STAGE_KEYS = database.EXIT_REMINDER_STAGE_KEYS
-_SELL_SIDES = {"1", "SELL"}
+WARN_DEBOUNCE_SEC = 3600
+# Kalıcı push başarısızlıkları: yeniden denemek anlamsız (aşama geri bırakılmaz).
+PERMANENT_PUSH_REASONS = {"vapid_not_configured", "no_subscriptions"}
+_last_warn: dict[tuple[int, str], float] = {}
+_no_keys_logged: set[int] = set()
 
 
 def _fee_frac() -> float:
@@ -50,22 +56,26 @@ async def _exchange_for_user(user_id: int):
     return _exchange_for(*creds), str(user.get("username") or "").strip()
 
 
-def _oco_open(orders: list[dict], protection: dict) -> bool:
-    list_id = protection.get("order_list_id")
-    if list_id not in (None, "", "-1", -1):
-        return any(str(o.get("orderListId")) == str(list_id) for o in orders)
-    # orderListId bilinmiyor (borsa OCO yanıtı yalnız orderId döndürebilir): sembolde açık SATIŞ emri var mı.
-    return any(str(o.get("side")).upper() in _SELL_SIDES for o in orders)
-
-
 async def _position_closed(ex, symbol_u: str, result: dict) -> bool:
-    """True: OCO tetiklenmiş/kapanmış ya da coin elden çıkmış. Borsa okuma hatası yükselir (çağıran atlar)."""
-    protection = result.get("protection") or {}
-    if protection.get("status") == "placed":
-        if not _oco_open(await ex.open_orders(symbol_u) or [], protection):
-            return True
+    """True: coin elden çıkmış (free+locked < executed_qty × 0.5; OCO dolduysa da bakiye düşer).
+    Borsa okuma hatası yükselir (çağıran atlar)."""
     free, locked = await ex.asset_balance(symbol_u.split("_")[0])
     return float(free) + float(locked) < float(result.get("executed_qty") or 0) * SOLD_FRACTION
+
+
+def _warn_debounced(user_id: int, cid: str, now: float, msg: str, *args) -> None:
+    """Satır başına saatte en fazla bir uyarı (borsa kesintisinde her dakika log basmasın)."""
+    key = (user_id, cid)
+    if now - _last_warn.get(key, 0.0) >= WARN_DEBOUNCE_SEC:
+        _last_warn[key] = now
+        logger.warning(msg, *args)
+
+
+def _push_failure_permanent(res: dict) -> bool:
+    reason = res.get("reason")
+    if reason in PERMANENT_PUSH_REASONS:
+        return True
+    return "error" not in res and int(res.get("total") or 0) == 0   # alıcının aboneliği yok
 
 
 def _due_stage(result: dict, now: float) -> str | None:
@@ -118,7 +128,11 @@ async def _handle_row(row: dict, now: float, fee: float, exchanges: dict) -> int
         exchanges[user_id] = await _exchange_for_user(user_id)
     found = exchanges[user_id]
     if not found or not found[1]:
-        return 0          # anahtar/kullanıcı adı yok: hedefsiz push asla (usernames boşsa herkese giderdi)
+        # anahtar/kullanıcı adı yok: hedefsiz push asla (usernames boşsa herkese giderdi)
+        if user_id not in _no_keys_logged:
+            _no_keys_logged.add(user_id)
+            logger.debug("çıkış hatırlatıcısı: kullanıcı %s için anahtar/kullanıcı adı yok", user_id)
+        return 0
     ex, username = found
     try:
         if await _position_closed(ex, symbol_u, result):
@@ -126,11 +140,13 @@ async def _handle_row(row: dict, now: float, fee: float, exchanges: dict) -> int
             return 0
         last = await ex.price(symbol_u)
     except Exception as exc:  # noqa: BLE001 — borsa okuma hatası: bu tur atla, işaretleme
-        logger.warning("çıkış hatırlatıcısı: borsa okunamadı (%s %s): %s", symbol_u, cid, type(exc).__name__)
+        _warn_debounced(user_id, cid, now, "çıkış hatırlatıcısı: borsa okunamadı (%s %s): %s",
+                        symbol_u, cid, type(exc).__name__)
         return 0
     if not last or float(last) <= 0:
-        logger.warning("çıkış hatırlatıcısı: fiyat yok (%s %s)", symbol_u, cid)
+        _warn_debounced(user_id, cid, now, "çıkış hatırlatıcısı: fiyat yok (%s %s)", symbol_u, cid)
         return 0
+    _last_warn.pop((user_id, cid), None)
 
     last = float(last)
     net_pct = (last * (1 - fee) / (entry * (1 + fee)) - 1) * 100
@@ -150,9 +166,13 @@ async def _handle_row(row: dict, now: float, fee: float, exchanges: dict) -> int
         _message(sym, net_pct, advice), title="Çıkış zamanı", url="/binance-tr", tag=f"exit-{sym}-{cid}",
         extra={"source": "real_exit_reminder", "symbol": symbol_u, "stage": stage, "plan_key": result.get("plan_key")},
         usernames=[username])
-    if not (res or {}).get("ok"):
-        logger.warning("çıkış hatırlatıcısı push gönderilemedi (%s %s): %s", symbol_u, stage,
-                       (res or {}).get("reason") or (res or {}).get("error"))
+    res = res or {}
+    if not res.get("ok"):
+        permanent = _push_failure_permanent(res)
+        logger.warning("çıkış hatırlatıcısı push gönderilemedi (%s %s, %s): %s", symbol_u, stage,
+                       "kalıcı" if permanent else "yeniden denenecek", res.get("reason") or res.get("error"))
+        if not permanent:
+            await database.unmark_exit_reminder(user_id, cid, stage)   # sonraki tur tekrar dener
         return 0
     return 1
 

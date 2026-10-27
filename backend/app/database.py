@@ -7003,6 +7003,22 @@ async def mark_exit_reminder(user_id: int, client_order_id: str, stage: str) -> 
     return await _run_db(op)
 
 
+async def unmark_exit_reminder(user_id: int, client_order_id: str, stage: str) -> None:
+    """Geçici push hatasında alınan aşamayı geri bırakır (sonraki tur yeniden dener)."""
+    key = EXIT_REMINDER_STAGE_KEYS.get(stage)
+    if key is None:
+        raise ValueError(f"geçersiz hatırlatma aşaması: {stage}")
+
+    def op(conn):
+        conn.execute(
+            "UPDATE order_requests SET result = jsonb_set(result, '{exit_reminder}', "
+            "(result->'exit_reminder') - %s::text), updated_at=%s "
+            "WHERE user_id=%s AND client_order_id=%s AND result->'exit_reminder' IS NOT NULL",
+            (key, time.time(), int(user_id), str(client_order_id)))
+        conn.commit()
+    await _run_db(op)
+
+
 async def get_user_risk_settings(user_id: int) -> dict:
     """Risk Merkezi ayarları; kayıt yoksa varsayılanlar (app/risk_settings.py)."""
     from app.risk_settings import DEFAULTS
