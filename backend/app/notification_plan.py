@@ -19,6 +19,7 @@ STOP_MIN_PCT = 2.0
 STOP_MAX_PCT = 10.0
 UNREALISTIC_GROSS_PCT = 8.0
 BUILD_TIMEOUT_SEC = 2.0
+SAVE_TIMEOUT_SEC = 1.0
 _TZ = ZoneInfo("Europe/Istanbul")
 
 
@@ -174,8 +175,10 @@ async def attach_plan(notif: dict, bucket: str, profile: dict | None = None) -> 
             return notif
         try:
             from app import database
-            plan = await database.save_trade_plan(key, str(notif.get("symbol")), bucket, plan) or plan
-        except Exception as exc:  # noqa: BLE001
+            plan = await asyncio.wait_for(
+                database.save_trade_plan(key, str(notif.get("symbol")), bucket, plan),
+                SAVE_TIMEOUT_SEC) or plan
+        except Exception as exc:  # noqa: BLE001 (zaman aşımı dahil)
             logger.warning("notification_plan: plan kaydedilemedi (%s): %r", key, exc)
         notif["trade_plan"] = plan
         notif["message"] = f"{notif.get('message', '')} | {plan_text(plan)}"

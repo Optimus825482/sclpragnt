@@ -265,6 +265,7 @@ async def _persist_runtime_state() -> None:
                 "unified": n.get("unified"), "kind": n.get("kind"),
                 "deferred_alert": n.get("deferred_alert"),
                 "push_attempted": n.get("push_attempted"),
+                "plan_key": n.get("plan_key"), "trade_plan": n.get("trade_plan"),
             })
         payload = {
             "pending_targets": _monitoring_state["pending_targets"],
@@ -937,6 +938,7 @@ async def _send_push(notif: dict) -> bool:
                 # Günlük sayaç (2026-10-24): ilk denemede None → `deliver_web_push` sayar;
                 # yeniden denemede (ertelenen kuyruk) atanmış değer yeniden kullanılır.
                 "daily_count": notif.get("daily_count"),
+                "plan_key": notif.get("plan_key"),
             },
         )
         if result.get("daily_count"):
@@ -1933,6 +1935,7 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
     now_mono = time.monotonic()
     notified = []
     new_entries = []     # Yeni bildirimler
+    plan_batch: list = []  # işlem planı döngü sonunda eşzamanlı eklenir
     # N+1 önlemi: aday sembollerinin BEKLİYOR kayıtlarını tek toplu sorguyla çek
     # (2026-09-05). Eşik altı adaylar pending kontrolüne girmez; yine de tüm
     # aday setini sorgulamak tek DB round-trip'idir. (Kopyalanmış ikinci yorum
@@ -2059,7 +2062,7 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
                 notif["detected_at"] = orig_detected
             notif["id"] = existing_pending["id"]
             # Aynı bildirim (aynı tag + ilk detected_at) → aynı plan anahtarı; ilk plan kazanır.
-            await notification_plan.attach_plan(notif, "radar")
+            plan_batch.append(notif)  # döngü sonrası TOPLU (eşzamanlı) eklenir
             notif["updated"] = True
             notified.append(notif)
             # Güncellenen bildirimin streak'i temizlenir (bildirim zaten aktif)
@@ -2134,7 +2137,7 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
             _note_notify_skip(sym, str(_policy_reason))
             continue
         notif = _build_notification(sym, c, settings)
-        await notification_plan.attach_plan(notif, "radar")
+        plan_batch.append(notif)
         notif["updated"] = False
         new_entries.append(notif)
         notified.append(notif)
@@ -2188,6 +2191,8 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
     # unified_candidate_outcomes / blok nedenleri) tarama aşamasında zaten yazılmıştır.
     # Sink politikası (`notification_policy`) kararı burada KAYIT YAZMADAN işlenir ki
     # bloklanan aday push/WS/otonom paper yollarına girmesin (eski davranış aynen).
+    if plan_batch:
+        await asyncio.gather(*(notification_plan.attach_plan(n, "radar") for n in plan_batch))
     if new_entries:
         for n in new_entries:
             n["sent_via_push"] = False
@@ -3394,9 +3399,10 @@ async def _run_rising_scan() -> dict:
             continue
         if alert_id:
             notif["alert_id"] = alert_id
-        await notification_plan.attach_plan(
-            notif, signal_eta.bucket_for("rising", {"kind": notif.get("kind")}))
         notified.append(notif)
+    if notified:
+        await asyncio.gather(*(notification_plan.attach_plan(
+            n, signal_eta.bucket_for("rising", {"kind": n.get("kind")})) for n in notified))
     if notified:
         _monitoring_state["rising_notified"] = int(_monitoring_state.get("rising_notified", 0)) + len(notified)
         try:

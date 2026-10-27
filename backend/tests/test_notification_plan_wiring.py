@@ -76,3 +76,22 @@ def test_trade_plan_endpoint():
             assert False
         except HTTPException as e:
             assert e.status_code == 404
+
+
+def test_send_push_payload_has_plan_key():
+    from app.routers import monitoring
+    dwp = AsyncMock(return_value={"ok": True})
+    notif = {"symbol": "XTRY", "message": "m", "title": "t", "url": "/u", "tag": "tg", "plan_key": "k9"}
+    with patch.object(monitoring, "deliver_web_push", dwp):
+        _run(monitoring._send_push(notif))
+    assert dwp.await_args.kwargs["extra"]["plan_key"] == "k9"
+
+
+def test_save_timeout_keeps_plan():
+    async def slow(*a, **k):
+        await asyncio.sleep(5)
+    with patch.object(notification_plan, "SAVE_TIMEOUT_SEC", 0.05), \
+            patch.object(notification_plan, "build_plan", AsyncMock(return_value=PLAN)), \
+            patch("app.database.save_trade_plan", slow):
+        n = _run(notification_plan.attach_plan(_notif(notification_key="k5"), "radar"))
+    assert n["trade_plan"] == PLAN and "Maks:" in n["message"]

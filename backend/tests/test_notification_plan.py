@@ -4,7 +4,11 @@ from datetime import datetime
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from app import binance_tr_public, notification_plan, signal_eta
+
+pytestmark = pytest.mark.real_plan
 
 BOOK = {
     "asks": [["1.0000", "100000"], ["1.0010", "100000"], ["1.0020", "100000"]],
