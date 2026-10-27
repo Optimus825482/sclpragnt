@@ -8872,3 +8872,31 @@ async def get_unified_mfe_quantiles(days: int = 14, min_rows: int = 30) -> dict[
     except Exception as exc:
         logger.warning("hedef kalibrasyonu MFE yüzdelikleri okunamadı: %s", exc)
         return {}
+
+
+async def save_trade_plan(key: str, symbol: str, bucket: str | None, plan: dict) -> dict:
+    """Planı bildirim anahtarıyla DONDURUR (ilk yazan kazanır); saklanan planı döndürür."""
+    def op(conn):
+        conn.execute(
+            "INSERT INTO notification_trade_plans(notification_key, symbol, bucket, plan, created_at) "
+            "VALUES(?,?,?,?::jsonb,?) ON CONFLICT(notification_key) DO NOTHING",
+            (str(key), str(symbol), bucket, json.dumps(plan), time.time()))
+        conn.commit()
+        r = conn.execute("SELECT plan FROM notification_trade_plans WHERE notification_key = ?",
+                         (str(key),)).fetchone()
+        if not r:
+            return plan
+        v = r[0]
+        return json.loads(v) if isinstance(v, (str, bytes)) else v
+    return await _run_db(op)
+
+
+async def get_trade_plan(key: str) -> dict | None:
+    def op(conn):
+        r = conn.execute("SELECT plan FROM notification_trade_plans WHERE notification_key = ?",
+                         (str(key),)).fetchone()
+        if not r:
+            return None
+        v = r[0]
+        return json.loads(v) if isinstance(v, (str, bytes)) else v
+    return await _run_db(op)

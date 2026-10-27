@@ -17,6 +17,8 @@ from app import database
 from app.api_common import (log_user_action, _background_tasks, _start_background, get_task,
                             _alert_system_event)
 from app.state import market, analyzer
+from app import notification_plan
+from app import signal_eta
 from app import notify_metrics  # 2026-10-18: kalibre isabet / başabaş / net hedef alanları
 from app import unified_signals
 from app import notification_policy as _notification_policy
@@ -634,6 +636,15 @@ async def combined_rising_settings() -> dict:
         "list_min": int(s.get("combined_rising_list_min", getattr(config, "COMBINED_RISING_LIST_MIN", 15))),
         "track_min": int(s.get("combined_rising_track_min", getattr(config, "COMBINED_RISING_TRACK_MIN", 5))),
     }
+
+
+@router.get("/api/monitoring/trade-plan")
+async def get_trade_plan(key: str):
+    """Bildirim anında dondurulan işlem planı (güvenli tutar/hedef/süre/stop)."""
+    plan = await database.get_trade_plan(key)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="plan bulunamadı")
+    return {"plan": plan}
 
 
 @router.get("/api/monitoring/settings")
@@ -1489,6 +1500,7 @@ async def _heartbeat_notification(candidates_list, notified, settings, quiet: bo
         return None
     sym = str(pick.get("symbol") or "").upper()
     notif = _build_notification(sym, pick, settings)
+    await notification_plan.attach_plan(notif, "radar")
     notif["updated"] = False
     notif["sent_via_push"] = False
     _notification_policy.mark_tier(notif, _notification_policy.TIER_HEARTBEAT)
@@ -2046,6 +2058,8 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
             if orig_detected > 0:
                 notif["detected_at"] = orig_detected
             notif["id"] = existing_pending["id"]
+            # Aynı bildirim (aynı tag + ilk detected_at) → aynı plan anahtarı; ilk plan kazanır.
+            await notification_plan.attach_plan(notif, "radar")
             notif["updated"] = True
             notified.append(notif)
             # Güncellenen bildirimin streak'i temizlenir (bildirim zaten aktif)
@@ -2120,6 +2134,7 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
             _note_notify_skip(sym, str(_policy_reason))
             continue
         notif = _build_notification(sym, c, settings)
+        await notification_plan.attach_plan(notif, "radar")
         notif["updated"] = False
         new_entries.append(notif)
         notified.append(notif)
@@ -2741,6 +2756,7 @@ async def _unified_fast_notify_impl(symbol: str, kind: str, score: float) -> dic
     cand_id = candidate.get("candidate_id") or f"unified-{kind}-{int(time.time() * 1000)}-{sym}"
     candidate["candidate_id"] = cand_id
     notif = _build_notification(sym, candidate, settings)
+    await notification_plan.attach_plan(notif, "radar")
     notif["candidate_id"] = cand_id
     notif["updated"] = False
     notif["quiet_hours"] = False
@@ -3378,6 +3394,8 @@ async def _run_rising_scan() -> dict:
             continue
         if alert_id:
             notif["alert_id"] = alert_id
+        await notification_plan.attach_plan(
+            notif, signal_eta.bucket_for("rising", {"kind": notif.get("kind")}))
         notified.append(notif)
     if notified:
         _monitoring_state["rising_notified"] = int(_monitoring_state.get("rising_notified", 0)) + len(notified)
@@ -3471,6 +3489,7 @@ async def _daily_momentum_scan_once() -> int:
             if price <= 0:
                 continue
             notif = _build_notification(sym, c, settings)
+            await notification_plan.attach_plan(notif, "radar")
             _strat = str(c.get("strategy") or "daily_momentum")
             notif["strategy"] = _strat
             notif["sources"] = list(set((notif.get("sources") or []) + [s for s in (_strat.split("+") or ["daily_momentum"])]))

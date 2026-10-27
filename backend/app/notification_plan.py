@@ -153,3 +153,32 @@ def plan_text(plan: dict) -> str:
     if "hedef_gercekci_degil" in warnings:
         text = f"⚠ %{plan['target_net_pct']:g} net bu defterde zor · " + text
     return text
+
+
+def plan_key_for(notif: dict) -> str:
+    key = notif.get("notification_key")
+    if key:
+        return str(key)
+    return f"{notif.get('tag')}-{int(float(notif.get('detected_at') or 0))}"
+
+
+async def attach_plan(notif: dict, bucket: str, profile: dict | None = None) -> dict:
+    """Planı kurar, mesaja ekler, anahtarla dondurur. Bildirim yoluna ASLA hata sızdırmaz."""
+    key = plan_key_for(notif)
+    notif["plan_key"] = key
+    notif["trade_plan"] = None
+    try:
+        plan = await build_plan(notif.get("symbol"), bucket, notif.get("price"),
+                                notif.get("target_pct"), profile=profile)
+        if plan is None:
+            return notif
+        try:
+            from app import database
+            plan = await database.save_trade_plan(key, str(notif.get("symbol")), bucket, plan) or plan
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("notification_plan: plan kaydedilemedi (%s): %r", key, exc)
+        notif["trade_plan"] = plan
+        notif["message"] = f"{notif.get('message', '')} | {plan_text(plan)}"
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("notification_plan: attach_plan hata: %r", exc)
+    return notif
