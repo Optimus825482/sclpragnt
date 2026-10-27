@@ -5559,6 +5559,123 @@ async def list_ma_buy_notified(since_ts: float, limit: int = 30) -> list[dict]:
     return await _run_db(op)
 
 
+# 2026-10-27: SİNYAL SÜRE / STOP İSTATİSTİĞİ (migration 030; app/signal_eta.py yazar/okur).
+def _json_obj(v) -> dict:
+    if isinstance(v, dict):
+        return v
+    try:
+        out = json.loads(v) if v else {}
+        return out if isinstance(out, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _eta_bucket(kind: str, row: dict) -> str:
+    # app.signal_eta.bucket_for ile aynı kural (döngüsel import olmasın diye burada tekrarlı).
+    if kind == "rising":
+        return f"rising:{row.get('kind')}"
+    if kind == "ma_buy":
+        return f"ma_buy:{row.get('timeframe')}"
+    return "radar"
+
+
+async def list_unmeasured_signals(kind: str, since_ts: float, until_ts: float, limit: int) -> list[dict]:
+    """Push'u gitmiş, henüz örneklenmemiş sinyaller (en yeni önce): {ref_id, symbol, signal_ts, entry_price, bucket}.
+
+    kind: radar (monitoring_notifications.sent_via_push) | rising (rising_alerts.sent_via_push, kova `kind`) |
+    ma_buy (ma_buy_signals.push_ok, kova `timeframe`). Zaman aralığı [since_ts, until_ts].
+    """
+    if kind == "radar":
+        sql = ("SELECT id, symbol, detected_at AS ts, price, NULL AS extra FROM monitoring_notifications t "
+               "WHERE t.sent_via_push = TRUE AND t.detected_at >= ? AND t.detected_at <= ? ")
+    elif kind == "rising":
+        sql = ("SELECT id, symbol, created_at AS ts, price, kind AS extra FROM rising_alerts t "
+               "WHERE t.sent_via_push = TRUE AND t.created_at >= ? AND t.created_at <= ? ")
+    elif kind == "ma_buy":
+        sql = ("SELECT id, symbol, notified_at AS ts, signal_price AS price, timeframe AS extra FROM ma_buy_signals t "
+               "WHERE t.push_ok = TRUE AND t.notified_at >= ? AND t.notified_at <= ? ")
+    else:
+        return []
+    sql += ("AND NOT EXISTS (SELECT 1 FROM signal_eta_samples s WHERE s.source_kind = ? AND s.ref_id = t.id) "
+            "ORDER BY ts DESC LIMIT ?")
+
+    def op(conn):
+        rows = conn.execute(sql, (float(since_ts), float(until_ts), kind, int(limit))).fetchall()
+        out = []
+        for r in rows:
+            extra = {"kind": r[4]} if kind == "rising" else ({"timeframe": r[4]} if kind == "ma_buy" else {})
+            out.append({"ref_id": int(r[0]), "symbol": str(r[1]), "signal_ts": float(r[2]),
+                        "entry_price": float(r[3]) if r[3] is not None else None,
+                        "bucket": _eta_bucket(kind, extra)})
+        return out
+    return await _run_db(op)
+
+
+async def insert_eta_samples(samples: list[dict], now: float | None = None) -> int:
+    """Örnekleri yazar (var olan (source_kind, ref_id) atlanır); eklenen sayı."""
+    if not samples:
+        return 0
+    ts = float(now if now is not None else time.time())
+
+    def op(conn):
+        n = 0
+        for s in samples:
+            cur = conn.execute(
+                "INSERT INTO signal_eta_samples(source_kind, ref_id, bucket, symbol, signal_ts, entry_price,"
+                " hits, mae_before, measured_at) VALUES(?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(source_kind, ref_id) DO NOTHING",
+                (str(s["source_kind"]), int(s["ref_id"]), str(s["bucket"]), str(s["symbol"]),
+                 float(s["signal_ts"]), s.get("entry_price"), json.dumps(s["hits"]),
+                 json.dumps(s["mae_before"]), ts))
+            n += int(cur.rowcount or 0)
+        conn.commit()
+        return n
+    return await _run_db(op)
+
+
+async def list_eta_buckets(since_ts: float) -> list[str]:
+    def op(conn):
+        rows = conn.execute("SELECT DISTINCT bucket FROM signal_eta_samples WHERE signal_ts >= ?",
+                            (float(since_ts),)).fetchall()
+        return [str(r[0]) for r in rows]
+    return await _run_db(op)
+
+
+async def list_eta_samples(bucket: str, since_ts: float) -> list[dict]:
+    def op(conn):
+        rows = conn.execute(
+            "SELECT hits, mae_before FROM signal_eta_samples WHERE bucket = ? AND signal_ts >= ?",
+            (str(bucket), float(since_ts))).fetchall()
+        return [{"hits": _json_obj(r[0]), "mae_before": _json_obj(r[1])} for r in rows]
+    return await _run_db(op)
+
+
+async def upsert_eta_stats(bucket: str, threshold: float, stats: dict, now: float | None = None) -> None:
+    ts = float(now if now is not None else time.time())
+
+    def op(conn):
+        conn.execute(
+            "INSERT INTO signal_eta_stats(bucket, threshold, n, hit_rate, p50_min, p75_min, mae_p80_pct, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(bucket, threshold) DO UPDATE SET n=excluded.n, "
+            "hit_rate=excluded.hit_rate, p50_min=excluded.p50_min, p75_min=excluded.p75_min, "
+            "mae_p80_pct=excluded.mae_p80_pct, updated_at=excluded.updated_at",
+            (str(bucket), float(threshold), int(stats["n"]), stats.get("hit_rate"), stats.get("p50_min"),
+             stats.get("p75_min"), stats.get("mae_p80_pct"), ts))
+        conn.commit()
+    await _run_db(op)
+
+
+async def get_eta_stats(bucket: str, threshold: float) -> dict | None:
+    def op(conn):
+        r = conn.execute(
+            "SELECT n, hit_rate, p50_min, p75_min, mae_p80_pct FROM signal_eta_stats "
+            "WHERE bucket = ? AND threshold = ?", (str(bucket), float(threshold))).fetchone()
+        if not r:
+            return None
+        return {"n": int(r[0]), "hit_rate": r[1], "p50_min": r[2], "p75_min": r[3], "mae_p80_pct": r[4]}
+    return await _run_db(op)
+
+
 async def mark_ma_buy_delivery(signal_id: int, *, push_ok: bool | None = None, paper_status: str | None = None,
                                paper_trade_id: int | None = None) -> None:
     """Bildirim/otonom paper sonucunu sinyal satırına yazar (None alanlar korunur)."""
