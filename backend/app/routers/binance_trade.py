@@ -49,6 +49,18 @@ class BinanceExchange:
         row = next((b for b in rows if str(b.get("asset") or "").upper() == asset.upper()), None)
         return float(row.get("free", 0) or 0) if row else 0.0
 
+    async def asset_balance(self, asset: str) -> tuple[float, float]:
+        """SALT OKUNUR: (free, locked). Taze okuma (önbelleği atlar); hata yükselir."""
+        rows = await asyncio.to_thread(btp.get_account_balance, self._k, self._s, True)
+        row = next((b for b in rows if str(b.get("asset") or "").upper() == asset.upper()), None)
+        if not row:
+            return 0.0, 0.0
+        return float(row.get("free", 0) or 0), float(row.get("locked", 0) or 0)
+
+    async def open_orders(self, symbol_u: str) -> list[dict]:
+        """SALT OKUNUR: sembolün açık emirleri (OCO bacakları orderListId taşır); hata yükselir."""
+        return await asyncio.to_thread(btp.get_open_orders, self._k, self._s, symbol_u)
+
     async def price(self, symbol_u: str):
         """Önce bellekteki ticker; yoksa public REST. (`btp._resolve_live_price` senkron sarmalı async `ticker_price`'ı
         beklemediği için bellek dışı coinlerde None dönüyordu.)"""

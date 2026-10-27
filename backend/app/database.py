@@ -6947,6 +6947,62 @@ async def get_order_request(user_id: int, client_order_id: str) -> dict | None:
     return await _run_db(op)
 
 
+# Gerçek pozisyon çıkış hatırlatıcısı (2026-10-27, Task 7). Aşama bilgisi YENİ SÜTUN/MİGRASYON olmadan
+# `result.exit_reminder` JSON'unda tutulur: {"stage1_at": ts, "stage2_at": ts, "closed": ts}.
+EXIT_REMINDER_STAGE_KEYS = {"stage1": "stage1_at", "stage2": "stage2_at", "kapali": "closed"}
+EXIT_REMINDER_MAX_AGE_SEC = 3 * 86400   # çıkış zamanından bu kadar sonra hatırlatma artık anlamsız
+
+
+async def list_plan_order_requests_due(now: float) -> list[dict]:
+    """Çıkış zamanı gelmiş, hatırlatması BİTMEMİŞ tamamlanmış plan emirleri (tüm kullanıcılar).
+
+    Hariç: kapalı işaretli, aşama 2 gönderilmiş, ya da aşama 1 gönderilmiş ve ek süre (grace) olmayan satırlar.
+    """
+    def op(conn):
+        rows = conn.execute(
+            "SELECT user_id, client_order_id, symbol, result FROM order_requests "
+            "WHERE status='done' AND result->>'exit_at' IS NOT NULL "
+            "AND (result->>'exit_at')::double precision <= %s "
+            "AND (result->>'exit_at')::double precision >= %s "
+            "AND result->'exit_reminder'->>'closed' IS NULL "
+            "AND result->'exit_reminder'->>'stage2_at' IS NULL "
+            "AND NOT (result->'exit_reminder'->>'stage1_at' IS NOT NULL "
+            "AND COALESCE((result->>'grace_minutes')::double precision, 0) <= 0) "
+            "ORDER BY created_at",
+            (float(now), float(now) - EXIT_REMINDER_MAX_AGE_SEC)).fetchall()
+        out = []
+        for row in rows:
+            result = row[3]
+            if isinstance(result, str):
+                try:
+                    result = json.loads(result)
+                except ValueError:
+                    result = {}
+            out.append({"user_id": int(row[0]), "client_order_id": str(row[1]), "symbol": row[2],
+                        "result": result if isinstance(result, dict) else {}})
+        return out
+    return await _run_db(op)
+
+
+async def mark_exit_reminder(user_id: int, client_order_id: str, stage: str) -> bool:
+    """Aşamayı `result.exit_reminder` içine ATOMİK işaretler. Bu çağrı ilk işaretleyen ise True (çok işçi güvenli:
+    aynı aşama iki kez gönderilmez). stage: stage1 | stage2 | kapali."""
+    key = EXIT_REMINDER_STAGE_KEYS.get(stage)
+    if key is None:
+        raise ValueError(f"geçersiz hatırlatma aşaması: {stage}")
+
+    def op(conn):
+        now = time.time()
+        cur = conn.execute(
+            "UPDATE order_requests SET result = jsonb_set(COALESCE(result, '{}'::jsonb), '{exit_reminder}', "
+            "COALESCE(result->'exit_reminder', '{}'::jsonb) || jsonb_build_object(%s::text, %s::double precision)), "
+            "updated_at=%s WHERE user_id=%s AND client_order_id=%s AND result->'exit_reminder'->>%s IS NULL",
+            (key, now, now, int(user_id), str(client_order_id), key))
+        conn.commit()
+        return int(getattr(cur, "rowcount", 0) or 0) == 1
+    return await _run_db(op)
+
+
 async def get_user_risk_settings(user_id: int) -> dict:
     """Risk Merkezi ayarları; kayıt yoksa varsayılanlar (app/risk_settings.py)."""
     from app.risk_settings import DEFAULTS
