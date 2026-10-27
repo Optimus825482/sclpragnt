@@ -5622,7 +5622,7 @@ async def insert_eta_samples(samples: list[dict], now: float | None = None) -> i
         for s in samples:
             cur = conn.execute(
                 "INSERT INTO signal_eta_samples(source_kind, ref_id, bucket, symbol, signal_ts, entry_price,"
-                " hits, mae_before, measured_at) VALUES(?,?,?,?,?,?,?,?,?) "
+                " hits, mae_before, measured_at) VALUES(?,?,?,?,?,?,?::jsonb,?::jsonb,?) "
                 "ON CONFLICT(source_kind, ref_id) DO NOTHING",
                 (str(s["source_kind"]), int(s["ref_id"]), str(s["bucket"]), str(s["symbol"]),
                  float(s["signal_ts"]), s.get("entry_price"), json.dumps(s["hits"]),
@@ -5661,6 +5661,14 @@ async def upsert_eta_stats(bucket: str, threshold: float, stats: dict, now: floa
             "mae_p80_pct=excluded.mae_p80_pct, updated_at=excluded.updated_at",
             (str(bucket), float(threshold), int(stats["n"]), stats.get("hit_rate"), stats.get("p50_min"),
              stats.get("p75_min"), stats.get("mae_p80_pct"), ts))
+        conn.commit()
+    await _run_db(op)
+
+
+async def delete_eta_stats(bucket: str, threshold: float) -> None:
+    def op(conn):
+        conn.execute("DELETE FROM signal_eta_stats WHERE bucket = ? AND threshold = ?",
+                     (str(bucket), float(threshold)))
         conn.commit()
     await _run_db(op)
 

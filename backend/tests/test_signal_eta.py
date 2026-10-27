@@ -52,3 +52,21 @@ def test_get_stats_uses_threshold_and_cache():
     assert r1 == row and r2 == row
     assert g.await_count == 1
     assert g.await_args.args == ("radar", 5.0)
+
+
+def test_first_hits_minute_is_time_based_with_gap():
+    # 3. dakikada mum yok (islem yok); hedef 4. dakikanin mumunda: dakika 4 (indeks 3 degil)
+    candles = [_c(0, 1.01, 0.99), _c(1, 1.02, 0.99), _c(3, 1.05, 1.0)]
+    hits, _ = signal_eta.first_hits(candles, 1.0, (3.6,), start_ms=0)
+    assert hits == {"3.6": 4}
+
+
+def test_first_hits_cuts_window_by_time():
+    candles = [_c(0, 1.0, 1.0), _c(1440, 1.10, 1.0)]
+    hits, _ = signal_eta.first_hits(candles, 1.0, (3.6,), start_ms=0)
+    assert hits == {"3.6": None}
+
+
+def test_tombstone_excluded_from_stats():
+    s = [{"hits": {"3.6": 5}, "mae_before": {"3.6": -1.0}}] * 29 + [{"hits": {}, "mae_before": {}}] * 5
+    assert signal_eta.bucket_stats(s, 3.6) is None

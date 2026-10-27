@@ -33,8 +33,12 @@ def _key(th: float) -> str:
     return str(float(th))
 
 
-def first_hits(candles: list, entry: float, thresholds=THRESHOLDS) -> tuple[dict, dict]:
-    """(hits, mae_before): eşik başına ilk ulaşma dakikası (mum indeksi + 1) ve o muma kadar en kötü düşüş %.
+def first_hits(candles: list, entry: float, thresholds=THRESHOLDS,
+               start_ms: int | None = None) -> tuple[dict, dict]:
+    """(hits, mae_before): eşik başına ilk ulaşma dakikası ve o muma kadar en kötü düşüş %.
+
+    Dakika ZAMAN tabanlıdır: (mum_açılışı - start_ms)//60000 + 1 (Binance işlem olmayan dakikaların mumunu
+    atlar, indeks kullanılamaz). start_ms varsayılanı ilk mumun açılışıdır. 24 saatlik pencere zamanla kesilir.
 
     Ulaşılan mumun kendi dibi de MAE'ye dahildir (muhafazakâr). Ulaşılmayan eşik: ikisi de None.
     """
@@ -44,14 +48,23 @@ def first_hits(candles: list, entry: float, thresholds=THRESHOLDS) -> tuple[dict
     if entry <= 0:
         return hits, mae
     worst = 0.0
-    for i, c in enumerate(candles):
+    if not candles:
+        return hits, mae
+    start = int(start_ms) if start_ms is not None else int(candles[0][0])
+    end = start + WINDOW_MIN * 60_000
+    for c in candles:
+        open_ms = int(c[0])
+        if open_ms >= end:
+            break
+        if open_ms < start:
+            continue
         high, low = float(c[2]), float(c[3])
         worst = min(worst, (low / entry - 1.0) * 100.0)
         rise = (high / entry - 1.0) * 100.0
         for t in thresholds:
             k = _key(t)
             if hits[k] is None and rise >= t:
-                hits[k] = i + 1
+                hits[k] = (open_ms - start) // 60_000 + 1
                 mae[k] = worst
         if all(v is not None for v in hits.values()):
             break
@@ -61,6 +74,7 @@ def first_hits(candles: list, entry: float, thresholds=THRESHOLDS) -> tuple[dict
 def bucket_stats(samples: list[dict], threshold: float) -> dict | None:
     """Kova özeti; n < MIN_SAMPLES → None. MAE yalnız kazananlardan, POZİTİF % olarak."""
     k = _key(threshold)
+    samples = [s for s in samples if s.get("hits")]  # tombstone (hits={}) istatistiğe girmez
     n = len(samples)
     if n < MIN_SAMPLES:
         return None
@@ -104,48 +118,72 @@ async def get_stats(bucket: str, gross_target_pct: float) -> dict | None:
     return row
 
 
-async def _fetch_window(symbol: str, signal_ts: float) -> list:
-    """Sinyal dakikasından başlayan 1440 adet 1m mum (iki çağrı); eksikse kısa liste döner."""
+async def _fetch_window(symbol: str, signal_ts: float) -> tuple[list, int, bool]:
+    """(mumlar, start_ms, tam_mı): sinyal dakikasından 24 saatlik 1m mum (en çok iki çağrı).
+
+    Tamlık ZAMAN kapsamıyla yargılanır: son mum start+1440dk-5dk'ya ulaştıysa ya da API veri sonunu
+    bildirdiyse (<1000 mum) tam sayılır; Binance işlem olmayan dakikaların mumunu atlar, sayıya bakılmaz.
+    """
     start = int(signal_ts // 60) * 60_000
+    end = start + WINDOW_MIN * 60_000
+    cursor = start
     out: list = []
+    complete = False
     for _ in range(2):
-        batch = await binance_tr_public.klines(symbol, "1m", limit=1000, start_time_ms=start)
+        batch = await binance_tr_public.klines(symbol, "1m", limit=1000, start_time_ms=cursor)
         if not batch:
+            complete = bool(out)
             break
         out.extend(batch)
-        if len(batch) < 1000:
+        last = int(batch[-1][0])
+        if last >= end - 5 * 60_000:
+            complete = True
             break
-        start = int(batch[-1][0]) + 60_000
-    return out[:WINDOW_MIN]
+        if len(batch) < 1000:
+            complete = True  # veri sonu
+            break
+        cursor = last + 60_000
+    return [c for c in out if int(c[0]) < end], start, complete
+
+
+def _tombstone(kind: str, r: dict) -> dict:
+    # hits={} = ölçülemedi işareti: yeniden seçilmez, bucket_stats'e girmez.
+    return {"source_kind": kind, "ref_id": r["ref_id"], "bucket": r["bucket"], "symbol": r["symbol"],
+            "signal_ts": r["signal_ts"], "entry_price": r.get("entry_price"), "hits": {}, "mae_before": {}}
 
 
 async def measure_batch(now: float | None = None) -> int:
-    """Ölçülmemiş, penceresi dolmuş sinyallerden en çok SIGNAL_ETA_BATCH örnek yazar."""
+    """Ölçülmemiş, penceresi dolmuş sinyallerden en çok SIGNAL_ETA_BATCH örnek yazar (kaynak başına eşit pay)."""
     now = float(now if now is not None else time.time())
-    budget = max(1, int(getattr(config, "SIGNAL_ETA_BATCH", 200)))
+    total = max(1, int(getattr(config, "SIGNAL_ETA_BATCH", 200)))
+    share = max(1, total // len(SOURCE_KINDS))
     since = now - LOOKBACK_DAYS * 86400
     until = now - (WINDOW_MIN + 5) * 60
     written = 0
     for kind in SOURCE_KINDS:
-        if budget <= 0:
-            break
         try:
-            rows = await database.list_unmeasured_signals(kind, since, until, budget)
+            rows = await database.list_unmeasured_signals(kind, since, until, share)
         except Exception as exc:  # noqa: BLE001
             logger.warning("signal_eta: %s sinyalleri okunamadı: %s", kind, exc)
             continue
         samples = []
         for r in rows:
-            budget -= 1
             try:
-                candles = await _fetch_window(r["symbol"], r["signal_ts"])
-                if len(candles) < WINDOW_MIN * 0.9:
-                    continue  # yetersiz veri: örnek yazma (yanıltıcı "ulaşmadı" olmasın)
-                entry = float(r.get("entry_price") or 0) or float(candles[0][1])
-                hits, mae = first_hits(candles, entry)
-                samples.append({"source_kind": kind, "ref_id": r["ref_id"], "bucket": r["bucket"],
-                                "symbol": r["symbol"], "signal_ts": r["signal_ts"], "entry_price": entry,
-                                "hits": hits, "mae_before": mae})
+                candles, start_ms, complete = await _fetch_window(r["symbol"], r["signal_ts"])
+                if not candles:
+                    samples.append(_tombstone(kind, r))  # veri yok / delist
+                elif complete:
+                    entry = float(r.get("entry_price") or 0) or float(candles[0][1])
+                    hits, mae = first_hits(candles, entry, start_ms=start_ms)
+                    samples.append({"source_kind": kind, "ref_id": r["ref_id"], "bucket": r["bucket"],
+                                    "symbol": r["symbol"], "signal_ts": r["signal_ts"], "entry_price": entry,
+                                    "hits": hits, "mae_before": mae})
+                # eksik kapsam (geçici): sonraki tura bırak
+            except binance_tr_public.BinanceCooldownError as exc:
+                logger.warning("signal_eta: soğuma penceresi, %s turu bırakıldı: %s", kind, exc)
+                break
+            except binance_tr_public.PermanentAPIError:
+                samples.append(_tombstone(kind, r))  # geçersiz sembol: kalıcı
             except Exception as exc:  # noqa: BLE001 — tek sembol hatası döngüyü durdurmasın
                 logger.warning("signal_eta: %s ölçülemedi: %s", r.get("symbol"), exc)
             await asyncio.sleep(0.2)
@@ -167,6 +205,8 @@ async def recompute_stats(now: float | None = None) -> int:
             if st is not None:
                 await database.upsert_eta_stats(b, t, st, now=now)
                 done += 1
+            else:
+                await database.delete_eta_stats(b, t)  # bayat satır kalmasın
     _CACHE.clear()
     return done
 
