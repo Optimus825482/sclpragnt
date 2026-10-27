@@ -210,15 +210,22 @@ def ma_buy_row_plan_key(row: dict) -> str | None:
 
 
 async def enrich_rows_with_plans(rows: list[dict], key_fn) -> None:
-    """Satırlara `plan_key` ve `trade_plan` ekler (TEK toplu sorgu). Plan yok/hata → trade_plan None; asla fırlatmaz."""
+    """Satırlara `plan_key` ve `trade_plan` ekler (TEK toplu sorgu). Asla fırlatmaz.
+
+    Satırın kendi `plan_key`'i varsa o, yoksa `key_fn(row)` kullanılır. Saklı planı OLMAYAN satırda
+    `trade_plan` ve `plan_key` ikisi de None olur (var olmayan plana işaret eden anahtar dönmez).
+    Zaten `trade_plan` taşıyan satıra (oturum geçmişi) dokunulmaz.
+    """
+    pending = [r for r in rows if not r.get("trade_plan")]
     try:
-        keys = {id(r): key_fn(r) for r in rows}
+        keys = {id(r): (r.get("plan_key") or key_fn(r)) for r in pending}
         from app import database
         plans = await database.get_trade_plans([k for k in keys.values() if k])
     except Exception as exc:  # noqa: BLE001
         logger.warning("notification_plan: satır planları okunamadı: %r", exc)
         keys, plans = {}, {}
-    for r in rows:
+    for r in pending:
         k = keys.get(id(r))
-        r["plan_key"] = k
-        r["trade_plan"] = plans.get(k) if k else None
+        plan = plans.get(k) if k else None
+        r["trade_plan"] = plan
+        r["plan_key"] = k if plan is not None else None

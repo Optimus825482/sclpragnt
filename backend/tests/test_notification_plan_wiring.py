@@ -115,7 +115,8 @@ def test_enrich_rows_with_plans_single_batched_lookup():
         _run(np_.enrich_rows_with_plans(rows, np_.radar_row_plan_key))
     assert mock.await_count == 1
     assert rows[0]["plan_key"] == "monitoring-AAATRY-10" and rows[0]["trade_plan"] == {"max_amount_try": 5000.0}
-    assert rows[1]["plan_key"] == "monitoring-BBBTRY-20" and rows[1]["trade_plan"] is None
+    # saklı planı olmayan satır: plan_key de null (var olmayan plana işaret etmez)
+    assert rows[1]["plan_key"] is None and rows[1]["trade_plan"] is None
 
 
 def test_enrich_rows_db_failure_gives_null_plans():
@@ -124,3 +125,15 @@ def test_enrich_rows_db_failure_gives_null_plans():
     with patch("app.database.get_trade_plans", AsyncMock(side_effect=RuntimeError("db"))):
         _run(np_.enrich_rows_with_plans(rows, np_.ma_buy_row_plan_key))
     assert rows[0]["trade_plan"] is None
+
+
+def test_enrich_skips_rows_with_plan_and_uses_own_key():
+    from app import notification_plan as np_
+    own = {"symbol": "AAATRY", "detected_at": 1.0, "trade_plan": {"x": 1}, "plan_key": "mine"}
+    keyed = {"symbol": "BBBTRY", "detected_at": 2.0, "plan_key": "custom-key"}
+    mock = AsyncMock(return_value={"custom-key": {"y": 2}})
+    with patch("app.database.get_trade_plans", mock):
+        _run(np_.enrich_rows_with_plans([own, keyed], np_.radar_row_plan_key))
+    assert mock.await_args.args[0] == ["custom-key"]
+    assert own["trade_plan"] == {"x": 1} and own["plan_key"] == "mine"
+    assert keyed["trade_plan"] == {"y": 2} and keyed["plan_key"] == "custom-key"
