@@ -55,3 +55,25 @@ describe("NotificationCard daily_seq", () => {
     expect(render({ ...row, daily_seq: null })).not.toContain("Bugün #");
   });
 });
+
+describe("NotificationCard işlem planı", () => {
+  const plan = {
+    symbol: "TREETRY", bucket: "radar", entry_ref_price: 1.23, max_amount_try: 40_999.7, max_amount_binding: "depth",
+    target_net_pct: 3, target_gross_pct: 3.4, target_price: 6.2199, stop_pct: 4.2, stop_price: 5.82,
+    eta_minutes: 35, exit_at: NOW + 2100, grace_minutes: 90, hit_rate: 0.62, sample_n: 50,
+    profile_exit: false, warnings: ["hedef_gercekci_degil"], created_at: NOW,
+  };
+  it("plan varsa kutucuklar, özet satırı ve uyarı rozeti görünür", () => {
+    const html = render({ ...row, trade_plan: plan, plan_key: "k1" });
+    expect(html).toContain("MAKS TUTAR");
+    expect(html).toContain("40.000 TL");
+    expect(html).toContain("HEDEF (+%3 net)");
+    expect(html).toContain("STOP");
+    expect(html).toContain("Hedef gerçekçi değil");
+    expect(html).toContain("Maks: 40.000 TL | Hedef 6,22 (+%3 net)");
+  });
+  it("plan yoksa plan arayüzü çizilmez", () => {
+    expect(render(row)).not.toContain("MAKS TUTAR");
+    expect(render({ ...row, trade_plan: null })).not.toContain("MAKS TUTAR");
+  });
+});

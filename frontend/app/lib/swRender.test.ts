@@ -241,3 +241,9 @@ describe("sayfa görünürken push (iOS bildirimsiz push riski)", () => {
     expect(sw.closed).toEqual([]);
   });
 });
+
+describe("sw şablonu: Alım yap derin bağlantısı", () => {
+  it("plan_key varsa &key= (URL-kodlu) eklenir", () => {
+    expect(TEMPLATE).toContain('if (data.plan_key) buyUrl += "&key=" + encodeURIComponent(String(data.plan_key));');
+  });
+});

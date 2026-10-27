@@ -2,6 +2,7 @@
 import Link from "next/link";
 import PctChange from "../PctChange";
 import DailySeqChip from "./DailySeqChip";
+import { planSummary, planTiles, planWarningLabels, type TradePlan } from "./tradePlan";
 import { formatPrice, toMs } from "../../../lib/format";
 import { SCORE_LABEL, SCORE_TOOLTIP, baseSymbol, confidenceBadge, hitProbLabel, isRegimeTitle, modeLabel, netTargetText, notificationStatus, type NotificationStatus } from "../../../lib/userUi";
 
@@ -32,6 +33,9 @@ export type RecentRow = {
   timeframe?: string | null;   // grafik bağlantısı + TF rozeti ("M5")
   kind_label?: string | null;  // tür rozeti (varsayılan "Yükseliş adayı")
   detail?: string | null;      // ek satır (ör. "Turuncu maviyi yukarı kesti")
+  // 2026-10-27: bildirim işlem planı (yoksa null / eksik -> plan arayüzü hiç çizilmez) + dondurma anahtarı.
+  trade_plan?: TradePlan | null;
+  plan_key?: string | null;
 };
 
 /** "14:05 · 12 dk önce" */
@@ -172,6 +176,26 @@ export default function NotificationCard({
           <dd className="text-xs"><PctChange base={row.price} live={live} /></dd>
         </div>
       </dl>
+
+      {row.trade_plan && (
+        <div className="mt-3 rounded-lg border border-bunker-border p-2" aria-label="İşlem planı">
+          <dl className="grid grid-cols-3 gap-2 text-sm">
+            {planTiles(row.trade_plan).map((t) => (
+              <div key={t.label}>
+                <dt className="text-xs text-bunker-muted">{t.label}</dt>
+                <dd className="font-semibold">{t.value}</dd>
+                {t.sub && <dd className="text-xs text-bunker-muted">{t.sub}</dd>}
+              </div>
+            ))}
+          </dl>
+          <p className="mt-2 text-xs text-bunker-muted">{planSummary(row.trade_plan, nowSec)}</p>
+          {planWarningLabels(row.trade_plan.warnings).length > 0 && (
+            <p className="mt-1 flex flex-wrap gap-1">
+              {planWarningLabels(row.trade_plan.warnings).map((w) => <span key={w} className="u-chip u-chip-warn">{w}</span>)}
+            </p>
+          )}
+        </div>
+      )}
 
       <p className="mt-2 flex flex-wrap items-center gap-2">
         <span className="u-chip u-chip-info" title={mode ? `Mod: ${mode}` : undefined}>{row.kind_label || "Yükseliş adayı"}</span>

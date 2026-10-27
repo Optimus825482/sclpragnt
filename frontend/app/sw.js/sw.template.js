@@ -131,6 +131,8 @@ self.addEventListener("push", function (event) {
       var buyUrl = "/?buy=" + encodeURIComponent(sym);
       var px = Number(data.price);
       if (px > 0 && isFinite(px)) buyUrl += "&buy_price=" + encodeURIComponent(String(px));
+      // İşlem planı dondurma anahtarı: alım penceresi planı bununla çeker (yoksa plansız açılır).
+      if (data.plan_key) buyUrl += "&key=" + encodeURIComponent(String(data.plan_key));
       notifOpts.data.buyUrl = buyUrl;
       notifOpts.actions = [
         { action: "buy", title: "Alım yap" },
