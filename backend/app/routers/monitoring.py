@@ -2192,7 +2192,8 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
     # Sink politikası (`notification_policy`) kararı burada KAYIT YAZMADAN işlenir ki
     # bloklanan aday push/WS/otonom paper yollarına girmesin (eski davranış aynen).
     if plan_batch:
-        await asyncio.gather(*(notification_plan.attach_plan(n, "radar") for n in plan_batch))
+        # Güncellenen (zaten bildirilmiş) adayın planı saklıysa yeniden kurulmaz (tarama başına REST yok).
+        await notification_plan.attach_plans(plan_batch, "radar")
     if new_entries:
         for n in new_entries:
             n["sent_via_push"] = False

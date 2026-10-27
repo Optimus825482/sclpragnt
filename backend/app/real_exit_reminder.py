@@ -164,7 +164,8 @@ async def _handle_row(row: dict, now: float, fee: float, exchanges: dict) -> int
     sym = symbol_u.replace("_", "")
     res = await alerting.deliver_web_push(
         _message(sym, net_pct, advice), title="Çıkış zamanı", url="/binance-tr", tag=f"exit-{sym}-{cid}",
-        extra={"source": "real_exit_reminder", "symbol": symbol_u, "stage": stage, "plan_key": result.get("plan_key")},
+        # plan_key YOK: SW bu kaynakta "Alım yap" göstermez (hatırlatıcı alım değil, çıkış uyarısıdır).
+        extra={"source": "real_exit_reminder", "symbol": symbol_u, "stage": stage},
         usernames=[username])
     res = res or {}
     if not res.get("ok"):

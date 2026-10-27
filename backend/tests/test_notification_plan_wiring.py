@@ -39,14 +39,53 @@ def test_second_attach_keeps_first_plan():
 def test_attach_plan_none_keeps_message():
     with patch.object(notification_plan, "build_plan", AsyncMock(return_value=None)):
         n = _run(notification_plan.attach_plan(_notif(notification_key="k2"), "radar"))
-    assert n["message"] == "m" and n["trade_plan"] is None and n["plan_key"] == "k2"
+    # plan yoksa plan_key de None (push extra'sı var olmayan plana işaret etmez)
+    assert n["message"] == "m" and n["trade_plan"] is None and n["plan_key"] is None
 
 
 def test_key_falls_back_to_tag_detected_at():
-    with patch.object(notification_plan, "build_plan", AsyncMock(return_value=None)):
+    with patch.object(notification_plan, "build_plan", AsyncMock(return_value=PLAN)),             patch("app.database.save_trade_plan", AsyncMock(return_value=PLAN)):
         n = _run(notification_plan.attach_plan(
             _notif(tag="monitoring-XTRY", detected_at=1234.9), "radar"))
     assert n["plan_key"] == "monitoring-XTRY-1234"
+
+
+def test_attach_plans_reuses_stored_plan_for_updated_notification():
+    bp = AsyncMock(return_value=PLAN2)
+    gp = AsyncMock(return_value={"k-upd": PLAN})
+    save = AsyncMock(return_value=PLAN2)
+    upd = _notif(notification_key="k-upd", updated=True)
+    new = _notif(notification_key="k-new")
+    with patch.object(notification_plan, "build_plan", bp),             patch("app.database.get_trade_plans", gp), patch("app.database.save_trade_plan", save):
+        _run(notification_plan.attach_plans([upd, new], "radar"))
+    assert gp.await_count == 1 and gp.await_args.args[0] == ["k-upd"]     # yalnız güncellenenler, tek sorgu
+    assert bp.await_count == 1 and bp.await_args.args[0] == "XTRY"         # yalnız yeni bildirim kurulur
+    assert upd["trade_plan"] == PLAN and upd["plan_key"] == "k-upd" and "Maks:" in upd["message"]
+    assert new["trade_plan"] == PLAN2 and new["plan_key"] == "k-new"
+    assert [c.args[0] for c in save.await_args_list] == ["k-new"]
+
+
+def test_attach_plans_updated_without_stored_plan_builds():
+    bp = AsyncMock(return_value=PLAN)
+    with patch.object(notification_plan, "build_plan", bp),             patch("app.database.get_trade_plans", AsyncMock(return_value={})),             patch("app.database.save_trade_plan", AsyncMock(return_value=PLAN)):
+        upd = _notif(notification_key="k-upd", updated=True)
+        _run(notification_plan.attach_plans([upd], "radar"))
+    assert bp.await_count == 1 and upd["trade_plan"] == PLAN
+
+
+def test_attach_plans_without_updates_skips_lookup():
+    gp = AsyncMock(return_value={})
+    with patch("app.database.get_trade_plans", gp):
+        _run(notification_plan.attach_plans([_notif(notification_key="a")], "radar"))
+    gp.assert_not_awaited()
+
+
+def test_attach_plans_lookup_failure_falls_back_to_build():
+    bp = AsyncMock(return_value=None)
+    with patch.object(notification_plan, "build_plan", bp),             patch("app.database.get_trade_plans", AsyncMock(side_effect=RuntimeError("db"))):
+        upd = _notif(notification_key="k", updated=True)
+        _run(notification_plan.attach_plans([upd], "radar"))
+    assert bp.await_count == 1 and upd["plan_key"] is None
 
 
 def test_db_failure_still_returns_plan():

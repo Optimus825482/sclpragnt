@@ -56,8 +56,17 @@ def test_stop_clamped():
 
 
 def test_unrealistic_warning():
-    assert "hedef_gercekci_degil" in _compose(signal_target_pct=9.0)["warnings"]
+    # pahalı defter (yüksek maliyet) → defter brüt hedefi > 8 → uyarı
+    assert "hedef_gercekci_degil" in _compose(fee_frac=0.025)["warnings"]
     assert "hedef_gercekci_degil" not in _compose()["warnings"]
+
+
+def test_unrealistic_check_uses_book_gross_not_signal_target():
+    # sinyal hedefi %9 defter hedefini geçer ama defter hedefi gerçekçi → uyarı YOK
+    p = _compose(signal_target_pct=9.0)
+    assert p["target_gross_pct"] == 9.0 and p["target_source"] == "signal"
+    assert "hedef_gercekci_degil" not in p["warnings"]
+    assert _compose()["target_source"] == "book"
 
 
 def test_exit_advice_rules():
@@ -93,6 +102,27 @@ SAMPLE_PLAN = {
 def test_plan_text_exact():
     assert notification_plan.plan_text(SAMPLE_PLAN) == (
         "Maks: 40.000 TL | Hedef 6,22 (+%3 net) | ~35 dk (geçmişte %62) | Çıkış 20:45'e kadar | Stop 5,82")
+
+
+def test_plan_text_signal_target_shows_gross():
+    t = notification_plan.plan_text({**SAMPLE_PLAN, "target_gross_pct": 9.0, "target_source": "signal"})
+    assert "Hedef 6,22 (+%9 brüt)" in t and "net)" not in t
+    # eski planlar (alan yok) ve defter kaynağı: net etiketi
+    assert "(+%3 net)" in notification_plan.plan_text({**SAMPLE_PLAN, "target_source": "book"})
+
+
+def test_plan_text_profile_exit_without_stats_keeps_exit_and_stop():
+    t = notification_plan.plan_text({**SAMPLE_PLAN, "profile_exit": True, "eta_minutes": None, "hit_rate": None,
+                                     "warnings": ["veri_yetersiz"]})
+    assert t == ("Maks: 40.000 TL | Hedef 6,22 (+%3.4 brüt) | Süre: veri yetersiz | "
+                 "Çıkış 20:45'e kadar | Stop 5,82")
+
+
+def test_compose_profile_exit_no_stats_text():
+    p = _compose(stats=None, signal_target_pct=10.0, profile={"stop_loss_pct": 8.0, "max_hold_minutes": 60})
+    assert "veri_yetersiz" in p["warnings"] and p["stop_price"] is not None and p["exit_at"] is not None
+    t = notification_plan.plan_text(p)
+    assert "Süre: veri yetersiz" in t and "Çıkış" in t and "Stop" in t and "(+%10 brüt)" in t
 
 
 def test_plan_text_variants():

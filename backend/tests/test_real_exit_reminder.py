@@ -117,6 +117,8 @@ def test_stage1_push_when_open_and_due(env):
     assert p["url"] == "/binance-tr"
     assert p["tag"] == "exit-ADATRY-cid00001"
     assert p["usernames"] == ["erkan"]          # yalnız pozisyon sahibine
+    # SW "Alım yap" düğmesini bu kaynakta kapatır; alım planı anahtarı taşınmaz
+    assert p["extra"]["source"] == "real_exit_reminder" and "plan_key" not in p["extra"]
     assert env.db.marks == [(7, "cid00001", "stage1")]
 
 

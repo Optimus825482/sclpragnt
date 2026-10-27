@@ -29,13 +29,17 @@ def compose_plan(*, symbol, bucket, price, signal_target_pct, book, quote_volume
     asks = parse_levels(book.get("asks") or [])
     bids = parse_levels(book.get("bids") or [])
     safe = max_safe_amount(asks, bids, quote_volume_try)
-    gross = gross_target_pct(TARGET_NET_PCT, safe["entry_slip_pct"], safe["exit_slip_pct"], fee_frac)
+    book_gross = gross_target_pct(TARGET_NET_PCT, safe["entry_slip_pct"], safe["exit_slip_pct"], fee_frac)
+    gross = book_gross
     sig = float(signal_target_pct or 0.0)
-    if sig > gross:
+    if sig > book_gross:
+        # sinyal hedefi kazanır: metin "net %3" değil BRÜT hedefi gösterir (target_source="signal")
         profile_exit = bool(profile)
         gross = sig
+        target_source = "signal"
     else:
         profile_exit = False
+        target_source = "book"
     amount = float(safe["amount_try"])
     warnings: list[str] = []
 
@@ -58,13 +62,14 @@ def compose_plan(*, symbol, bucket, price, signal_target_pct, book, quote_volume
         stop_price = price * (1 - stop_pct / 100)
     if not stats or (not profile_exit and (exit_at is None or stop_pct is None)):
         warnings.append("veri_yetersiz")
-    if gross > UNREALISTIC_GROSS_PCT or amount < float(config.MIN_PARTIAL_ORDER_TRY):
+    # gerçekçilik DEFTERDEN türeyen brüt hedefe bakar (sinyal hedefi geçersiz kılmadan önce)
+    if book_gross > UNREALISTIC_GROSS_PCT or amount < float(config.MIN_PARTIAL_ORDER_TRY):
         warnings.append("hedef_gercekci_degil")
 
     return {
         "symbol": symbol, "bucket": bucket, "entry_ref_price": price,
         "max_amount_try": amount, "max_amount_binding": safe["binding"],
-        "target_net_pct": TARGET_NET_PCT, "target_gross_pct": gross,
+        "target_net_pct": TARGET_NET_PCT, "target_gross_pct": gross, "target_source": target_source,
         "target_price": price * (1 + gross / 100),
         "stop_pct": stop_pct, "stop_price": stop_price,
         "eta_minutes": eta, "exit_at": exit_at, "grace_minutes": grace,
@@ -127,22 +132,30 @@ def _fmt_eta(minutes: float) -> str:
     return f"~{m} dk" if m < 60 else f"~{m // 60} sa {m % 60} dk"
 
 
+def plan_shows_gross(plan: dict) -> bool:
+    """Hedef etiketi brüt mü? Profil çıkışı ya da sinyal hedefi defter hedefini geçtiyse (target_source="signal")."""
+    return bool(plan.get("profile_exit")) or plan.get("target_source") == "signal"
+
+
 def plan_text(plan: dict) -> str:
     warnings = plan.get("warnings") or []
-    if plan.get("profile_exit"):
+    if plan_shows_gross(plan):
         tag = f"(+%{plan['target_gross_pct']:g} brüt)"
     else:
         tag = f"(+%{plan['target_net_pct']:g} net)"
     parts = [f"Maks: {_fmt_amount(plan['max_amount_try'])}",
              f"Hedef {_fmt_price(plan['target_price'])} {tag}"]
-    if "veri_yetersiz" in warnings:
+    lacking = "veri_yetersiz" in warnings
+    if lacking:
         parts.append("Süre: veri yetersiz")
-    else:
-        if plan.get("eta_minutes") is not None:
-            eta = _fmt_eta(plan["eta_minutes"])
-            if plan.get("hit_rate") is not None:
-                eta += f" (geçmişte %{round(float(plan['hit_rate']) * 100)})"
-            parts.append(eta)
+    elif plan.get("eta_minutes") is not None:
+        eta = _fmt_eta(plan["eta_minutes"])
+        if plan.get("hit_rate") is not None:
+            eta += f" (geçmişte %{round(float(plan['hit_rate']) * 100)})"
+        parts.append(eta)
+    # Profil çıkışında istatistik yoksa yalnız SÜRE bilinmez; profilin çıkış saati / stop'u
+    # (alım penceresi ve hatırlatıcının kullandığı) yine gösterilir. Profilsiz plan: eskisi gibi gizli.
+    if not lacking or plan.get("profile_exit"):
         if plan.get("exit_at") is not None:
             ex = datetime.fromtimestamp(float(plan["exit_at"]), _TZ)
             cr = datetime.fromtimestamp(float(plan.get("created_at") or time.time()), _TZ)
@@ -163,28 +176,53 @@ def plan_key_for(notif: dict) -> str:
     return f"{notif.get('tag')}-{int(float(notif.get('detected_at') or 0))}"
 
 
-async def attach_plan(notif: dict, bucket: str, profile: dict | None = None) -> dict:
-    """Planı kurar, mesaja ekler, anahtarla dondurur. Bildirim yoluna ASLA hata sızdırmaz."""
+async def attach_plan(notif: dict, bucket: str, profile: dict | None = None, *,
+                      stored: dict | None = None) -> dict:
+    """Planı kurar, mesaja ekler, anahtarla dondurur. Bildirim yoluna ASLA hata sızdırmaz.
+
+    `stored` (aynı anahtarla önceden dondurulmuş plan) verilirse defter/ticker REST çağrısı YAPILMAZ.
+    `plan_key` yalnız plan varsa (saklı ya da kurulan) dolar; aksi halde None (var olmayan plana işaret etmez).
+    """
     key = plan_key_for(notif)
-    notif["plan_key"] = key
+    notif["plan_key"] = None
     notif["trade_plan"] = None
     try:
-        plan = await build_plan(notif.get("symbol"), bucket, notif.get("price"),
-                                notif.get("target_pct"), profile=profile)
+        plan = stored if isinstance(stored, dict) else None
         if plan is None:
-            return notif
-        try:
-            from app import database
-            plan = await asyncio.wait_for(
-                database.save_trade_plan(key, str(notif.get("symbol")), bucket, plan),
-                SAVE_TIMEOUT_SEC) or plan
-        except Exception as exc:  # noqa: BLE001 (zaman aşımı dahil)
-            logger.warning("notification_plan: plan kaydedilemedi (%s): %r", key, exc)
+            plan = await build_plan(notif.get("symbol"), bucket, notif.get("price"),
+                                    notif.get("target_pct"), profile=profile)
+            if plan is None:
+                return notif
+            try:
+                from app import database
+                plan = await asyncio.wait_for(
+                    database.save_trade_plan(key, str(notif.get("symbol")), bucket, plan),
+                    SAVE_TIMEOUT_SEC) or plan
+            except Exception as exc:  # noqa: BLE001 (zaman aşımı dahil)
+                logger.warning("notification_plan: plan kaydedilemedi (%s): %r", key, exc)
+        notif["plan_key"] = key
         notif["trade_plan"] = plan
         notif["message"] = f"{notif.get('message', '')} | {plan_text(plan)}"
     except Exception as exc:  # noqa: BLE001
         logger.warning("notification_plan: attach_plan hata: %r", exc)
     return notif
+
+
+async def attach_plans(notifs: list[dict], bucket: str) -> None:
+    """Toplu ekleme. GÜNCELLENEN bildirimler (`updated`) için saklı planlar TEK sorguyla okunur;
+    saklı planı olan bildirimde build_plan (defter + ticker REST) çağrılmaz. Asla fırlatmaz."""
+    stored: dict[str, dict] = {}
+    upd_keys = [plan_key_for(n) for n in notifs if n.get("updated")]
+    if upd_keys:
+        try:
+            from app import database
+            stored = await asyncio.wait_for(database.get_trade_plans(upd_keys), SAVE_TIMEOUT_SEC) or {}
+        except Exception as exc:  # noqa: BLE001 (zaman aşımı dahil) → plan yeniden kurulur, ilk yazan yine kazanır
+            logger.warning("notification_plan: saklı planlar okunamadı: %r", exc)
+            stored = {}
+    await asyncio.gather(*(
+        attach_plan(n, bucket, stored=stored.get(plan_key_for(n)) if n.get("updated") else None)
+        for n in notifs))
 
 
 def radar_row_plan_key(row: dict) -> str | None:

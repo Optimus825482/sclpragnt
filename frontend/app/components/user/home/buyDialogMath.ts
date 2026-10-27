@@ -90,10 +90,15 @@ export function checkSlTp(price: number, sl: number | null, tp: number | null): 
 }
 
 export const TP_PCT_MAX = 50;
+/**
+ * Gerçek para kâr al alt sınırı (%). Sunucu `open_position.tp_pct_floor()` = max(0,5; 2×bacak komisyonu×100 + 0,1);
+ * pencere komisyonu bilmediği için mutlak 0,5 tabanını uygular, komisyon kısmını sunucu denetler (422).
+ */
+export const TP_PCT_MIN = 0.5;
 
 /**
  * Bildirim planı modu: kâr al DOĞRUDAN yüzde (`tp_pct`) olarak gider, kazanç/risk oranı (1–5) uygulanmaz.
- * SL aralığı (%0,5–10) ve TP yönü/üst sınırı (≤ %50) denetlenir.
+ * SL aralığı (%0,5–10) ve TP yönü / alt (≥ %0,5) / üst (≤ %50) sınırı denetlenir.
  */
 export type SlTpPlanCheck = { ok: true; slPct: number; tpPct: number } | { ok: false; error: string };
 export function checkSlTpPlan(price: number, sl: number | null, tp: number | null): SlTpPlanCheck {
@@ -107,6 +112,7 @@ export function checkSlTpPlan(price: number, sl: number | null, tp: number | nul
   if (slPct == null) return { ok: false, error: "Fiyatlar geçersiz." };
   if (slPct < SL_PCT_MIN) return { ok: false, error: "Zarar durdur güncel fiyata çok yakın (en az %0,5 uzakta olmalı)." };
   if (slPct > SL_PCT_MAX) return { ok: false, error: "Zarar durdur çok uzak (en fazla %10 uzakta olabilir)." };
+  if (tpPct < TP_PCT_MIN) return { ok: false, error: "Kâr hedefi çok yakın (en az %0,5 uzakta olmalı; komisyonu karşılamaz)." };
   if (tpPct > TP_PCT_MAX) return { ok: false, error: "Kâr hedefi çok uzak (en fazla %50 olabilir)." };
   return { ok: true, slPct, tpPct };
 }

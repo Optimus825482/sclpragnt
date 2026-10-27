@@ -109,13 +109,20 @@ def _effective_sl_pct(sl_pct: float, atr_pct: float, cap_pct: float | None = Non
 
 # 2026-10-27 (işlem planı): bildirimin dondurulmuş `trade_plan`'ı. Yalnız plan sözlükse ve
 # "veri_yetersiz" uyarısı yoksa uygulanır; aksi halde bugünkü davranış birebir korunur.
+# İSTİSNA: `max_amount_try` tavanı defterden türer (istatistikten bağımsız) → "veri_yetersiz"
+# planda da uygulanır (yalnız tavan; hedef/stop/süre uygulanmaz).
 PLAN_EXIT_PROFILE = "plan"
 PLAN_EXIT_REASON = "plan_sure_doldu"
 
 
-def _active_trade_plan(notification: dict) -> dict | None:
+def _any_trade_plan(notification: dict) -> dict | None:
     plan = (notification or {}).get("trade_plan") if isinstance(notification, dict) else None
-    if not isinstance(plan, dict):
+    return plan if isinstance(plan, dict) else None
+
+
+def _active_trade_plan(notification: dict) -> dict | None:
+    plan = _any_trade_plan(notification)
+    if plan is None:
         return None
     if "veri_yetersiz" in (plan.get("warnings") or []):
         return None
@@ -123,8 +130,11 @@ def _active_trade_plan(notification: dict) -> dict | None:
 
 
 def _plan_capped_order_value(order_value: float, notification: dict) -> float:
-    """Plan tavanı (`max_amount_try`) mevcut tüm çarpanlardan SONRA uygulanır; yalnız düşürür."""
-    plan = _active_trade_plan(notification)
+    """Plan tavanı (`max_amount_try`) mevcut tüm çarpanlardan SONRA uygulanır; yalnız düşürür.
+
+    Tavan defter tabanlıdır → "veri_yetersiz" planda da uygulanır.
+    """
+    plan = _any_trade_plan(notification)
     if plan is None:
         return order_value
     try:

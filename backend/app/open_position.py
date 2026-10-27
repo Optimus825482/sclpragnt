@@ -28,6 +28,7 @@ from app.trade_plan import RR_MAX, RR_MIN, SL_PCT_MAX, SL_PCT_MIN, compute_plan,
 logger = logging.getLogger("scalper.open_position")
 
 TP_PCT_MAX = 50.0                       # açık kâr al yüzdesi üst sınırı (aşan → 422)
+TP_PCT_MIN_FLOOR = 0.5                  # açık kâr al yüzdesi mutlak alt sınırı (gerçek para)
 PLAN_KEY_MAX_LEN = 200
 DEFAULT_TAKER_FEE_RATE = 0.001          # tahmini; Binance TR komisyon alanları doğrulanamadığı için sabit/ortam ayarı
 BLOCKING_WARNINGS = {
@@ -72,8 +73,20 @@ def _to_positive_float(name: str, raw: Any) -> float:
     return value
 
 
+def tp_pct_floor() -> float:
+    """Gerçek para kâr al alt sınırı (%): max(0.5, 2×bacak komisyonu×100 + 0.1). Altı komisyonu karşılamaz."""
+    from app.config import config
+    try:
+        fee = float(config.effective_commission_pct())   # bacak başı KESİR
+    except Exception:  # noqa: BLE001 — yapılandırma okunamazsa mutlak taban
+        fee = 0.0
+    if not math.isfinite(fee) or fee < 0:
+        fee = 0.0
+    return max(TP_PCT_MIN_FLOOR, 2 * fee * 100 + 0.1)
+
+
 def _tp_pct_or_none(raw: Any) -> float | None:
-    """İsteğe bağlı açık kâr al yüzdesi: yok/boş → None; sonlu, >0 ve ≤ TP_PCT_MAX değilse OrderError(422)."""
+    """İsteğe bağlı açık kâr al yüzdesi: yok/boş → None; sonlu, ≥ tp_pct_floor() ve ≤ TP_PCT_MAX değilse OrderError(422)."""
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return None
     if isinstance(raw, bool):
@@ -81,6 +94,10 @@ def _tp_pct_or_none(raw: Any) -> float | None:
     value = _to_positive_float("kâr al yüzdesi", raw)
     if value > TP_PCT_MAX:
         raise OrderError(422, "Geçersiz kâr al yüzdesi")
+    floor = tp_pct_floor()
+    if value < floor:
+        floor_s = f"{floor:.2f}".replace(".", ",")
+        raise OrderError(422, f"Kâr al yüzdesi en az %{floor_s} olmalı (komisyonu karşılamıyor)")
     return value
 
 

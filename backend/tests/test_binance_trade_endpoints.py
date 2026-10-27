@@ -308,6 +308,40 @@ def test_open_position_invalid_tp_pct_422_without_buying(env, monkeypatch, bad):
     assert r.status_code == 422 and env.ex.buys == []
 
 
+@pytest.mark.parametrize("low", [0.1, 0.49])
+def test_open_position_tp_pct_below_floor_422_before_claim(env, monkeypatch, low):
+    _plan_store(monkeypatch, {})
+    claims = []
+    real_claim = database.claim_order_request
+
+    async def spy_claim(*a, **k):
+        claims.append(a)
+        return await real_claim(*a, **k)
+    monkeypatch.setattr(database, "claim_order_request", spy_claim)
+    r = env.client.post("/api/binance/open-position", json=_open_body(tp_pct=low))
+    assert r.status_code == 422 and env.ex.buys == [] and claims == []
+    assert "en az %0,50" in r.json()["detail"]
+
+
+def test_tp_pct_floor_follows_commission(monkeypatch):
+    from app import open_position
+    from app.config import config
+    monkeypatch.setattr(config, "effective_commission_pct", lambda: 0.001125)
+    assert open_position.tp_pct_floor() == pytest.approx(0.5)            # 2×0.1125+0.1=0.325 < 0.5
+    monkeypatch.setattr(config, "effective_commission_pct", lambda: 0.003)
+    assert open_position.tp_pct_floor() == pytest.approx(0.7)            # 2×0.3+0.1
+    assert open_position._tp_pct_or_none(0.7) == pytest.approx(0.7)
+    with pytest.raises(open_position.OrderError) as exc:
+        open_position._tp_pct_or_none(0.69)
+    assert exc.value.status_code == 422
+
+
+def test_open_position_tp_pct_at_floor_allowed(env, monkeypatch):
+    _plan_store(monkeypatch, {})
+    r = env.client.post("/api/binance/open-position", json=_open_body(tp_pct=0.5))
+    assert r.status_code == 200, r.text
+
+
 def test_open_position_tp_pct_50_is_allowed(env, monkeypatch):
     _plan_store(monkeypatch, {})
     r = env.client.post("/api/binance/open-position", json=_open_body(tp_pct=50))

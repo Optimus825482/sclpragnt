@@ -1263,7 +1263,8 @@ class AutoPaperTradePlanOpenTests(unittest.IsolatedAsyncioTestCase):
         notif = self._notif(_plan())
         self.assertEqual(40_000.0, auto_paper._plan_capped_order_value(100_000.0, notif))
         self.assertEqual(30_000.0, auto_paper._plan_capped_order_value(30_000.0, notif))
-        self.assertEqual(100_000.0, auto_paper._plan_capped_order_value(
+        # veri yetersiz plan: tavan (defter tabanlı) YİNE uygulanır
+        self.assertEqual(40_000.0, auto_paper._plan_capped_order_value(
             100_000.0, self._notif(_plan(warnings=["veri_yetersiz"]))))
         self.assertEqual(100_000.0, auto_paper._plan_capped_order_value(100_000.0, self._notif()))
 
@@ -1317,8 +1318,12 @@ class AutoPaperTradePlanOpenTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(base.get("plan_context"))
         c = paper_ledger.commission_pct()
         self.assertAlmostEqual(100_000 / (1 + c), base["order_value_try"], places=4)
-        self.assertEqual(base, insufficient)
         self.assertEqual(base, non_dict)
+        # veri yetersiz plan: yalnız tutar tavanı uygulanır; hedef/stop/süre bugünkü gibi
+        self.assertAlmostEqual(40_000 / (1 + c), insufficient["order_value_try"], places=4)
+        for k in ("exit_profile", "max_hold_minutes", "stop_loss", "take_profit", "notification_target_pct"):
+            self.assertEqual(base.get(k), insufficient.get(k), k)
+        self.assertIsNone(insufficient.get("plan_context"))
 
 
 class AutoPaperTradePlanManageTests(unittest.IsolatedAsyncioTestCase):

@@ -127,4 +127,10 @@ describe("checkSlTpPlan (plan modunda RR sınırı yok)", () => {
     expect(checkSlTpPlan(100, 95, 160).ok).toBe(false); // tp > %50
     expect(checkSlTpPlan(0, 95, 103).ok).toBe(false);
   });
+  it("TP alt sınırı %0,5 (gerçek para; komisyon kısmını sunucu denetler)", () => {
+    const low = checkSlTpPlan(100, 95, 100.4);
+    expect(low.ok).toBe(false);
+    if (!low.ok) expect(low.error).toContain("%0,5");
+    expect(checkSlTpPlan(100, 95, 100.5)).toEqual({ ok: true, slPct: 5, tpPct: 0.5 });
+  });
 });

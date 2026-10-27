@@ -3,7 +3,7 @@
  * `planSummary` backend `plan_text` çıktısını birebir üretir; ikisi aynı test örnekleriyle sabitlenmiştir.
  * Ağ çağrısı yapmaz, emir göndermez.
  */
-import { amountFromFree } from "./buyDialogMath";
+import { TP_PCT_MIN, amountFromFree } from "./buyDialogMath";
 
 export type TradePlan = {
   symbol: string;
@@ -13,6 +13,8 @@ export type TradePlan = {
   max_amount_binding: string;
   target_net_pct: number;
   target_gross_pct: number;
+  /** "signal": sinyal hedefi defter hedefini geçti → etiket BRÜT. Eski planlarda yok (= defter). */
+  target_source?: "book" | "signal";
   target_price: number;
   stop_pct: number | null;
   stop_price: number | null;
@@ -72,19 +74,26 @@ const istParts = (sec: number): IstParts => {
   return { day: g("day"), month: g("month"), hm: `${g("hour")}:${g("minute")}`, key: `${g("year")}-${g("month")}-${g("day")}` };
 };
 
+/** Backend `plan_shows_gross`: profil çıkışı ya da sinyal hedefi kazandıysa hedef etiketi BRÜT. */
+export function planShowsGross(plan: TradePlan): boolean {
+  return !!plan.profile_exit || plan.target_source === "signal";
+}
+
 /** Backend `plan_text` ile aynı metin. `now` (epoch sn) yalnız `created_at` yoksa kullanılır. */
 export function planSummary(plan: TradePlan, now: number): string {
   const warnings = plan.warnings || [];
-  const tag = plan.profile_exit ? `(+%${fmtG(plan.target_gross_pct)} brüt)` : `(+%${fmtG(plan.target_net_pct)} net)`;
+  const tag = planShowsGross(plan) ? `(+%${fmtG(plan.target_gross_pct)} brüt)` : `(+%${fmtG(plan.target_net_pct)} net)`;
   const parts = [`Maks: ${fmtPlanAmount(plan.max_amount_try)}`, `Hedef ${fmtPlanPrice(plan.target_price)} ${tag}`];
-  if (warnings.includes("veri_yetersiz")) {
+  const lacking = warnings.includes("veri_yetersiz");
+  if (lacking) {
     parts.push("Süre: veri yetersiz");
-  } else {
-    if (num(plan.eta_minutes)) {
-      let eta = fmtEta(plan.eta_minutes);
-      if (num(plan.hit_rate)) eta += ` (geçmişte %${pyRound(plan.hit_rate * 100)})`;
-      parts.push(eta);
-    }
+  } else if (num(plan.eta_minutes)) {
+    let eta = fmtEta(plan.eta_minutes);
+    if (num(plan.hit_rate)) eta += ` (geçmişte %${pyRound(plan.hit_rate * 100)})`;
+    parts.push(eta);
+  }
+  // Profil çıkışında istatistik yoksa yalnız süre bilinmez; profil çıkış saati / stop yine gösterilir.
+  if (!lacking || plan.profile_exit) {
     if (num(plan.exit_at)) {
       const ex = istParts(plan.exit_at);
       const cr = istParts(plan.created_at || now);
@@ -129,10 +138,11 @@ export function planDialogDefaults(
   if (!plan) return { amountTry: amountFromFree(freeTry, 25), slPct: null, tpPct: null, oco: false };
   const free = num(freeTry) ? freeTry : 0;
   const slPct = num(plan.stop_pct) ? plan.stop_pct : null;
+  const tp = num(plan.target_gross_pct) ? Math.max(plan.target_gross_pct, TP_PCT_MIN) : null;
   return {
     amountTry: Math.floor(Math.min(plan.max_amount_try, free)),
     slPct,
-    tpPct: plan.target_gross_pct,
+    tpPct: tp,
     oco: slPct != null,
   };
 }
@@ -145,7 +155,7 @@ export function planTiles(plan: TradePlan): PlanTile[] {
   const tiles: PlanTile[] = [
     { label: "MAKS TUTAR", value: fmtPlanAmount(plan.max_amount_try) },
     {
-      label: plan.profile_exit ? "HEDEF (brüt)" : `HEDEF (+%${fmtG(plan.target_net_pct)} net)`,
+      label: planShowsGross(plan) ? "HEDEF (brüt)" : `HEDEF (+%${fmtG(plan.target_net_pct)} net)`,
       value: fmtPlanPrice(plan.target_price),
       sub: `+%${fmtG(Number(plan.target_gross_pct.toFixed(2)))} brüt`,
     },
@@ -155,7 +165,7 @@ export function planTiles(plan: TradePlan): PlanTile[] {
   else if (num(plan.eta_minutes)) {
     tiles.push({ label: "SÜRE", value: fmtEta(plan.eta_minutes), sub: num(plan.hit_rate) ? `geçmişte %${pyRound(plan.hit_rate * 100)}` : undefined });
   }
-  const exit = lacking ? null : planExitLabel(plan);
+  const exit = lacking && !plan.profile_exit ? null : planExitLabel(plan);
   if (exit) tiles.push({ label: "ÇIKIŞ", value: exit });
   return tiles;
 }
