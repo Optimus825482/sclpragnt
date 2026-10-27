@@ -178,7 +178,8 @@ async def trade_plan(payload: dict, request: Request):
             raise HTTPException(status_code=422, detail="Geçersiz yüzde") from None
         amount = round(free_try * min(max(frac, 0.0), risk["max_position_pct"] / 100.0), 2)
     try:
-        built = await build_plan(ex, symbol=symbol, amount_try=amount, sl_pct=sl_pct, rr=rr, risk=risk)
+        built = await build_plan(ex, symbol=symbol, amount_try=amount, sl_pct=sl_pct, rr=rr, risk=risk,
+                                 tp_pct=payload.get("tp_pct"))
     except OrderError as exc:
         raise _to_http(exc) from None
     return {
@@ -187,7 +188,8 @@ async def trade_plan(payload: dict, request: Request):
         "mode": "manual" if manual else "auto",
         "suggestion": {"sl_pct": suggestion["sl_pct"], "rr": suggestion["rr"], "source": suggestion["source"],
                        "rationale": suggestion.get("rationale", "")},
-        "plan": {**built["plan"], "sl_pct": built["sl_pct"], "rr": built["rr"]},
+        "plan": {**built["plan"], "sl_pct": built["sl_pct"], "rr": built["rr"],
+                 **({"tp_pct": built["tp_pct"]} if built["tp_pct"] is not None else {})},
         "warnings": built["warnings"], "warning_texts": _warning_texts(built["warnings"]),
         "disclaimer": "Bu bir öneridir, kâr garantisi değildir.",
     }
