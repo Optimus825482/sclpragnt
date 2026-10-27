@@ -185,3 +185,40 @@ async def attach_plan(notif: dict, bucket: str, profile: dict | None = None) -> 
     except Exception as exc:  # noqa: BLE001
         logger.warning("notification_plan: attach_plan hata: %r", exc)
     return notif
+
+
+def radar_row_plan_key(row: dict) -> str | None:
+    """DB'deki radar bildirim satırı için attach anındaki anahtar (tag=`monitoring-{sym}`, `{tag}-{int(detected_at)}`)."""
+    sym, ts = row.get("symbol"), row.get("detected_at")
+    if not sym or ts is None:
+        return None
+    try:
+        return f"monitoring-{sym}-{int(float(ts))}"
+    except (TypeError, ValueError):
+        return None
+
+
+def ma_buy_row_plan_key(row: dict) -> str | None:
+    """MA BUY sinyal satırı için bildirim anahtarı (`ma_buy_notify.build_notification` ile aynı)."""
+    sym, tf, bar = row.get("symbol"), row.get("timeframe") or "5m", row.get("bar_open_ms")
+    if not sym or bar is None:
+        return None
+    try:
+        return f"ma-{tf}-{str(sym).upper()}-{int(bar)}"
+    except (TypeError, ValueError):
+        return None
+
+
+async def enrich_rows_with_plans(rows: list[dict], key_fn) -> None:
+    """Satırlara `plan_key` ve `trade_plan` ekler (TEK toplu sorgu). Plan yok/hata → trade_plan None; asla fırlatmaz."""
+    try:
+        keys = {id(r): key_fn(r) for r in rows}
+        from app import database
+        plans = await database.get_trade_plans([k for k in keys.values() if k])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("notification_plan: satır planları okunamadı: %r", exc)
+        keys, plans = {}, {}
+    for r in rows:
+        k = keys.get(id(r))
+        r["plan_key"] = k
+        r["trade_plan"] = plans.get(k) if k else None

@@ -62,7 +62,7 @@ export type CardActions = {
   isPinned: (symbol: string) => boolean;
   onToggleFavorite: (symbol: string, price: number | null) => void;
   onTogglePin: (symbol: string, price: number | null) => void;
-  onBuy: (symbol: string, price: number | null) => void;
+  onBuy: (symbol: string, price: number | null, plan?: TradePlan | null, planKey?: string | null) => void;
 };
 
 function StarButton({ symbol, fav, onClick }: { symbol: string; fav: boolean; onClick: () => void }) {
@@ -79,8 +79,9 @@ function StarButton({ symbol, fav, onClick }: { symbol: string; fav: boolean; on
   );
 }
 
-function ActionRows({ symbol, price, live, actions, timeframe }: {
+function ActionRows({ symbol, price, live, actions, timeframe, plan, planKey }: {
   symbol: string; price: number | null; live: number | null; actions: CardActions; timeframe?: string | null;
+  plan?: TradePlan | null; planKey?: string | null;
 }) {
   const fav = actions.isFavorite(symbol);
   const pin = actions.isPinned(symbol);
@@ -89,7 +90,7 @@ function ActionRows({ symbol, price, live, actions, timeframe }: {
     <div className="mt-3 space-y-2">
       <button
         type="button"
-        onClick={() => actions.onBuy(symbol, price)}
+        onClick={() => actions.onBuy(symbol, price, plan ?? null, planKey ?? null)}
         className="ui-button ui-button-primary u-btn-brand inline-flex min-h-[44px] w-full items-center justify-center gap-1"
       >
         ⚡ Alım yap
@@ -211,7 +212,7 @@ export default function NotificationCard({
         <span>{status.label}</span>
       </p>
 
-      <ActionRows symbol={row.symbol} price={row.price} live={live} actions={actions} timeframe={row.timeframe} />
+      <ActionRows symbol={row.symbol} price={row.price} live={live} actions={actions} timeframe={row.timeframe} plan={row.trade_plan} planKey={row.plan_key} />
     </article>
   );
 }

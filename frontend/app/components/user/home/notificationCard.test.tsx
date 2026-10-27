@@ -77,3 +77,31 @@ describe("NotificationCard işlem planı", () => {
     expect(render({ ...row, trade_plan: null })).not.toContain("MAKS TUTAR");
   });
 });
+
+describe("NotificationCard Alım yap + plan", () => {
+  it("onBuy plan ve plan_key ile çağrılır (uygulama içi alım)", () => {
+    const calls: unknown[][] = [];
+    const a: CardActions = { ...actions, onBuy: (...args) => { calls.push(args); } };
+    const plan = { symbol: "TREETRY", bucket: "radar", entry_ref_price: 1.23, max_amount_try: 5000, max_amount_binding: "depth",
+      target_net_pct: 3, target_gross_pct: 3.4, target_price: 1.27, stop_pct: 4, stop_price: 1.18, eta_minutes: null, exit_at: null,
+      grace_minutes: null, hit_rate: null, sample_n: null, profile_exit: false, warnings: [], created_at: NOW };
+    const el = NotificationCard({ row: { ...row, trade_plan: plan, plan_key: "k9" }, rank: 1, live: null, nowSec: NOW, actions: a });
+    // Alım yap düğmesinin onClick'ini React ağacından bul.
+    const find = (n: any): any => {
+      if (!n || typeof n !== "object") return null;
+      if (n.props?.onClick && JSON.stringify(n.props.children ?? "").includes("Alım yap")) return n;
+      const kids = n.props?.children;
+      for (const k of Array.isArray(kids) ? kids.flat(Infinity) : [kids]) { const r = find(k); if (r) return r; }
+      return null;
+    };
+    const walk = (n: any): any => {
+      if (!n || typeof n !== "object") return null;
+      if (typeof n.type === "function") { const r = walk(n.type(n.props)); if (r) return r; }
+      return find(n) ?? (Array.isArray(n.props?.children) ? n.props.children.flat(Infinity).map(walk).find(Boolean) : walk(n.props?.children));
+    };
+    const btn = walk(el);
+    expect(btn).toBeTruthy();
+    btn.props.onClick();
+    expect(calls[0]).toEqual(["TREETRY", row.price, plan, "k9"]);
+  });
+});

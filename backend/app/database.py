@@ -8966,6 +8966,24 @@ async def save_trade_plan(key: str, symbol: str, bucket: str | None, plan: dict)
     return await _run_db(op)
 
 
+async def get_trade_plans(keys) -> dict[str, dict]:
+    """Tek sorguda birden çok dondurulmuş planı okur: {anahtar: plan}. Bulunmayanlar sonuçta yoktur."""
+    uniq = sorted({str(k) for k in (keys or []) if k})
+    if not uniq:
+        return {}
+
+    def op(conn):
+        out: dict[str, dict] = {}
+        marks = ",".join("?" for _ in uniq)
+        for r in conn.execute(
+                f"SELECT notification_key, plan FROM notification_trade_plans WHERE notification_key IN ({marks})",
+                tuple(uniq)).fetchall():
+            v = r[1]
+            out[str(r[0])] = json.loads(v) if isinstance(v, (str, bytes)) else v
+        return out
+    return await _run_db(op)
+
+
 async def get_trade_plan(key: str) -> dict | None:
     def op(conn):
         r = conn.execute("SELECT plan FROM notification_trade_plans WHERE notification_key = ?",

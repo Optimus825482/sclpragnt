@@ -5,6 +5,9 @@ import BuyDialog from "./user/home/BuyDialog";
 import type { TradePlan } from "./user/home/tradePlan";
 import { API_BASE, apiRequest } from "../lib/api";
 
+/** Plan çekimi bu süreyi aşarsa pencere plansız açılır. */
+export const PLAN_FETCH_TIMEOUT_MS = 5000;
+
 /**
  * Push bildirimindeki "Alım yap" aksiyonu (sw.template.js) `?buy=SEMBOL&buy_price=FIYAT[&key=PLAN_ANAHTARI]` ile gelir.
  * Hangi sayfaya düşerse düşsün alım penceresini açar; kapanınca yalnız bu parametreler URL'den silinir.
@@ -27,13 +30,15 @@ export default function QuickBuyFromUrl() {
     setLoaded(null);
     (async () => {
       let plan: TradePlan | null = null;
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), PLAN_FETCH_TIMEOUT_MS);
       try {
-        const res = await apiRequest(`${API_BASE}/api/monitoring/trade-plan?key=${encodeURIComponent(key)}`, { cache: "no-store" });
+        const res = await apiRequest(`${API_BASE}/api/monitoring/trade-plan?key=${encodeURIComponent(key)}`, { cache: "no-store", signal: ctl.signal });
         if (res.ok) {
           const data = await res.json();
           plan = data?.plan && typeof data.plan === "object" ? (data.plan as TradePlan) : null;
         }
-      } catch { /* ağ/ayrıştırma hatası: plansız aç */ }
+      } catch { /* ağ/zaman aşımı/ayrıştırma hatası: plansız aç */ } finally { clearTimeout(timer); }
       if (!cancelled) setLoaded({ key, plan });
     })();
     return () => { cancelled = true; };

@@ -7,6 +7,7 @@ import {
   normalizeSymbol, parseTrNumber, rrLabel, scenarioTexts, type OpenResult,
 } from "../../../lib/tradeUi";
 import { useModalA11y } from "../../../lib/useModalA11y";
+import { useWatchPrices } from "../../../lib/useWatchPrices";
 import { UncertainOrderError, orderFailureText, postJsonGuarded, uncertainOrderText } from "../../../binance-tr/orderSafety";
 import UncertainOrderNotice from "../binance/UncertainOrderNotice";
 import { buyIntentKey, describeOrderLookup, intentId, isDefinitiveReject, resetIntent, retryWhileGatewayUnavailable, type IntentRef } from "../binance/orderIntent";
@@ -83,6 +84,7 @@ export default function BuyDialog({ open, symbol: rawSymbol, referencePrice, tra
   const seq = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const basePrice = useRef(0);
+  const watched = useWatchPrices(open && tradePlan && symbol ? [symbol] : []);
   const planRef = useRef<TradePlan | null>(null);
   planRef.current = tradePlan ?? null;
   // Plan modunda başlangıç SL/TP yüzdesi (kullanıcı elle değiştirene kadar sunucuya bu gider).
@@ -199,7 +201,12 @@ export default function BuyDialog({ open, symbol: rawSymbol, referencePrice, tra
   const live = !!settings?.sell_enabled;
   const overFree = amount.kind === "custom" && freeTry != null && amountTry > freeTry;
   const ready = oco ? !!plan && !dirty && !planBusy && !fieldError : amountTry > 0 && !overFree;
-  const deviation = tradePlan && plan ? priceDeviationPct(tradePlan.entry_ref_price, plan.price) : null;
+  // Sapma: OCO önizlemesindeki fiyat varsa o, yoksa izleme akışındaki canlı fiyat (OCO kapalıyken de çalışır).
+  const livePx = plan?.price ?? watched[symbol] ?? watched[symbol.toUpperCase()];
+  const deviation = tradePlan ? priceDeviationPct(tradePlan.entry_ref_price, livePx) : null;
+  const planNote = !tradePlan || oco ? null
+    : tradePlan.stop_pct == null ? "Planda stop yok — bu alım çıkış hatırlatıcısına bağlanmaz"
+    : "OCO kapalı — çıkış hatırlatıcısı bağlanmaz";
   const canBuy = ready && live && !blocked && !lockedByUncertain && !!symbol;
 
   const setAmountMode = (a: AmountMode, delay: number) => { setAmount(a); latest.current.amount = a; setFieldError(""); schedulePlan(delay); };
@@ -355,9 +362,10 @@ export default function BuyDialog({ open, symbol: rawSymbol, referencePrice, tra
             {tradePlan && (
               <div className="rounded-lg border border-bunker-700 p-2 text-xs text-bunker-muted" aria-label="İşlem planı">
                 <p>{planSummary(tradePlan, Date.now() / 1000)}</p>
+                {planNote && <p className="mt-1" role="note">{planNote}</p>}
                 {deviation != null && deviation > DEVIATION_WARN_PCT && (
                   <p role="alert" className="mt-1 rounded bg-yellow-900/40 px-2 py-1 text-yellow-300">
-                    Fiyat plandaki giriş fiyatından %{deviation.toFixed(1).replace(".", ",")} sapmış ({fmtPrice(tradePlan.entry_ref_price)} → {fmtPrice(plan?.price)}). Hedef ve stop değerleri değişmedi; kontrol et.
+                    Fiyat plandaki giriş fiyatından %{deviation.toFixed(1).replace(".", ",")} sapmış ({fmtPrice(tradePlan.entry_ref_price)} → {fmtPrice(livePx)}). Hedef ve stop yüzdeleri değişmedi; fiyatlar dolum fiyatına göre hesaplanır.
                   </p>
                 )}
               </div>

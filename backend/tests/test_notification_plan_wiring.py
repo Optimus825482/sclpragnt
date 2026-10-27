@@ -95,3 +95,32 @@ def test_save_timeout_keeps_plan():
             patch("app.database.save_trade_plan", slow):
         n = _run(notification_plan.attach_plan(_notif(notification_key="k5"), "radar"))
     assert n["trade_plan"] == PLAN and "Maks:" in n["message"]
+
+
+def test_row_plan_keys_match_attach_time_keys():
+    from app import notification_plan as np_
+    # attach anındaki anahtar: plan_key_for(notif) -> f"{tag}-{int(detected_at)}"; tag=monitoring-{sym}
+    notif = {"tag": "monitoring-XTRY", "detected_at": 1234.9}
+    assert np_.radar_row_plan_key({"symbol": "XTRY", "detected_at": 1234.9}) == np_.plan_key_for(notif)
+    # MA BUY: notification_key = ma-{tf}-{sym}-{bar_open_ms}
+    assert np_.ma_buy_row_plan_key({"symbol": "xtry", "timeframe": "4h", "bar_open_ms": 99}) == "ma-4h-XTRY-99"
+    assert np_.radar_row_plan_key({"symbol": None, "detected_at": 1}) is None
+
+
+def test_enrich_rows_with_plans_single_batched_lookup():
+    from app import notification_plan as np_
+    rows = [{"symbol": "AAATRY", "detected_at": 10.2}, {"symbol": "BBBTRY", "detected_at": 20.0}]
+    mock = AsyncMock(return_value={"monitoring-AAATRY-10": {"max_amount_try": 5000.0}})
+    with patch("app.database.get_trade_plans", mock):
+        _run(np_.enrich_rows_with_plans(rows, np_.radar_row_plan_key))
+    assert mock.await_count == 1
+    assert rows[0]["plan_key"] == "monitoring-AAATRY-10" and rows[0]["trade_plan"] == {"max_amount_try": 5000.0}
+    assert rows[1]["plan_key"] == "monitoring-BBBTRY-20" and rows[1]["trade_plan"] is None
+
+
+def test_enrich_rows_db_failure_gives_null_plans():
+    from app import notification_plan as np_
+    rows = [{"symbol": "AAATRY", "timeframe": "5m", "bar_open_ms": 7}]
+    with patch("app.database.get_trade_plans", AsyncMock(side_effect=RuntimeError("db"))):
+        _run(np_.enrich_rows_with_plans(rows, np_.ma_buy_row_plan_key))
+    assert rows[0]["trade_plan"] is None

@@ -6804,6 +6804,8 @@ async def monitoring_notification_history():
         _add_honest_fields(row)
     # 2026-10-24: "Bugün #N" rozeti — kalıcı geçmişten hesaplanan günlük sıra (hata → alan yok).
     await _attach_daily_seq(persisted)
+    # 2026-10-27: dondurulmuş işlem planı (tek toplu sorgu); plan yoksa trade_plan null.
+    await notification_plan.enrich_rows_with_plans(persisted, notification_plan.radar_row_plan_key)
     return {"paper_only": True, "history": persisted, "session": session}
 
 
