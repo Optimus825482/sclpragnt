@@ -19,8 +19,9 @@ class FakeAudioContext {
   createBuffer() { return {}; }
   createBufferSource() { return { buffer: null, connect: () => undefined, start: () => undefined }; }
   createOscillator() {
-    const ctx = this;
-    return { type: "", frequency: { value: 0 }, connect: () => undefined, start: () => { ctx.oscillatorsStarted += 1; }, stop: () => undefined };
+    // `const ctx = this` yerine ok fonksiyonu: aynı davranış (start çağrısı
+    // context örneğine yazar) ama `@typescript-eslint/no-this-alias` temiz.
+    return { type: "", frequency: { value: 0 }, connect: () => undefined, start: () => { this.oscillatorsStarted += 1; }, stop: () => undefined };
   }
   createGain() {
     return { gain: { setValueAtTime: () => undefined, exponentialRampToValueAtTime: () => undefined }, connect: () => undefined };
