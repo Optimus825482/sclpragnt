@@ -4,6 +4,7 @@ Hata (2026-10-16, kod incelemesi): `_open_orders_cache` tek bir global sözlükt
 önbellekte kimin emirleri varsa herkese dönüyordu: bir kullanıcı başkasının açık emirlerini
 (sembol, fiyat, miktar, clientOrderId) görebiliyordu. `/api/binance/open-orders` ve `/positions` bu yolu kullanır.
 """
+
 from unittest import mock
 
 import pytest
@@ -12,8 +13,17 @@ from app import binance_tr_private as btp
 
 
 def _row(order_id: str) -> dict:
-    return {"orderId": order_id, "symbol": "ADA_TRY", "side": "SELL", "type": "LIMIT", "price": "1",
-            "origQty": "5", "executedQty": "0", "status": "NEW", "createTime": "1"}
+    return {
+        "orderId": order_id,
+        "symbol": "ADA_TRY",
+        "side": "SELL",
+        "type": "LIMIT",
+        "price": "1",
+        "origQty": "5",
+        "executedQty": "0",
+        "status": "NEW",
+        "createTime": "1",
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -32,31 +42,37 @@ def _balance(*a, **k):
 
 
 def test_each_key_gets_its_own_orders():
-    with mock.patch.object(btp, "get_account_balance", side_effect=_balance), \
-         mock.patch.object(btp, "_signed_request", side_effect=_signed) as sr:
+    with (
+        mock.patch.object(btp, "get_account_balance", side_effect=_balance),
+        mock.patch.object(btp, "_signed_request", side_effect=_signed) as sr,
+    ):
         a = btp.get_open_orders("keyA", "sA")
         b = btp.get_open_orders("keyB", "sB")
     assert [o["orderId"] for o in a] == [111]
-    assert [o["orderId"] for o in b] == [222]          # A'nın önbelleği B'ye SIZMAMALI
-    assert sr.call_count == 2                           # B kendi isteğini atmalı
+    assert [o["orderId"] for o in b] == [222]  # A'nın önbelleği B'ye SIZMAMALI
+    assert sum(call.args[1] == "/open/v1/orders" for call in sr.call_args_list) == 2  # B kendi isteğini atmalı
 
 
 def test_cache_still_works_for_same_key():
-    with mock.patch.object(btp, "get_account_balance", side_effect=_balance), \
-         mock.patch.object(btp, "_signed_request", side_effect=_signed) as sr:
+    with (
+        mock.patch.object(btp, "get_account_balance", side_effect=_balance),
+        mock.patch.object(btp, "_signed_request", side_effect=_signed) as sr,
+    ):
         btp.get_open_orders("keyA", "sA")
         btp.get_open_orders("keyA", "sA")
-    assert sr.call_count == 1                           # aynı kullanıcıda önbellek korunur
+    assert sr.call_count == 1  # aynı kullanıcıda önbellek korunur
 
 
 def test_invalidate_only_affects_that_key():
-    with mock.patch.object(btp, "get_account_balance", side_effect=_balance), \
-         mock.patch.object(btp, "_signed_request", side_effect=_signed) as sr:
+    with (
+        mock.patch.object(btp, "get_account_balance", side_effect=_balance),
+        mock.patch.object(btp, "_signed_request", side_effect=_signed) as sr,
+    ):
         btp.get_open_orders("keyA", "sA")
         btp.get_open_orders("keyB", "sB")
         btp._invalidate_open_orders("keyA")
-        btp.get_open_orders("keyA", "sA")               # A yeniden çeker
-        btp.get_open_orders("keyB", "sB")               # B hâlâ önbellekte
+        btp.get_open_orders("keyA", "sA")  # A yeniden çeker
+        btp.get_open_orders("keyB", "sB")  # B hâlâ önbellekte
     assert sr.call_count == 3
 
 

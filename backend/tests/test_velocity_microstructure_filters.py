@@ -2,6 +2,7 @@ import pathlib
 import sys
 import time
 import unittest
+from unittest.mock import AsyncMock, patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -13,7 +14,11 @@ def _trade(ts_ms, price, qty, buyer_maker=False):
 
 
 class VelocityMicrostructureFilterTests(unittest.IsolatedAsyncioTestCase):
-    async def test_whale_distribution_filter_blocks_entry_when_enabled(self):
+    @patch("app.routers.velocity._fresh_public_price", new_callable=AsyncMock)
+    @patch("app.routers.velocity.database.get_llm_symbol_guard", new_callable=AsyncMock)
+    async def test_whale_distribution_filter_blocks_entry_when_enabled(self, mock_guard, mock_price):
+        mock_guard.return_value = None
+        mock_price.return_value = (100.0, None)
         from app.microflow import microflow
         from app.routers.velocity import _open_velocity_position
         from app.config import config
@@ -25,10 +30,20 @@ class VelocityMicrostructureFilterTests(unittest.IsolatedAsyncioTestCase):
         microflow.symbol = symbol
         microflow.trade_flow[symbol] = microflow.trade_flow[symbol]  # touch
         bucket = microflow.trade_flow[symbol]
-        bucket.update({"buy_qty": 0.0, "sell_qty": 0.0, "buy_count": 0, "sell_count": 0,
-                       "buy_notional": 0.0, "sell_notional": 0.0,
-                       "whale_buys": 0, "whale_sells": 0, "window_start": time.time(),
-                       "updated_at": time.time()})
+        bucket.update(
+            {
+                "buy_qty": 0.0,
+                "sell_qty": 0.0,
+                "buy_count": 0,
+                "sell_count": 0,
+                "buy_notional": 0.0,
+                "sell_notional": 0.0,
+                "whale_buys": 0,
+                "whale_sells": 0,
+                "window_start": time.time(),
+                "updated_at": time.time(),
+            }
+        )
         tape = [
             _trade(now_ms - 20_000, 100.0, 1.0),
             _trade(now_ms - 10_000, 100.0, 300.0, buyer_maker=False),  # whale buy
@@ -47,11 +62,17 @@ class VelocityMicrostructureFilterTests(unittest.IsolatedAsyncioTestCase):
             # _open_velocity_position ilk kapılardan geçebilmesi için aday sahte;
             # whale filtresi likidite kapısından ÖNCE çalışır, bu yüzden erken
             # SKIPPED döner.
-            result = await _open_velocity_position({
-                "symbol": symbol, "price": 100.0, "velocity_score": 5.0,
-                "mode": "trend_devam", "m5_pattern_ok": True,
-                "atr_pct": 0.5, "m5_pattern": None,
-            })
+            result = await _open_velocity_position(
+                {
+                    "symbol": symbol,
+                    "price": 100.0,
+                    "velocity_score": 5.0,
+                    "mode": "trend_devam",
+                    "m5_pattern_ok": True,
+                    "atr_pct": 0.5,
+                    "m5_pattern": None,
+                }
+            )
             self.assertEqual(result["status"], "SKIPPED")
             self.assertIn("whale_dagilim", result["reason"])
             self.assertEqual(result["whale_activity"]["verdict"], "distribution")
@@ -59,7 +80,11 @@ class VelocityMicrostructureFilterTests(unittest.IsolatedAsyncioTestCase):
             config.VELOCITY_WHALE_DISTRIBUTION_FILTER = old_flag
             config.VELOCITY_AUTO_MIN_SCORE = old_min_score
 
-    async def test_flow_confirmation_filter_blocks_negative_cvd_when_enabled(self):
+    @patch("app.routers.velocity._fresh_public_price", new_callable=AsyncMock)
+    @patch("app.routers.velocity.database.get_llm_symbol_guard", new_callable=AsyncMock)
+    async def test_flow_confirmation_filter_blocks_negative_cvd_when_enabled(self, mock_guard, mock_price):
+        mock_guard.return_value = None
+        mock_price.return_value = (100.0, None)
         from app.microflow import microflow
         from app.routers.velocity import _open_velocity_position
         from app.config import config
@@ -67,9 +92,18 @@ class VelocityMicrostructureFilterTests(unittest.IsolatedAsyncioTestCase):
         symbol = "BTCTRY"
         microflow.symbol = symbol
         bucket = microflow.trade_flow[symbol]
-        bucket.update({"buy_count": 0, "sell_count": 2, "buy_notional": 0.0,
-                       "sell_notional": 50_000.0, "whale_buys": 0, "whale_sells": 0,
-                       "window_start": time.time(), "updated_at": time.time()})
+        bucket.update(
+            {
+                "buy_count": 0,
+                "sell_count": 2,
+                "buy_notional": 0.0,
+                "sell_notional": 50_000.0,
+                "whale_buys": 0,
+                "whale_sells": 0,
+                "window_start": time.time(),
+                "updated_at": time.time(),
+            }
+        )
         bucket["_tape"] = [_trade(int(time.time() * 1000) - 5_000, 100.0, 500.0, buyer_maker=True)]
 
         old_flag = config.VELOCITY_FLOW_CONFIRMATION_FILTER
@@ -77,11 +111,17 @@ class VelocityMicrostructureFilterTests(unittest.IsolatedAsyncioTestCase):
         old_min_score = config.VELOCITY_AUTO_MIN_SCORE
         config.VELOCITY_AUTO_MIN_SCORE = 0.0
         try:
-            result = await _open_velocity_position({
-                "symbol": symbol, "price": 100.0, "velocity_score": 5.0,
-                "mode": "trend_devam", "m5_pattern_ok": True,
-                "atr_pct": 0.5, "m5_pattern": None,
-            })
+            result = await _open_velocity_position(
+                {
+                    "symbol": symbol,
+                    "price": 100.0,
+                    "velocity_score": 5.0,
+                    "mode": "trend_devam",
+                    "m5_pattern_ok": True,
+                    "atr_pct": 0.5,
+                    "m5_pattern": None,
+                }
+            )
             self.assertEqual(result["status"], "SKIPPED")
             self.assertIn("akis_aykiri", result["reason"])
             self.assertLess(result["cvd_try"], 0)
@@ -99,12 +139,20 @@ class VelocityMicrostructureFilterTests(unittest.IsolatedAsyncioTestCase):
         symbol = "BTCTRY"
         microflow.symbol = symbol
         bucket = microflow.trade_flow[symbol]
-        bucket.update({"buy_count": 10, "sell_count": 5, "buy_notional": 30_000.0,
-                       "sell_notional": 20_000.0, "whale_buys": 1, "whale_sells": 0,
-                       "window_start": time.time() - 30, "updated_at": time.time()})
+        bucket.update(
+            {
+                "buy_count": 10,
+                "sell_count": 5,
+                "buy_notional": 30_000.0,
+                "sell_notional": 20_000.0,
+                "whale_buys": 1,
+                "whale_sells": 0,
+                "window_start": time.time() - 30,
+                "updated_at": time.time(),
+            }
+        )
         now_ms = int(time.time() * 1000)
-        bucket["_tape"] = deque((_trade(now_ms - 40_000 + i * 1_000, 100.0, 1.0) for i in range(40)),
-                                maxlen=2000)
+        bucket["_tape"] = deque((_trade(now_ms - 40_000 + i * 1_000, 100.0, 1.0) for i in range(40)), maxlen=2000)
         snapshot = microflow.get_snapshot(price=100.0)
         self.assertTrue(snapshot.get("data_ready") or snapshot.get("price"))
         self.assertIn("slippage", snapshot)
@@ -124,11 +172,17 @@ class VelocityMicrostructureFilterTests(unittest.IsolatedAsyncioTestCase):
         config.VELOCITY_WHALE_DISTRIBUTION_FILTER = True
         config.VELOCITY_FLOW_CONFIRMATION_FILTER = True
         try:
-            result = await _open_velocity_position({
-                "symbol": symbol, "price": 1.0, "velocity_score": 1.0,
-                "mode": "trend_devam", "m5_pattern_ok": True,
-                "atr_pct": 0.5, "m5_pattern": None,
-            })
+            result = await _open_velocity_position(
+                {
+                    "symbol": symbol,
+                    "price": 1.0,
+                    "velocity_score": 1.0,
+                    "mode": "trend_devam",
+                    "m5_pattern_ok": True,
+                    "atr_pct": 0.5,
+                    "m5_pattern": None,
+                }
+            )
             # Sembol aktif listede değil → daha erken kapılardan reddedilir; önemli
             # olan whale/akis filtrelerinin "veri yok" yüzünden engellememesidir.
             self.assertNotIn("whale_dagilim", str(result.get("reason") or ""))
