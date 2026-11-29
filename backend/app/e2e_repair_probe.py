@@ -3,4 +3,4 @@
 
 def add(a: int, b: int) -> int:
     """İki sayının toplamını döndürür."""
-    return a -
+    return a + b
