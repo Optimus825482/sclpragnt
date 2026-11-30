@@ -1,8 +1,10 @@
 # Gözlemlenebilirlik (Prometheus / `/metrics`)
 
-**Durum:** 2026-11-29'da eklendi. Öncesinde sistemde **tek bir metrik yoktu**
-(`prometheus|/metrics|sentry` araması 0 sonuç) — 70+ arka plan döngüsü çalışıyordu
-ama bir döngünün sessizce takıldığını görmenin yolu yoktu.
+**Durum:** 2026-11-29'da eklendi, **2026-11-30'da üretimde çalışır durumda**
+(`scalper.erkanerdem.online` sunucusunda Prometheus scrape ediyor). Öncesinde
+sistemde **tek bir metrik yoktu** (`prometheus|/metrics|sentry` araması 0 sonuç) —
+70+ arka plan döngüsü çalışıyordu ama bir döngünün sessizce takıldığını görmenin
+yolu yoktu.
 
 ## 1. Uç nokta
 
@@ -71,91 +73,129 @@ fonksiyonunu kayıt adına bağlar (`metrics.bind`), örn.
 `route` etiketi **şablonlanır** (`/api/signals/12345` → `/api/signals/{signal_id}`),
 böylece kardinalite patlamaz. `/metrics` isteğinin kendisi sayılmaz (döngüsel gürültü).
 
-## 3. Scrape yapılandırması
+## 3. Üretim kurulumu (2026-11-30, çalışıyor)
 
-Sunucuda backend Docker içinde ve `127.0.0.1:7681`/`8004` gibi loopback'e publish
-edilmişse host'tan doğrudan okunur:
+Mimari: **backend portu yalnız loopback'e yayınlanır** → Prometheus host ağında
+(`--network host`) tek konteyner olarak çalışır, `127.0.0.1:8004/metrics`'i scrape
+eder. Gateway/nginx'e yol EKLENMEZ (dışarıdan `/metrics` hâlâ 404), token
+gerekmez.
+
+### 3.1 Uygulama tarafı (`docker-compose.yaml`)
 
 ```yaml
-# prometheus.yml
-scrape_configs:
-  - job_name: scalper-backend
-    scrape_interval: 30s
-    static_configs:
-      - targets: ["127.0.0.1:8004"]
+  backend:
+    ports:
+      - "127.0.0.1:8004:8004"   # yalnız loopback; internetten erişilemez
 ```
 
-Prometheus ayrı bir container'daysa `127.0.0.1` **Prometheus'un kendisidir**;
-bu durumda ya `network_mode: host`, ya aynı Docker ağında servis adı
-(`http://backend:8004/metrics`) ya da token'lı dış adres kullanılır:
+### 3.2 Prometheus (sunucuda, tek konteyner)
+
+Kaynak tavanları: **256 MB RAM / 0.5 CPU**, retention **7 gün / 512 MB**, UI
+**yalnız loopback** (`--web.listen-address=127.0.0.1:9090`).
 
 ```bash
-# .env.assistant / backend env
-SCALPER_METRICS_TOKEN=<uzun-rastgele>
+docker run -d --name prometheus --restart unless-stopped \
+  --network host --memory 256m --memory-swap 256m --cpus 0.5 \
+  -v /opt/prometheus:/etc/prometheus:ro -v prometheus-data:/prometheus \
+  prom/prometheus:latest \
+  --config.file=/etc/prometheus/prometheus.yml \
+  --storage.tsdb.path=/prometheus \
+  --storage.tsdb.retention.time=7d \
+  --storage.tsdb.retention.size=512MB \
+  --web.listen-address=127.0.0.1:9090
 ```
+
+Konfigürasyon **repoda sürümlü** — sunucuda elle dosya yazmaya gerek yok:
+
+```bash
+# observability/ dizininden (config + 5 uyarı kuralı)
+curl -fsSL https://raw.githubusercontent.com/Optimus825482/sclpragnt/main/observability/prometheus.yml -o /opt/prometheus/prometheus.yml
+curl -fsSL https://raw.githubusercontent.com/Optimus825482/sclpragnt/main/observability/alerts.yml -o /opt/prometheus/alerts.yml
+
+docker exec prometheus promtool check rules /etc/prometheus/alerts.yml   # SUCCESS: 5 rules found
+docker kill -s HUP prometheus                                          # config'i yeniden yükle
+```
+
+> `--web.enable-lifecycle` AÇIK DEĞİL: reload `SIGHUP` ile yapılır (`docker kill -s HUP`).
+> Config değişikliğinden sonra SIGHUP şart; aksi hâlde eski config bellekte kalır.
+
+### 3.3 Token'lı alternatif (port yayını istemiyorsanız)
+
+Backend'i aynı Docker ağında servis adıyla scrape edip token kullanın:
+
 ```yaml
+scrape_configs:
   - job_name: scalper-backend
     metrics_path: /metrics
     params: {token: ["<uzun-rastgele>"]}
     static_configs:
-      - targets: ["scalper.example.com:443"]
+      - targets: ["backend:8004"]
+```
+```bash
+# backend env
+SCALPER_METRICS_TOKEN=<uzun-rastgele>
 ```
 
-## 4. Grafana / uyarı sorguları
+### 3.4 Ölçülen sonuçlar (2026-11-30, üretim)
+
+| Kontrol | Sonuç |
+|---|---|
+| `curl -s 127.0.0.1:8004/metrics \| wc -l` | 333 satır, **15 metrik ailesi** |
+| Nabız atan döngü | **11** (`ma-buy-tracker` 3 tur, `real-exit-reminder` 2 tur …) |
+| Prometheus hedefi | `/api/v1/targets` → **`"health":"up"`** |
+| Uyarı kuralları | `promtool` → **SUCCESS: 5 rules found**, API'de grup `scalper` + 5 kural |
+| Dış erişim | `https://…/metrics` → **404** (gateway yönlendirmiyor) |
+
+## 4. Uyarı kuralları ve sorgular
+
+Kuralların tek kaynağı: **`observability/alerts.yml`** (5 kural).
+
+| Kural | Koşul | Süre | Önem |
+|---|---|---|---|
+| `DonguTakildi` | `scalper_background_loop_tick_age_seconds > 900` | 10 dk | warning |
+| `DonguOlu` | `scalper_background_loop_up == 0` | 5 dk | critical |
+| `DonguKaliciHata` | `scalper_background_loop_failed == 1` | — | critical |
+| `DonguRestartFirtinasi` | `increase(scalper_background_loop_restarts[15m]) > 3` | — | warning |
+| `HTTP5xx` | `sum(rate(scalper_http_requests_total{status=~"5.."}[5m])) > 0.2` | 10 dk | warning |
+
+Eşik gerekçeleri: en uzun döngü aralığı 30 dk (retention/eğitim) → takılma eşiği
+15 dk; 5xx için **oran değil mutlak hız** kullanılır (trafik sıfıra yakınken oran
+bölmesi yanlış alarm üretiyordu).
+
+Bildirim kanalı **yok**: uyarılar Prometheus UI'da (`/alerts`) yanar. E-posta /
+Telegram için Alertmanager veya cron+curl köprüsü gerekir (bilinçli olarak
+kurulmadı — ~80 MB ek yük).
+
+Sorgu örnekleri:
 
 ```promql
-# Ölü döngü: canlı görev yok
 scalper_background_loop_up == 0
-
-# Takılmış döngü: 10 dakikadır tur yok (nabız atanlar için)
 scalper_background_loop_tick_age_seconds > 600
-
-# Kalıcı hata
 scalper_background_loop_failed == 1
-
-# Restart fırtınası
 increase(scalper_background_loop_restarts[15m]) > 3
-
-# Hata oranı (5 dk)
 sum by (loop) (increase(scalper_loop_errors_total[5m])) > 0
-
-# HTTP p95
 histogram_quantile(0.95,
   sum by (le, route) (rate(scalper_http_request_duration_seconds_bucket[5m])))
-
-# 5xx oranı
 sum(rate(scalper_http_requests_total{status=~"5.."}[5m]))
   / sum(rate(scalper_http_requests_total[5m]))
-```
-
-Örnek uyarı kuralı:
-
-```yaml
-groups:
-  - name: scalper
-    rules:
-      - alert: BackgroundLoopStalled
-        expr: scalper_background_loop_tick_age_seconds > 900 and scalper_background_loop_up == 1
-        for: 10m
-        labels: {severity: warning}
-        annotations:
-          summary: "{{ $labels.loop }} 15 dakikadır tur atmadı"
-      - alert: BackgroundLoopDead
-        expr: scalper_background_loop_up == 0
-        for: 5m
-        labels: {severity: critical}
-      - alert: BackgroundLoopPermanentlyFailed
-        expr: scalper_background_loop_failed == 1
-        labels: {severity: critical}
 ```
 
 ## 5. Doğrulama (elle)
 
 ```bash
-curl -s http://127.0.0.1:8004/metrics | grep -c '^scalper_'        # aile sayısı
-curl -s http://127.0.0.1:8004/metrics | grep '^scalper_loop_ticks_total'   # ilerliyor mu
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8004/metrics     # 200 beklenir
+# Uygulama tarafı
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8004/metrics   # 200
+curl -s http://127.0.0.1:8004/metrics | grep -c '^scalper_'           # aile sayısı
+curl -s http://127.0.0.1:8004/metrics | grep '^scalper_loop_ticks_total'  # artıyor mu
+
+# Prometheus tarafı
+curl -s http://127.0.0.1:9090/api/v1/targets | grep -o '"health":"[a-z]*"'   # "up"
+curl -s http://127.0.0.1:9090/api/v1/rules | grep -o '"name":"[A-Za-z0-9]*"'
+curl -s http://127.0.0.1:9090/api/v1/alerts                                  # yanan uyarılar
 ```
+
+UI'ya erişim (dışarı kapalı): `ssh -L 9090:127.0.0.1:9090 root@<sunucu>` →
+`http://localhost:9090`.
 
 Testler: `backend/tests/test_metrics.py` (11 test)
 - `/metrics` gövdesi ve aile adları
