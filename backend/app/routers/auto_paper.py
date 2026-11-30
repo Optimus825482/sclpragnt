@@ -1421,6 +1421,64 @@ def _atr_trailing_levels(symbol: str, price: float) -> tuple[float, float] | Non
     return round(trigger, 3), round(gap, 3)
 
 
+# 2026-11-30 (ÇIKIŞ BACKTEST'İ): sıkı ATR(5m) trailing — kazanan çıkış politikası.
+# Backtest: 2086 gerçek giriş, 43 politika, komisyon %0,2 düşülmüş.
+# `ROLL0.5x_act0.5` → +%0,473/işlem, kazanma %64,8, CI [+0,343, +0,608],
+# train +0,414 / test +0,589. Mevcut legacy çıkış aynı evrende -%0,592.
+_ATR5_TRAIL_CACHE: dict[str, tuple[float, float]] = {}
+_ATR5_TRAIL_TTL_SEC = 60.0
+_SHADOW_LOG_TS: dict[str, float] = {}
+
+
+def _atr_pct_5m_cached(symbol: str, price: float) -> float | None:
+    """ATR M5 **yüzde** olarak (60 sn önbellekli)."""
+    now = time.time()
+    cached = _ATR5_TRAIL_CACHE.get(symbol)
+    if cached and (now - cached[0]) < _ATR5_TRAIL_TTL_SEC:
+        return cached[1]
+    atr = _atr_pct_for(symbol, price, "5m")
+    if atr and atr > 0:
+        pct = atr * 100.0
+        _ATR5_TRAIL_CACHE[symbol] = (now, pct)
+        return pct
+    return None
+
+
+def _tight_trailing_levels(symbol: str, price: float) -> tuple[float, float] | None:
+    """Sıkı ATR(5m) trailing seviyeleri (tetik %, mesafe %); mod kapalıysa None.
+
+    tetik = `AUTO_PAPER_TIGHT_TRAIL_ACTIVATE_PCT` (vars. %0,5) — eski ATR15
+    tetiği (≈%1,5-3) çok geç kalıyordu; kâr erken kilitlenmeli.
+    mesafe = `AUTO_PAPER_TIGHT_TRAIL_ATR_MULT` × ATR(5m) (vars. 0,5) — **kayan**
+    ATR: her turda güncel 5m ATR okunur, böylece oynaklık artınca mesafe açar.
+    ATR okunamazsa 0,35 (legacy gap) kullanılır; tetik her zaman mesafeden
+    büyük tutulur ki aktivasyonda stop girişin altına düşmesin.
+    """
+    mode = str(getattr(config, "AUTO_PAPER_EXIT_MODE", "legacy")).lower()
+    if mode not in {"atr_tight", "shadow"}:
+        return None
+    gap_min = float(getattr(config, "AUTO_PAPER_TIGHT_TRAIL_GAP_MIN_PCT", 0.15))
+    gap_max = float(getattr(config, "AUTO_PAPER_TIGHT_TRAIL_GAP_MAX_PCT", 3.0))
+    act = float(getattr(config, "AUTO_PAPER_TIGHT_TRAIL_ACTIVATE_PCT", 0.5))
+    mult = float(getattr(config, "AUTO_PAPER_TIGHT_TRAIL_ATR_MULT", 0.5))
+    atr5 = _atr_pct_5m_cached(symbol, price)
+    gap = atr5 * mult if atr5 else 0.35
+    gap = max(gap_min, min(gap_max, gap))
+    trigger = max(act, gap + 0.1)
+    return round(trigger, 3), round(gap, 3)
+
+
+def _shadow_trail_log(symbol: str, legacy: tuple[float, float], tight: tuple[float, float]) -> None:
+    """`shadow` modunda legacy ile yeni politikayı yan yana loglar (60 sn'de bir)."""
+    now = time.time()
+    if now - _SHADOW_LOG_TS.get(symbol, 0) < 60:
+        return
+    _SHADOW_LOG_TS[symbol] = now
+    logger.info(
+        "auto_paper %s: ÇIKIŞ GÖLGESİ legacy(tetik %.2f/mesafe %.2f) → sıkı(tetik %.2f/mesafe %.2f)",
+        symbol, legacy[0], legacy[1], tight[0], tight[1])
+
+
 def _exit_volatility_sl(symbol: str, current_price: float, sl_pct: float,
                         volatility_sl_enabled: bool) -> float:
     """Volatiliteye duyarlı SL (ATR koruması; yalnız GENİŞLETİR).
@@ -2478,6 +2536,15 @@ def _trailing_params(symbol: str, current_price: float,
     # Güvenlik: gap her zaman tetikten küçük kalmalı.
     if trailing_gap_pct >= trailing_trigger_pct:
         trailing_gap_pct = max(0.2, trailing_trigger_pct * 0.6)
+    # 2026-11-30 (ÇIKIŞ BACKTEST'İ): sıkı ATR(5m) trailing modu. `shadow`
+    # yalnız loglar, davranış legacy kalır (canlı A/B ölçümü için).
+    mode = str(getattr(config, "AUTO_PAPER_EXIT_MODE", "legacy")).lower()
+    if mode in {"atr_tight", "shadow"}:
+        tight = _tight_trailing_levels(symbol, current_price)
+        if tight:
+            if mode == "atr_tight":
+                return tight
+            _shadow_trail_log(symbol, (trailing_trigger_pct, trailing_gap_pct), tight)
     return trailing_trigger_pct, trailing_gap_pct
 
 

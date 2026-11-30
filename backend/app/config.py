@@ -1524,6 +1524,21 @@ class Config:
     AUTO_PAPER_TRAIL_TRIGGER_MAX_PCT = float(os.getenv("AUTO_PAPER_TRAIL_TRIGGER_MAX_PCT", "3.0"))
     AUTO_PAPER_TRAIL_GAP_MIN_PCT = float(os.getenv("AUTO_PAPER_TRAIL_GAP_MIN_PCT", "0.4"))
     AUTO_PAPER_TRAIL_GAP_MAX_PCT = float(os.getenv("AUTO_PAPER_TRAIL_GAP_MAX_PCT", "1.0"))
+    # 2026-11-30 (ÇIKIŞ BACKTEST'İ — `scripts/exit_policy_backtest.py`): 2086 gerçek
+    # giriş üzerinde 43 çıkış politikası koşuldu. Kazanan: **sıkı ATR(5m)
+    # trailing** — aktivasyon +%0,5, mesafe 0,5 × ATR(5m) (kayan ATR).
+    #   net beklenti +%0,473/işlem · kazanma %64,8 · %95 CI [+0,343, +0,608]
+    #   train +0,414 / test +0,589 (her iki yarıda pozitif)
+    # Kaybedenler (hepsi negatif): sabit SL/TP -%0,592, kısmi kâr -%0,03…-0,17,
+    # kâr kilidi (MFE geri verme) -%0,39…-0,65, time-stop -%1,14, Donchian -%1,54.
+    # Mod: `legacy` (mevcut davranış) | `atr_tight` (yeni çıkış) | `shadow`
+    # (yalnız LOG — davranış değişmez, canlı karşılaştırma).
+    # Geri almak: AUTO_PAPER_EXIT_MODE=legacy.
+    AUTO_PAPER_EXIT_MODE = os.getenv("AUTO_PAPER_EXIT_MODE", "legacy").strip().lower()
+    AUTO_PAPER_TIGHT_TRAIL_ATR_MULT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_ATR_MULT", "0.5"))
+    AUTO_PAPER_TIGHT_TRAIL_ACTIVATE_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_ACTIVATE_PCT", "0.5"))
+    AUTO_PAPER_TIGHT_TRAIL_GAP_MIN_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_GAP_MIN_PCT", "0.15"))
+    AUTO_PAPER_TIGHT_TRAIL_GAP_MAX_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_GAP_MAX_PCT", "3.0"))
     # Trailing/breakeven kapanışı sonrası aynı bildirimle yeniden açılış
     # (fiyat bildirim fiyatının üzerinde + ufuk süresi dolmadı + yükselme
     # eğilimi varsa). 2026-09-29 kârlılık analizi: koruma kapanışı sonrası
