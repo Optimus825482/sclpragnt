@@ -1535,10 +1535,16 @@ class Config:
     # (yalnız LOG — davranış değişmez, canlı karşılaştırma).
     # Geri almak: AUTO_PAPER_EXIT_MODE=legacy.
     AUTO_PAPER_EXIT_MODE = os.getenv("AUTO_PAPER_EXIT_MODE", "legacy").strip().lower()
-    AUTO_PAPER_TIGHT_TRAIL_ATR_MULT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_ATR_MULT", "0.5"))
+    # 2026-11-30 (grid v2, 1m mum, 162 politika): en iyi **0,3 × ATR(1m)** +
+    # aktivasyon %0,5. Dolum bandı: trail dolumu +%0,326 · bar kapanışı (en kötü)
+    # -%0,144 · gerçek sonuç -%0,337. Kazanma %79,4 (trail) / %56 (kötü dolum).
+    # Tükeniş sinyalleri (hacim/taker akışı/fitil) ve kademeli kâr alımı gridde
+    # **ek katkı vermedi** (trail0.3_ANY2 +0,318 < trail0.3 +0,326) → dahil edilmedi.
+    AUTO_PAPER_TIGHT_TRAIL_ATR_MULT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_ATR_MULT", "0.3"))
+    AUTO_PAPER_TIGHT_TRAIL_ATR_TF = os.getenv("AUTO_PAPER_TIGHT_TRAIL_ATR_TF", "1m").strip().lower()
     AUTO_PAPER_TIGHT_TRAIL_ACTIVATE_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_ACTIVATE_PCT", "0.5"))
-    AUTO_PAPER_TIGHT_TRAIL_GAP_MIN_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_GAP_MIN_PCT", "0.15"))
-    AUTO_PAPER_TIGHT_TRAIL_GAP_MAX_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_GAP_MAX_PCT", "3.0"))
+    AUTO_PAPER_TIGHT_TRAIL_GAP_MIN_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_GAP_MIN_PCT", "0.1"))
+    AUTO_PAPER_TIGHT_TRAIL_GAP_MAX_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_GAP_MAX_PCT", "2.0"))
     # Trailing/breakeven kapanışı sonrası aynı bildirimle yeniden açılış
     # (fiyat bildirim fiyatının üzerinde + ufuk süresi dolmadı + yükselme
     # eğilimi varsa). 2026-09-29 kârlılık analizi: koruma kapanışı sonrası
