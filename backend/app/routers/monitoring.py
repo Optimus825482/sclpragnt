@@ -6771,7 +6771,6 @@ async def monitoring_state():
         }
 
 
-@router.get("/api/monitoring/active-notification/{symbol}")
 async def _active_notif_fallback_to_trade(sym: str, row, expires_at: float, now: float,
                                           open_trade: dict, detected_at: float,
                                           horizon: int):
@@ -6812,6 +6811,7 @@ async def _active_notif_fallback_to_trade(sym: str, row, expires_at: float, now:
     return row, detected_at, horizon, expires_at
 
 
+@router.get("/api/monitoring/active-notification/{symbol}")
 async def monitoring_active_notification(symbol: str):
     """Sembol için ufku dolmamış (BEKLIYOR) son radar bildirimi — grafik sayfası paneli.
 
