@@ -4,10 +4,29 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Elle tetikleme: runner kurulduktan sonra ilk doğrulama koşusu için
+  # (Actions sekmesi → ci → Run workflow). Push beklemeden test edilir.
+  workflow_dispatch:
+
+# 2026-11-29: GitHub Actions faturalama kilidi nedeniyle (tüm koşular
+# "The job was not started because your account is locked due to a billing
+# issue" hatasıyla 3-5 sn'de düşüyordu) kendi runner'ımıza geçildi.
+# Kurulum ve bakım: docs/SELF_HOSTED_RUNNER.md
+# `runs-on` üç yerde: [self-hosted, linux, x64, scalper-ci].
+# ACİL GERİ DÖNÜŞ: üç `runs-on` satırını `ubuntu-latest` yapın.
+permissions:
+  contents: read
+
+# Aynı ref için yeni push eski koşuyu iptal eder; tek runner'da kuyruk şişmez.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, scalper-ci]
+    # Self-hosted: job asılı kalırsa runner'ı sonsuza kadar meşgul etmesin.
+    timeout-minutes: 60
     strategy:
       # PYTHON SÜRÜMÜ = ÜRETİM SÜRÜMÜ OLMALI (2026-09-16).
       # Üretim konteyneri `python:3.11-slim` (bkz. backend/Dockerfile). CI yalnız
@@ -18,6 +37,10 @@ jobs:
       # Artık 3.11 (üretim) BİRİNCİL hedeftir; 3.13 ileri uyumluluk sinyalini
       # korur. `fail-fast: false` ikisinin de sonucunu görmemizi sağlar.
       fail-fast: false
+      # Tek runner'da matris ZATEN sıralı koşar; açıkça sabitliyoruz ki
+      # ileride ikinci bir runner eklendiğinde iki Postgres servisi aynı
+      # host portunu (55432) almaya çalışıp job'ı düşürmesin.
+      max-parallel: 1
       matrix:
         python-version: ["3.11", "3.13"]
     services:
@@ -29,20 +52,29 @@ jobs:
           POSTGRES_PASSWORD: scalper
           POSTGRES_DB: scalper
         ports:
-          - 5432:5432
+          # Host portu bilinçli olarak 55432 (5432 DEĞİL): runner geliştirme
+          # makinesi veya WSL2 üzerinde çalışabilir ve orada 5432'de yerel bir
+          # Postgres bulunabilir — çakışma servis konteynerini başlatamaz.
+          - 55432:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
     env:
-      DATABASE_URL: postgresql://scalper:scalper@localhost:5432/scalper
+      DATABASE_URL: postgresql://scalper:scalper@localhost:55432/scalper
       DB_BACKEND: postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          # Self-hosted runner kalıcıdır: pip cache'i koşular arasında kalır
+          # (ubuntu-latest'te her koşu temiz makine olduğu için gereksizdi).
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
       - name: Install dependencies
         run: |
           pip install -r backend/requirements.txt
@@ -98,9 +130,11 @@ jobs:
           name: coverage-xml
           path: backend/coverage.xml
           if-no-files-found: ignore
+          retention-days: 7
 
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, scalper-ci]
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: frontend
@@ -119,7 +153,7 @@ jobs:
       # `frontend/package.json` "test": "vitest run" tanımlı olmasına rağmen
       # kapsam yalnız yerelde doğrulanıyordu → para matematiği (pnl/signals)
       # sessizce bozulabilirdi. Sert kapı olarak eklendi (fail = job fail).
-      # Güncel sayı: 3 dosya / 74 test (SHORT PnL işaret testleriyle arttı).
+      # Güncel sayı (2026-11-29): 34 dosya / 516 test.
       - name: Test (vitest)
         run: npm test
       - name: Build
@@ -129,7 +163,8 @@ jobs:
   # politikası `eslint.config.mjs` içinde açıklıdır (gürültülü kurallar `warn`,
   # gerçek hatalar `error` → job'ı kırar). (2026-10-18: scalperintelligent bu depodan kaldırıldı.)
   frontend-lint:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, scalper-ci]
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

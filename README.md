@@ -192,6 +192,13 @@ Use `docker-compose.yaml` as the Compose file and point `scalper.erkanerdem.onli
 
 The frontend uses same-origin API and WebSocket URLs in production, so no frontend URL environment variable is required. For a local split deployment, set `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL` at build time.
 
+## Sürekli entegrasyon (CI)
+
+Test/lint/typecheck/build kapıları `.github/workflows/backend-tests.yml` içindedir ve **self-hosted runner**'da koşar (`[self-hosted, linux, x64, scalper-ci]`). Kurulum, bakım ve güvenlik notları: [`docs/SELF_HOSTED_RUNNER.md`](docs/SELF_HOSTED_RUNNER.md).
+
+Yerel eşdeğeri: `bash scripts/fastcheck.sh` (Git Bash/WSL gerekir) veya sırayla
+`backend/`: `ruff check app tests scripts` + `python -m pytest tests -q`; `frontend/`: `npm run lint && npm run typecheck && npm test && npm run build`.
+
 ## Deney disiplini (2026-10-15)
 
 Radar eşikleri ve flag'leri için iki belge:
