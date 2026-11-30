@@ -555,7 +555,9 @@ function BinanceTrPageInner() {
 ` +
           `• Kâr %1'i geçince izleme başlar
 ` +
-          `• Fiyat tepeden %35 geri çekilirse MARKET SATIŞ yapılır (gerçek emir)
+          `• Geri çekilme eşiği ATR'ye göre OTOMATİK seçilir (sakin sembolde ~%2, oynakta ~%6)
+` +
+          `• Fiyat tepeden bu kadar geri çekilirse MARKET SATIŞ yapılır (gerçek emir)
 ` +
           `• Kapatırsan emirler GERİ KURULMAZ
 
@@ -1750,7 +1752,7 @@ function BinanceTrPageInner() {
                                       onClick={() => void toggleTrailing(h)}
                                       disabled={trailingBusy === h.asset || !sellEnabled}
                                       title={trailingGuards[h.asset]
-                                        ? `Trailing AÇIK (tepe +%${(trailingGuards[h.asset].peak_gain_pct ?? 0).toFixed(1)}, %${trailingGuards[h.asset].giveback_pct ?? 35} geri çekilme koruması)`
+                                        ? `Trailing AÇIK (tepe +%${(trailingGuards[h.asset].peak_gain_pct ?? 0).toFixed(1)}, %${trailingGuards[h.asset].giveback_pct ?? 35} geri çekilme${(trailingGuards[h.asset] as { giveback_source?: string }).giveback_source === "atr" ? " · ATR" : ""})`
                                         : "Trailing koruması aç — tetikte market satış"}
                                       className={`ml-1 inline-flex min-h-[2rem] items-center gap-1 rounded-md border px-2 font-mono text-[11px] font-bold transition-colors ${trailingGuards[h.asset] ? "border-neon-green/60 bg-neon-green/15 text-neon-green" : "border-bunker-700 bg-bunker-900 text-bunker-muted hover:text-white hover:border-cyan-400"}`}
                                     >

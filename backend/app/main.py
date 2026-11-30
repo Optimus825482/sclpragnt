@@ -4357,6 +4357,42 @@ async def _binance_creds_for_user_id(user_id: int) -> tuple[str, str]:
     return api_key, api_secret
 
 
+async def _trailing_atr_pct(symbol_u: str, timeframe: str = "15m") -> float | None:
+    """Sembolün ATR/fiyat oranı (YÜZDE: %5,12 için 5.12).
+
+    Trailing geri çekilme eşiği buradan türetilir: ATR'si %5 olan sembolde sabit
+    %35 eşik tepe 16,64 iken tetiği 10,82'ye koyuyordu (hiç korumuyordu).
+    """
+    try:
+        rows = await asyncio.to_thread(lambda: None)
+    except Exception:
+        rows = None
+    try:
+        rows = await fetch_klines(symbol_u, timeframe, limit=40)
+    except Exception as exc:
+        logger.debug("trailing ATR okunamadı (%s): %s", symbol_u, exc)
+        return None
+    if not rows or len(rows) < 6:
+        return None
+    trs = []
+    for i in range(1, len(rows)):
+        try:
+            high = float(rows[i][2]); low = float(rows[i][3]); prev_close = float(rows[i - 1][4])
+        except (TypeError, ValueError, IndexError):
+            continue
+        trs.append(max(high - low, abs(high - prev_close), abs(low - prev_close)))
+    if not trs:
+        return None
+    try:
+        last_close = float(rows[-1][4])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if last_close <= 0:
+        return None
+    window = trs[-14:]
+    return (sum(window) / len(window)) / last_close * 100.0
+
+
 async def _trailing_guard_price(asset: str) -> float | None:
     """Bellek fiyat haritasından TRY (yoksa USDT) fiyatı."""
     try:
@@ -4519,9 +4555,10 @@ async def binance_trailing_enable(payload: dict, request: Request):
     cancelled: list[str] = []
     fallback_tp = 0.0
     fallback_sl = 0.0
+    # ATR hesabı iptal bloğu hata verse de çalışabilsin diye ÖNCEDEN tanımlanır.
+    symbol_u = state.symbol if "_" in state.symbol else f"{state.asset}_TRY"
     try:
         api_key, api_secret = await _decrypt_binance_creds(request, user=user)
-        symbol_u = state.symbol if "_" in state.symbol else f"{state.asset}_TRY"
         if not await asyncio.to_thread(get_symbol_filters, api_key, api_secret, symbol_u):
             alt = f"{state.asset}_USDT"
             if await asyncio.to_thread(get_symbol_filters, api_key, api_secret, alt):
@@ -4554,6 +4591,21 @@ async def binance_trailing_enable(payload: dict, request: Request):
         raise
     except Exception as exc:  # noqa: BLE001 — iptal edilemese de koruma başlar
         logger.warning("trailing acilis %s: emir iptal turu atlandi: %s", state.symbol, exc)
+
+    # 2026-11-30 (kullanıcı kararı): geri çekilme ORANI elle verilmezse ATR'den
+    # türetilir (1,2 × ATR(15m), [%2..%25]). Elle verilirse ona saygı duyulur.
+    manual_giveback = payload.get("giveback_pct")
+    if manual_giveback in (None, "", 0, 0.0):
+        try:
+            _atr = await _trailing_atr_pct(symbol_u)
+        except Exception:
+            _atr = None
+        state.giveback_pct = trailing_guard.auto_giveback_pct(_atr)
+        state.giveback_source = "atr" if _atr else "default"
+        logger.info("trailing %s: geri çekilme ATR'den secildi ATR%%=%s -> %%%.1f",
+                    state.symbol, f"{_atr:.2f}" if _atr else "yok", state.giveback_pct)
+    else:
+        state.giveback_source = "manual"
 
     logger.info("trailing koruma ACILDI user=%s %s giris=%.8f giveback=%.1f%% iptal_edilen=%s",
                 user["username"], state.symbol, state.entry_price, state.giveback_pct, cancelled)

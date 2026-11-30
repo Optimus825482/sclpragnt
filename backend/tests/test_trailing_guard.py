@@ -83,6 +83,26 @@ class TrailingGuardTest(unittest.TestCase):
         self.assertAlmostEqual(4.0, row["peak_gain_pct"], places=3)
         self.assertFalse(row["triggered"])
 
+    def test_auto_giveback_atr_ile_olceklenir(self):
+        """Sabit %35 yerine ATR tabanlı eşik: 1,2 × ATR, [%2..%25]."""
+        self.assertAlmostEqual(2.0, tg.auto_giveback_pct(0.87))    # KAITO 15m ATR %0,87
+        self.assertAlmostEqual(6.1, tg.auto_giveback_pct(5.12))    # RETRY 15m ATR %5,12
+        self.assertAlmostEqual(2.4, tg.auto_giveback_pct(2.0))
+        self.assertAlmostEqual(25.0, tg.auto_giveback_pct(40.0))   # üst kırpma
+        self.assertAlmostEqual(2.0, tg.auto_giveback_pct(0.1))     # alt kırpma
+
+    def test_auto_giveback_atr_yoksa_guvenli_varsayilan(self):
+        self.assertAlmostEqual(tg.AUTO_GIVEBACK_FALLBACK_PCT, tg.auto_giveback_pct(None))
+        self.assertAlmostEqual(tg.AUTO_GIVEBACK_FALLBACK_PCT, tg.auto_giveback_pct(0))
+
+    def test_giveback_kaynagi_snapshot_ta(self):
+        st = tg.enable(1, "YB_TRY", 100.0)
+        st.giveback_pct = tg.auto_giveback_pct(5.0)
+        st.giveback_source = "atr"
+        row = tg.snapshot(1)[0]
+        self.assertEqual("atr", row["giveback_source"])
+        self.assertAlmostEqual(6.0, row["giveback_pct"])
+
 
 if __name__ == "__main__":
     unittest.main()

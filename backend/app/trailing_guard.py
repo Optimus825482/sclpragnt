@@ -28,6 +28,14 @@ from dataclasses import dataclass, field
 
 ARM_PROFIT_PCT_DEFAULT = 1.0
 GIVEBACK_PCT_DEFAULT = 35.0
+# 2026-11-30 (kullanıcı kararı): geri çekilme eşiği ARTIK ATR'DEN türetilir.
+# Sabit %35, ATR'si %5 olan sembolde (RETRY) tepe 16,64 iken tetiği 10,82'ye
+# koyuyordu → hiçbir şeyi korumuyordu. ATR tabanlı eşik: 1,2 × ATR(15m),
+# [2% .. 25%] aralığına kırpılır. Sakin sembolde ~%1-2, oynak sembolde ~%6-8.
+AUTO_GIVEBACK_ATR_MULT = 1.2
+AUTO_GIVEBACK_MIN_PCT = 2.0
+AUTO_GIVEBACK_MAX_PCT = 25.0
+AUTO_GIVEBACK_FALLBACK_PCT = 5.0
 GIVEBACK_PCT_MIN = 5.0
 GIVEBACK_PCT_MAX = 90.0
 
@@ -49,6 +57,7 @@ class GuardState:
     # 2026-11-30 (kullanıcı kararı): düğmeye basınca MEVCUT emirler iptal edilir.
     # Tetikte satış başarısız olursa bu parametrelerle OCO geri kurulur.
     cancelled_orders: list[str] = field(default_factory=list)
+    giveback_source: str = "manual"   # "atr" | "manual" | "default"
     fallback_tp: float = 0.0
     fallback_sl: float = 0.0
 
@@ -65,6 +74,7 @@ class GuardState:
             "last_price": round(self.last_price, 8) if self.last_price else None,
             "from_peak_pct": round(drop, 3),
             "giveback_pct": self.giveback_pct,
+            "giveback_source": self.giveback_source,
             "arm_profit_pct": self.arm_profit_pct,
             "armed": self.armed,
             "triggered": self.triggered_at is not None,
@@ -94,6 +104,21 @@ def _asset_of(symbol: str) -> str:
         if sym.endswith(quote) and len(sym) > len(quote):
             return sym[: -len(quote)]
     return sym
+
+
+def auto_giveback_pct(atr_pct: float | None) -> float:
+    """ATR'ye göre geri çekilme eşiği (%): 1,2 × ATR, [2..25] aralığında.
+
+    ATR yoksa/geçersizse `AUTO_GIVEBACK_FALLBACK_PCT` (%5) döner — sabit %35
+    gibi "hiç tetiklenmeyen" bir değere düşmemek için.
+    """
+    try:
+        atr = float(atr_pct or 0)
+    except (TypeError, ValueError):
+        atr = 0.0
+    if atr <= 0:
+        return AUTO_GIVEBACK_FALLBACK_PCT
+    return round(max(AUTO_GIVEBACK_MIN_PCT, min(AUTO_GIVEBACK_MAX_PCT, AUTO_GIVEBACK_ATR_MULT * atr)), 1)
 
 
 def _clamp_giveback(value) -> float:
