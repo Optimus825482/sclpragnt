@@ -242,6 +242,69 @@ def paper_by_mode(conn, since_ts: float) -> list[dict]:
             for m, n, w, a in rows]
 
 
+
+def paper_diagnostics(conn, since_ts: float) -> dict:
+    """NEDEN negatif beklenti? Kazanç/kayıp asimetrisi, komisyon, MAE-MFE, süreler."""
+    row = conn.execute(
+        """
+        select avg(case when pnl_pct > 0 then pnl_pct end)   as avg_win,
+               avg(case when pnl_pct <= 0 then pnl_pct end)  as avg_loss,
+               avg(case when pnl_pct > 0 then 1.0 else 0.0 end) as win_rate,
+               avg((entry_commission_pct + exit_commission_pct)) as fee_pct,
+               avg(max_adverse_pct), avg(max_favorable_pct),
+               percentile_cont(0.5) within group (order by max_adverse_pct),
+               percentile_cont(0.8) within group (order by max_adverse_pct),
+               avg(case when pnl_pct > 0 then (exit_time - entry_time)/60 end) as win_min,
+               avg(case when pnl_pct <= 0 then (exit_time - entry_time)/60 end) as loss_min
+        from auto_paper_trades
+        where status='closed' and entry_time >= %s and pnl_pct is not null
+        """,
+        (since_ts,),
+    ).fetchone()
+    (avg_win, avg_loss, win_rate, fee_pct, mae, mfe, mae_p50, mae_p80,
+     win_min, loss_min) = row
+
+    # "Kâra geçip sonra stop olanlar": trailing/breakeven yetersizliği göstergesi
+    flip = conn.execute(
+        """
+        select count(*),
+               sum(case when max_favorable_pct >= 0.5 then 1 else 0 end),
+               sum(case when max_favorable_pct >= 1.0 then 1 else 0 end)
+        from auto_paper_trades
+        where status='closed' and entry_time >= %s and exit_reason = 'stop_loss'
+        """,
+        (since_ts,),
+    ).fetchone()
+
+    per_exit = conn.execute(
+        """
+        select exit_reason, count(*), avg(pnl_pct), avg(max_favorable_pct), avg(max_adverse_pct),
+               avg((exit_time - entry_time)/60)
+        from auto_paper_trades
+        where status='closed' and entry_time >= %s and pnl_pct is not null
+        group by 1 order by 2 desc
+        """,
+        (since_ts,),
+    ).fetchall()
+
+    payoff = (abs(_num(avg_win) or 0) / abs(_num(avg_loss) or 1)) if avg_loss else None
+    breakeven_wr = (1 / (1 + payoff) * 100) if payoff else None
+    return {
+        "avg_win": _num(avg_win), "avg_loss": _num(avg_loss),
+        "win_rate": (_num(win_rate) * 100) if win_rate is not None else None,
+        "payoff": _num(payoff), "breakeven_win_rate": _num(breakeven_wr),
+        "fee_pct": _num(fee_pct),
+        "mae_avg": _num(mae), "mfe_avg": _num(mfe),
+        "mae_p50": _num(mae_p50), "mae_p80": _num(mae_p80),
+        "win_minutes": _num(win_min), "loss_minutes": _num(loss_min),
+        "stop_n": flip[0] or 0,
+        "stop_was_up_05": flip[1] or 0,
+        "stop_was_up_10": flip[2] or 0,
+        "per_exit": [{"reason": r, "n": n, "avg_pnl": _num(a), "avg_mfe": _num(m),
+                      "avg_mae": _num(d), "minutes": _num(t)} for r, n, a, m, d, t in per_exit],
+    }
+
+
 # --------------------------------------------------------------------------
 # 3) Diğer motorların kendi sonuç kolonları
 # --------------------------------------------------------------------------
@@ -353,6 +416,27 @@ def render_md(data: dict) -> str:
             L.append(f"| {e['reason']} | {e['n']} | {_fmt(e['avg'], '%')} |")
         L.append("")
 
+
+    d = data["paper_diag"]
+    L.append("### 1b) Teşhis — beklenti neden negatif?")
+    L.append("")
+    L.append(f"- Ortalama kazanç **{_fmt(d['avg_win'], '%')}** · ortalama kayıp **{_fmt(d['avg_loss'], '%')}**"
+             f" → kazanç/kayıp oranı **{_fmt(d['payoff'], '', 2)}**")
+    L.append(f"- Gerçek kazanma oranı **{_fmt(d['win_rate'], '%', 1)}** · başabaş için gereken "
+             f"**{_fmt(d['breakeven_win_rate'], '%', 1)}** → fark: {_fmt((d['win_rate'] or 0) - (d['breakeven_win_rate'] or 0), ' puan', 1)}")
+    L.append(f"- Komisyon yükü: işlem başına **{_fmt(d['fee_pct'], '%', 3)}** (giriş+çıkış)")
+    L.append(f"- MAE (giriş sonrası en kötü): ort **{_fmt(d['mae_avg'], '%')}** · medyan **{_fmt(d['mae_p50'], '%')}**"
+             f" · p80 **{_fmt(d['mae_p80'], '%')}** · MFE ort **{_fmt(d['mfe_avg'], '%')}**")
+    L.append(f"- Süre: kazananlar **{_fmt(d['win_minutes'], ' dk', 0)}** · kaybedenler **{_fmt(d['loss_minutes'], ' dk', 0)}**")
+    L.append(f"- `stop_loss` ile kapanan {d['stop_n']} işlemin **{d['stop_was_up_05']}** tanesi önce ≥%0.5,"
+             f" **{d['stop_was_up_10']}** tanesi ≥%1.0 kâra geçmişti")
+    L.append("")
+    L.append("| Çıkış | n | ort. K/Z | ort. MFE | ort. MAE | süre (dk) |")
+    L.append("|---|---:|---:|---:|---:|---:|")
+    for e in d["per_exit"]:
+        L.append(f"| {e['reason']} | {e['n']} | {_fmt(e['avg_pnl'], '%')} | {_fmt(e['avg_mfe'], '%')} | "
+                 f"{_fmt(e['avg_mae'], '%')} | {_fmt(e['minutes'], '', 0)} |")
+    L.append("")
     L.append("## 2) Motor bazında aday isabeti (`unified_candidate_outcomes.sources`)")
     L.append("")
     L.append("| Motor | n | ölçülen | isabet | %95 aralık | ort. MFE | ort. MAE | ort. hedef | ort. skor | ufuklar |")
@@ -454,6 +538,7 @@ def main():
             "db": "DATABASE_URL",
             "paper": paper_stats(conn, since),
             "paper_modes": paper_by_mode(conn, since),
+            "paper_diag": paper_diagnostics(conn, since),
             "engines": engine_stats(conn, since),
             "combos": combo_stats(conn, since),
             "macd": macd_stats(conn, since),
