@@ -22,11 +22,20 @@ class TestReportDayFiltering(unittest.IsolatedAsyncioTestCase):
     """
 
     def setUp(self):
+        # 2026-11-30 (CI kırmızısı): paylaşılan DB'de başka bir test
+        # `portfolio_reset_at` cutoff'u yazıyor. `_report_floor_sync` her zaman
+        # reset cutoff'unu uygular (bilinçli: reset öncesi işlemler arşivdir) ve
+        # bu testin "bugün 00:11" satırını eliyordu → TESTTODAYTRY bulunamıyordu.
+        # Bu sınıf YALNIZ gün penceresi mantığını sınadığı için iki sınır da
+        # (reset cutoff + rapor başlangıcı) burada nötrlenir.
         self._orig_baseline = database._get_reports_baseline_sync
+        self._orig_reset_cutoff = database._get_reset_cutoff_sync
         database._get_reports_baseline_sync = lambda conn: 0.0
+        database._get_reset_cutoff_sync = lambda conn: 0.0
 
     def tearDown(self):
         database._get_reports_baseline_sync = self._orig_baseline
+        database._get_reset_cutoff_sync = self._orig_reset_cutoff
 
     async def test_report_day_filtering_isolated(self):
         await database.init_db()

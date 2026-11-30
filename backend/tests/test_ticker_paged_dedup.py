@@ -7,7 +7,29 @@ dört isteği birlikte beklediği için "Son bildirimler" de bu süre boyunca bo
 """
 import asyncio
 
+import pytest
+
 from app import binance_tr_public as btp
+
+
+@pytest.fixture(autouse=True)
+def _izole_exchange_info_cache():
+    """Dosyalar arası global önbellek sızıntısını keser (2026-11-29 CI kırmızısı).
+
+    `_ticker_paged`, önbellekteki "geçerli semboller" listesiyle istenen sembolleri
+    FİLTRELER (delisted sembol tüm dilimi HTTP 400 yapmasın diye). Pakette başka bir
+    test `_exchange_info_cache`'i doldurunca bu dosyanın sembolleri eleniyor,
+    istek gövdesinde `ETHTRY` hiç görünmüyordu → iki test CI'da kırılıyordu
+    (`assert (1 == 1 and 0 == 1)` ve `ValueError: substring not found`).
+    Testler artık önbelleği temiz başlatır; sonda eski hâline döndürür.
+    """
+    saved = dict(btp._exchange_info_cache)
+    btp._exchange_info_cache.clear()
+    try:
+        yield
+    finally:
+        btp._exchange_info_cache.clear()
+        btp._exchange_info_cache.update(saved)
 
 
 def _run(symbols):

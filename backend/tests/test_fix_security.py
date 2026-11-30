@@ -127,7 +127,10 @@ class PasswordPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(security.password_policy_error("Guclu-Sifre-2026!"))
 
     async def test_admin_create_user_rejects_weak_password(self):
-        from app.main import admin_create_user
+        # 2026-11-29: fonksiyon `app/routers/admin.py`'ye taşındı (god-module
+        # ayrıştırma, dilim 1). `_require_admin`/`database` hâlâ `app.main`
+        # üzerinden çözüldüğü için aşağıdaki patch'ler aynen geçerli.
+        from app.routers.admin import admin_create_user
         from fastapi import HTTPException
 
         request = _request("1.2.3.4")

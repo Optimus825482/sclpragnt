@@ -42,7 +42,8 @@ class ReadmeRouterTableTests(unittest.TestCase):
         self.assertEqual(int(m.group(1)), len(_fs_modules()))
 
     def test_apirouter_and_include_router_counts_match(self):
-        m = re.search(r"bunların \*\*(\d+)\*\*'si `APIRouter` tanımlar ve `main\.py` içinde \*\*(\d+)\*\* adet `include_router`",
+        # Türkçe iyelik eki sayıya göre değişir (23'si / 24'ü); test eki esnek eşler.
+        m = re.search(r"bunların \*\*(\d+)\*\*'?[a-zçğıöşü]*\s*`APIRouter` tanımlar ve `main\.py` içinde \*\*(\d+)\*\* adet `include_router`",
                       self.readme)
         self.assertIsNotNone(m, "README APIRouter/include_router cümlesi bulunamadı")
         self.assertEqual(int(m.group(1)), len(_apirouter_modules()))

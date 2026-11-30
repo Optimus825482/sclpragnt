@@ -26,7 +26,7 @@ main.py (app kurulumu + lifecycle + WS) ──► WebSocket /ws üzerinden front
 
 ### Modüler API yapısı
 
-Eski monolitik `app/main.py` FastAPI `APIRouter` modüllerine bölünmüştür. `app/routers/` altında **26** modül dosyası vardır ve bunların **23**'si `APIRouter` tanımlar ve `main.py` içinde **24** adet `include_router` kaydı yapılır. `ai_trading_suite_routes.py` iki router tanımlar ve iki kez kaydedilir. Tablo `backend/tests/test_readme_router_table.py` ile CI'da doğrulanır. `runtime.py` arka plan döngülerini ve yardımcıları, `global_radar.py` Binance Global tarama döngüsünü, `llm_position_tools.py` LLM araç şemalarını içerir.
+Eski monolitik `app/main.py` FastAPI `APIRouter` modüllerine bölünmüştür. `app/routers/` altında **27** modül dosyası vardır ve bunların **24**'ü `APIRouter` tanımlar ve `main.py` içinde **25** adet `include_router` kaydı yapılır. `ai_trading_suite_routes.py` iki router tanımlar ve iki kez kaydedilir. Tablo `backend/tests/test_readme_router_table.py` ile CI'da doğrulanır. `runtime.py` arka plan döngülerini ve yardımcıları, `global_radar.py` Binance Global tarama döngüsünü, `llm_position_tools.py` LLM araç şemalarını içerir.
 
 | Modül | Sorumluluk |
 |---|---|
@@ -46,6 +46,7 @@ Süper Tarama'dan açılan ve `short_squeeze` ailesi bulunan paper işlemlerinin
 | `app/routers/llm_position_tools.py` | LLM'nin pozisyon okuma/eylem araçları |
 | `app/routers/maintenance.py` | Backfill, replay-parity, strateji replay işleri |
 | `app/routers/system.py` | Sağlık, memory, migration sistem rotaları |
+| `app/routers/admin.py` | Yönetici yüzeyi: kullanıcı CRUD'u (şifre politikası 12+ karakter, yaygın şifre reddi), veritabanı tarayıcısı/CSV dışa aktarımı (hassas sütun maskeli), denetim kayıtları. 2026-11-29'da `main.py`'den taşındı (god-module ayrıştırma, dilim 1). |
 | `app/routers/reports.py` | Salt-okunur rapor endpoint'leri |
 | `app/routers/signal_insights.py` | Sinyal İzleme API'si: ölçülmüş kanıt tablosu + canlı filtre sayaçları + işlem sonuçları (2026-11-10) |
 | `app/routers/_diag.py` | Auth'suz SALT-OKUNUR teşhis ucu (`/_diag/paper`): token zorunlu, yalnız toplulaştırılmış paper ölçümü (2026-11-10) |
