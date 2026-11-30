@@ -1495,6 +1495,34 @@ def _family_block_reason(c: dict) -> str | None:
     return None
 
 
+def _veto_source_families() -> set[str]:
+    """2026-11-30 (ölçüm): VARLIK tabanlı kaynak vetosu (`RADAR_VETO_SOURCE_FAMILIES`).
+
+    Aile kara listesinden farkı: kara liste yalnız TÜM etiketler yasaklıysa
+    bloklar; veto ise etiketlerden BİRİ yasaklıysa bloklar. Gerekçe (üretim,
+    180 gün): `short_squeeze` etiketi taşıyan adaylar %0,1 isabet, taşımayanlar
+    %3,5 → etiket bir "katkı" değil "seyreltici".
+    """
+    raw = getattr(config, "RADAR_VETO_SOURCE_FAMILIES", "short_squeeze")
+    return {p.strip().lower() for p in str(raw or "").split(",") if p.strip()}
+
+
+def _veto_block_reason(c: dict) -> str | None:
+    """Aday veto ailesinden bir etiket taşıyorsa blok nedeni, yoksa None."""
+    veto = _veto_source_families()
+    if not veto:
+        return None
+    labels = _candidate_source_labels(c)
+    extra = c.get("signal_sources") or []
+    if isinstance(extra, str):
+        extra = [extra]
+    labels.update(str(s).strip().lower() for s in extra if s)
+    hit = sorted(labels & veto)
+    if hit:
+        return "veto kaynağı: " + ",".join(hit)
+    return None
+
+
 def _score_floor_block_reason(c: dict, scan_score=None) -> str | None:
     """2026-10-16 (tarama güncellemesi): liste skor tabanı (`RADAR_LIST_MIN_SCAN_SCORE`).
 
@@ -1578,6 +1606,11 @@ def gate_candidate(c: dict, scan_score=None) -> str | None:
     family_block = _family_block_reason(c)
     if family_block:
         return family_block
+    # 2026-11-30 (ölçüm): VARLIK tabanlı veto — `short_squeeze` taşıyan aday
+    # %0,1 isabet ederken taşımayanlar %3,5; velocity vetoyu AŞAMAZ.
+    veto_block = _veto_block_reason(c)
+    if veto_block:
+        return veto_block
     floor_block = _score_floor_block_reason(c, scan_score)
     if floor_block:
         return floor_block

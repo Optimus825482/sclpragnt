@@ -648,6 +648,15 @@ class Config:
     # jump / macd_mtf da taşıyan aday BLOKLANMAZ. Boş değer = kara liste kapalı.
     RADAR_DISABLED_SOURCE_FAMILIES = os.getenv(
         "RADAR_DISABLED_SOURCE_FAMILIES", "short_squeeze,snapback").strip()
+    # (1b) Kaynak VETOsu (VARLIK tabanlı). `RADAR_DISABLED_SOURCE_FAMILIES` "TÜM
+    # etiketler kara listedeyse" bloğu olduğu için `short_squeeze + velocity`
+    # kombinasyonu velocity sayesinde GEÇİYORDU — üretimde bu tam olarak en kötü
+    # kova: 95.780 aday, isabet **%0,1**; velocity-tek başına 24.481 aday **%3,5**
+    # (180 gün, scripts/scan_engine_scorecard.py). Veto VARLIK tabanlıdır: etiket
+    # kümesinde veto ailesinden BİRİ varse aday düşer. Boş değer = veto kapalı
+    # (geri alma: RADAR_VETO_SOURCE_FAMILIES="").
+    RADAR_VETO_SOURCE_FAMILIES = os.getenv(
+        "RADAR_VETO_SOURCE_FAMILIES", "short_squeeze").strip()
     # (2) Liste SKOR TABANI. Alan: journal `unified_candidate_outcomes.scan_score`
     # = `unified_scan._combined_quality_score` KALİTE puanı (0-99; panel 0-100
     # DEĞİL). Ölçüm: scan_score < 70 → lift 0.21; 85+ → lift 3.5-4.4.
