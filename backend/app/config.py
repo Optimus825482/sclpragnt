@@ -1335,6 +1335,15 @@ class Config:
     # hesap: 775 × (4,18-2,05) / 3396 ≈ **+0,49 puan/işlem**. Geri almak için
     # AUTO_PAPER_ATR_SL_CAP_PCT=3.2.
     AUTO_PAPER_ATR_SL_CAP_PCT = float(os.getenv("AUTO_PAPER_ATR_SL_CAP_PCT", "2.0"))
+    # 2026-11-30 (ikinci ölçüm turu — canlı işlem geçmişi): ATR tavanı TEK BAŞINA
+    # yetmiyordu. `_effective_sl_pct` = max(sl_pct, min(TAVAN, 1.2×ATR)) olduğu
+    # için TABAN stop (ayar `stop_loss_pct`, varsayılan %5) tavanı aşıyor ve
+    # canlıda stoplar -%1,9 … -%4,4 arasında çalışıyordu. Nihai tavan: çözülen
+    # stop (ATR + PPO + R:R sonrası) bu değerin ÜSTÜNE çıkamaz.
+    # Kullanıcı PLANI (`plan_exit`) muaftır — plan kendi stopunu taşır.
+    # Veri: stop_loss 775 işlem ort. -%4,18, MAE medyanı -%1,42, p80 -%0,43.
+    # Kapatmak için AUTO_PAPER_SL_MAX_PCT=0.
+    AUTO_PAPER_SL_MAX_PCT = float(os.getenv("AUTO_PAPER_SL_MAX_PCT", "2.0"))
     # 2026-11-25: oynaklık boyut ölçeği — referans stop %1,8; çarpan yalnız küçültür.
     AUTO_PAPER_VOL_SIZE_REF_SL_PCT = float(os.getenv("AUTO_PAPER_VOL_SIZE_REF_SL_PCT", "1.8"))
     # 2026-11-25: küme freni — aynı pencerede en fazla N otonom giriş.

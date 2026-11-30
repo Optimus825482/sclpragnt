@@ -176,6 +176,21 @@ def _effective_sl_pct(sl_pct: float, atr_pct: float, cap_pct: float | None = Non
     return max(float(sl_pct), min(cap, 1.2 * float(atr_pct)))
 
 
+def _clamp_sl_pct(sl_frac: float, plan_locked: bool = False) -> float:
+    """Nihai stop tavanı (`AUTO_PAPER_SL_MAX_PCT`, vars. %2,0).
+
+    2026-11-30 canlı veri: taban `sl_pct` (varsayılan %5) ATR tavanını AŞTIĞI
+    için stoplar -%1,9…-%4,4 aralığında çalışıyordu; kazanç/kayıp oranı 0,62'ye
+    düşüyordu. Burada çözülmüş stop (ATR + PPO + R:R sonrası) tavana kırpılır.
+    `AUTO_PAPER_SL_MAX_PCT=0` → tavan kapalı. `plan_locked` (kullanıcı planı)
+    ise kırpma YAPILMAZ: plan kendi stopunu taşır.
+    """
+    cap = float(getattr(config, "AUTO_PAPER_SL_MAX_PCT", 0.0) or 0.0) / 100.0
+    if cap <= 0 or plan_locked:
+        return float(sl_frac)
+    return min(float(sl_frac), cap)
+
+
 def _vol_size_multiplier(sl_frac: float) -> float:
     """Stop genişliğine göre pozisyon çarpanı (yüksek oynaklıkta küçük pozisyon).
 
@@ -1647,6 +1662,17 @@ async def _calc_exit_plan(symbol: str, notification: dict, current_price: float,
         atr_floor_pct=atr_floor_pct)
     if plan_exit is not None:
         target_pct = plan_exit["target_pct"]
+
+    # NİHAİ STOP TAVANI (2026-11-30): ATR/PPO/R:R genişletici kurallarından SONRA.
+    # Kullanıcı PLANI ve KALİBRE EDİLMİŞ PROFİL muaf (onlar kendi kanıtlanmış
+    # stoplarını taşır; ör. MA-buy H4 profili %6). Kapalı bırakmak için
+    # AUTO_PAPER_SL_MAX_PCT=0.
+    _sl_before = effective_sl_pct
+    effective_sl_pct = _clamp_sl_pct(
+        effective_sl_pct, plan_locked=(plan_exit is not None or exit_profile is not None))
+    if effective_sl_pct < _sl_before:
+        logger.info("auto_paper %s: stop tavanı uygulandı %.2f%% -> %.2f%%",
+                    symbol, _sl_before * 100, effective_sl_pct * 100)
 
     # D) Stop genişliğine göre boyut: ATR ile genişleyen stopta TL riski sabit
     # kalsın (çarpan yalnız KÜÇÜLTÜR). Miktar/fill yeniden hesaplanır.
