@@ -36,6 +36,11 @@ AUTO_GIVEBACK_ATR_MULT = 1.2
 AUTO_GIVEBACK_MIN_PCT = 2.0
 AUTO_GIVEBACK_MAX_PCT = 25.0
 AUTO_GIVEBACK_FALLBACK_PCT = 5.0
+# 2026-11-30 (canlı guard: RE_TRY tepe 16,14 / giriş 15,72 / eşik %6,3):
+# ATR tabanlı eşik TEK BAŞINA, kâr küçükken tetiği GİRİŞİN ALTINA koyuyordu
+# (tetik 15,12 = girişin -%3,8'i) → kâr korunmuyor, zarar noktasına iniliyor.
+# Kural: silahlandıktan sonra kârın EN FAZLA %60'ı geri verilebilir.
+GIVEBACK_LOCK_RATIO = 0.6
 GIVEBACK_PCT_MIN = 5.0
 GIVEBACK_PCT_MAX = 90.0
 
@@ -51,6 +56,7 @@ class GuardState:
     peak_price: float = 0.0
     armed: bool = False
     triggered_at: float | None = None
+    trigger_price: float = 0.0
     created_at: float = field(default_factory=time.time)
     last_price: float | None = None
     last_check_at: float | None = None
@@ -73,6 +79,7 @@ class GuardState:
             "peak_gain_pct": round(gain, 3),
             "last_price": round(self.last_price, 8) if self.last_price else None,
             "from_peak_pct": round(drop, 3),
+            "trigger_price": round(self.trigger_price, 8) if self.trigger_price else None,
             "giveback_pct": self.giveback_pct,
             "giveback_source": self.giveback_source,
             "arm_profit_pct": self.arm_profit_pct,
@@ -222,7 +229,13 @@ def evaluate(state: GuardState, price: float, now: float | None = None) -> str |
             state.armed = True
         else:
             return None
-    trigger_price = state.peak_price * (1 - state.giveback_pct / 100.0)
+    # Eşik: ATR tabanlı geri çekilme VEYA "kârın en fazla %60'ı geri verilir"
+    # kuralı — hangisi DARSA o kullanılır (kâr küçükken tetik girişin altına düşmesin).
+    trigger_atr = state.peak_price * (1 - state.giveback_pct / 100.0)
+    gain = state.peak_price - state.entry_price
+    trigger_gain = state.peak_price - GIVEBACK_LOCK_RATIO * gain if gain > 0 else trigger_atr
+    trigger_price = max(trigger_atr, trigger_gain)
+    state.trigger_price = trigger_price
     if px <= trigger_price:
         state.triggered_at = now
         return STATE_TRIGGER

@@ -28,12 +28,14 @@ class TrailingGuardTest(unittest.TestCase):
         self.assertAlmostEqual(101.2, st.peak_price, places=6)
 
     def test_tepeden_geri_cekilmede_tetik(self):
-        # giveback %5 (alt sınır): tepe 104 → tetik fiyatı 98,8
+        # giveback %5 + KÂR KİLİDİ: tepe 104, giriş 100 → ATR eşiği 98,8 ama
+        # kârın %60'ı korunur → tetik 101,6 (hangisi DARSA o).
         st = tg.enable(1, "YB_TRY", 100.0, giveback_pct=5, arm_profit_pct=1.0)
         tg.evaluate(st, 104.0)                          # tepe +%4
         self.assertTrue(st.armed)
-        self.assertIsNone(tg.evaluate(st, 99.0))        # tepeden -%4,8 → tetik YOK
-        self.assertEqual(tg.STATE_TRIGGER, tg.evaluate(st, 98.0))   # -%5,8 → TETİK
+        self.assertAlmostEqual(101.6, st.trigger_price, places=3)
+        self.assertIsNone(tg.evaluate(st, 102.0))
+        self.assertEqual(tg.STATE_TRIGGER, tg.evaluate(st, 101.5))
 
     def test_tetik_tek_kez(self):
         st = tg.enable(1, "YB_TRY", 100.0, giveback_pct=20, arm_profit_pct=1.0)
@@ -102,6 +104,29 @@ class TrailingGuardTest(unittest.TestCase):
         row = tg.snapshot(1)[0]
         self.assertEqual("atr", row["giveback_source"])
         self.assertAlmostEqual(6.0, row["giveback_pct"])
+
+    def test_kar_kucukken_tetik_girisin_altina_inmez(self):
+        """Canlı vaka (RE_TRY): giriş 15,72 · tepe 16,14 · eşik %6,3.
+
+        ATR eşiği tek başına tetiği 15,12'ye koyuyordu (girişin -%3,8'i) → kâr
+        korunmuyordu. Kâr kilidi: kârın en fazla %60'ı geri verilebilir.
+        """
+        st = tg.enable(9, "RE_TRY", 15.72, giveback_pct=6.3, arm_profit_pct=1.0)
+        tg.evaluate(st, 16.14)
+        self.assertAlmostEqual(15.888, st.trigger_price, places=3)
+        self.assertGreater(st.trigger_price, 15.72)       # girişin ÜSTÜNDE
+        self.assertIsNone(tg.evaluate(st, 15.95))
+        self.assertEqual(tg.STATE_TRIGGER, tg.evaluate(st, 15.88))
+
+    def test_kar_buyukken_atr_esigi_gecerli(self):
+        st = tg.enable(9, "X_TRY", 100.0, giveback_pct=6.3, arm_profit_pct=1.0)
+        tg.evaluate(st, 120.0)
+        self.assertAlmostEqual(112.44, st.trigger_price, places=2)   # 120 × 0,937
+
+    def test_tetik_fiyati_snapshot_ta(self):
+        st = tg.enable(9, "Y_TRY", 10.0, giveback_pct=5.0)
+        tg.evaluate(st, 11.0)
+        self.assertIsNotNone(tg.snapshot(9)[0]["trigger_price"])
 
 
 if __name__ == "__main__":

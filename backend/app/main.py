@@ -4523,7 +4523,10 @@ async def binance_trailing_list(request: Request):
         raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
     return {"ok": True, "guards": trailing_guard.snapshot(int(user["id"])),
             "arm_profit_pct": trailing_guard.ARM_PROFIT_PCT_DEFAULT,
-            "giveback_pct": trailing_guard.GIVEBACK_PCT_DEFAULT}
+            # Otomatik modda eşik ATR'den seçilir; burada yalnız ATR okunamazsa
+            # kullanılacak güvenli varsayılan raporlanır (eskiden sabit 35 dönüyordu).
+            "giveback_pct": trailing_guard.AUTO_GIVEBACK_FALLBACK_PCT,
+            "giveback_mode": "atr"}
 
 
 @app.post("/api/binance/trailing/enable")
