@@ -1659,9 +1659,10 @@ function BinanceTrPageInner() {
                               title={trailingGuards[h.asset]
                                 ? "Trailing koruması AÇIK — kapat"
                                 : "Trailing koruması aç (kâr takibi; tetikte market satış)"}
-                              className={`flex h-10 flex-1 items-center justify-center rounded-lg border font-mono text-[11px] font-bold transition-colors touch-target ${trailingGuards[h.asset] ? "border-neon-green/60 bg-neon-green/15 text-neon-green hover:bg-neon-green/25" : "border-bunker-700 bg-bunker-900 text-bunker-muted hover:text-white hover:border-cyan-400"}`}
+                              className={`flex h-11 min-w-[4.5rem] flex-1 items-center justify-center gap-1 rounded-lg border px-2 font-mono text-[12px] font-bold transition-colors touch-target ${trailingGuards[h.asset] ? "border-neon-green/60 bg-neon-green/15 text-neon-green hover:bg-neon-green/25" : "border-bunker-700 bg-bunker-900 text-bunker-muted hover:text-white hover:border-cyan-400"}`}
                             >
-                              {trailingBusy === h.asset ? "…" : trailingGuards[h.asset] ? "🛡️ ✓" : "🛡️ Takip"}
+                              <span className="text-[15px] leading-none">🛡️</span>
+                              <span>{trailingBusy === h.asset ? "…" : trailingGuards[h.asset] ? "AÇIK" : "Takip"}</span>
                             </button>
                           )}
                           <button
@@ -1751,9 +1752,10 @@ function BinanceTrPageInner() {
                                       title={trailingGuards[h.asset]
                                         ? `Trailing AÇIK (tepe +%${(trailingGuards[h.asset].peak_gain_pct ?? 0).toFixed(1)}, %${trailingGuards[h.asset].giveback_pct ?? 35} geri çekilme koruması)`
                                         : "Trailing koruması aç — tetikte market satış"}
-                                      className={`ml-1 min-h-[1.5rem] rounded border px-1.5 font-mono text-[10px] font-bold transition-colors ${trailingGuards[h.asset] ? "border-neon-green/60 bg-neon-green/15 text-neon-green" : "border-bunker-700 bg-bunker-900 text-bunker-muted hover:text-white"}`}
+                                      className={`ml-1 inline-flex min-h-[2rem] items-center gap-1 rounded-md border px-2 font-mono text-[11px] font-bold transition-colors ${trailingGuards[h.asset] ? "border-neon-green/60 bg-neon-green/15 text-neon-green" : "border-bunker-700 bg-bunker-900 text-bunker-muted hover:text-white hover:border-cyan-400"}`}
                                     >
-                                      {trailingBusy === h.asset ? "…" : trailingGuards[h.asset] ? "🛡✓" : "🛡"}
+                                      <span className="text-[14px] leading-none">🛡</span>
+                                      <span>{trailingBusy === h.asset ? "…" : trailingGuards[h.asset] ? "AÇIK" : "Takip"}</span>
                                     </button>
                                   )}
                                 </div>
