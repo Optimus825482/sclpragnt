@@ -15,7 +15,14 @@ ARG NEXT_PUBLIC_VAPID_PUBLIC_KEY=""
 ENV NEXT_PUBLIC_API_URL=
 ENV NEXT_PUBLIC_WS_URL=
 ENV NEXT_PUBLIC_VAPID_PUBLIC_KEY=${NEXT_PUBLIC_VAPID_PUBLIC_KEY}
-RUN npm run build
+# 2026-11-30 (deploy düzeltmesi): `npm run build` içindeki "Running TypeScript"
+# adımı konteynerde OOM ile düştü — log: "FATAL ERROR: Ineffective mark-compacts
+# near heap limit", heap ~390 MB. React 19 + Astryx tipleri tip kontrolünü
+# ağırlaştırdı; Alpine imajında varsayılan old-space bu iş için yetersiz.
+# Açık heap sınırı verilir (host 8 GB, build aşaması; runtime imajını etkilemez).
+# Coolify `NODE_OPTIONS` build-arg'ı gönderirse o korunur, yoksa 4096 kullanılır.
+ARG NODE_OPTIONS
+RUN NODE_OPTIONS="${NODE_OPTIONS} --max-old-space-size=4096" npm run build
 
 FROM node:22-alpine AS runner
 WORKDIR /app
