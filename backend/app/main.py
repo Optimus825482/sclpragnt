@@ -38,6 +38,7 @@ from app import calibration as calibration_service
 from app.correlation import CorrelationMonitor, cluster_exposure
 from app.promotion import pipeline as promotion_pipeline
 from app import metrics
+from app import trailing_guard
 from app import universe_registry
 from app import database
 from app import order_requests
@@ -995,6 +996,7 @@ async def startup_services():
 
     # --- Faz 2: Fiyat ve hesap verileri ---
     _start_background(binance_price_tick_loop, "binance-price-tick")
+    _start_background(binance_trailing_guard_loop, "binance-trailing-guard")
     await asyncio.sleep(_yield)
     _start_background(watch_prices_loop, "watch-prices")
     await asyncio.sleep(_yield)
@@ -4330,6 +4332,166 @@ async def binance_open_orders(request: Request, symbol: str = ""):
         return {"ok": True, "orders": orders, "count": len(orders)}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Açık emirler alınamadı: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# TRAILING KORUMASI (gerçek hesap) — 2026-11-30
+#
+# Binance TR spot API'sinde yerleşik trailing-stop YOK. Pozisyon mevcut OCO
+# (TP+SL) ile korunur; kullanıcı butona bastığında tepe fiyat izlenir ve fiyat
+# tepeden `giveback_pct` kadar geri çekilirse OCO iptal edilip MARKET SELL
+# gönderilir. Kâr `arm_profit_pct` eşiğine ulaşmadan tetik yok.
+# ---------------------------------------------------------------------------
+TRAILING_GUARD_INTERVAL_SEC = 5.0
+
+
+async def _binance_creds_for_user_id(user_id: int) -> tuple[str, str]:
+    """Kullanıcının Binance anahtarlarını istek nesnesi OLMADAN çöz (döngü için)."""
+    keys = await database.get_user_binance_keys(int(user_id))
+    if not (keys and keys.get("api_key_encrypted") and keys.get("api_secret_encrypted")):
+        raise RuntimeError("Binance API anahtarları yapılandırılmamış")
+    api_key = llm_analysis.decrypt_key(keys["api_key_encrypted"], primary_env="BINANCE_ENCRYPTION_KEY",
+                                       fallback_env="LLM_ENCRYPTION_KEY")
+    api_secret = llm_analysis.decrypt_key(keys["api_secret_encrypted"], primary_env="BINANCE_ENCRYPTION_KEY",
+                                          fallback_env="LLM_ENCRYPTION_KEY")
+    return api_key, api_secret
+
+
+async def _trailing_guard_price(asset: str) -> float | None:
+    """Bellek fiyat haritasından TRY (yoksa USDT) fiyatı."""
+    try:
+        memory = _memory_price_rows()
+    except Exception:
+        memory = {}
+    for pair in (f"{asset}TRY", f"{asset}USDT"):
+        row = memory.get(pair) or memory.get(pair.replace("TRY", "_TRY"))
+        if row and float(row.get("price") or 0) > 0:
+            return float(row["price"])
+    return None
+
+
+async def _execute_trailing_sell(state, price: float) -> dict:
+    """Tetik: açık emirleri iptal et → tüm bakiyeyi MARKET SELL ile sat."""
+    api_key, api_secret = await _binance_creds_for_user_id(state.user_id)
+    symbol_u = state.symbol if "_" in state.symbol else f"{state.asset}_TRY"
+    filters = await asyncio.to_thread(get_symbol_filters, api_key, api_secret, symbol_u)
+    if not filters:
+        alt = f"{state.asset}_USDT"
+        alt_filters = await asyncio.to_thread(get_symbol_filters, api_key, api_secret, alt)
+        if alt_filters:
+            symbol_u, filters = alt, alt_filters
+    if not filters:
+        raise RuntimeError(f"{state.symbol} için işlem çifti bulunamadı")
+    # OCO/bekleyen emirler bakiyeyi kilitler → önce iptal.
+    try:
+        orders = await asyncio.to_thread(get_open_orders, api_key, api_secret, symbol_u, [symbol_u])
+    except Exception as exc:
+        logger.warning("trailing %s: açık emirler okunamadı: %s", symbol_u, exc)
+        orders = []
+    cancelled = []
+    for order in orders or []:
+        oid = order.get("orderId") or order.get("order_id")
+        try:
+            await asyncio.to_thread(cancel_order, api_key, api_secret, oid, symbol_u)
+            cancelled.append(str(oid))
+        except Exception as exc:
+            logger.warning("trailing %s: emir iptal edilemedi (%s): %s", symbol_u, oid, exc)
+    balances = await asyncio.to_thread(get_account_balance, api_key, api_secret)
+    free = 0.0
+    for b in balances or []:
+        if str(b.get("asset") or "").upper() == state.asset.upper():
+            free = float(b.get("free") or 0)
+            break
+    step = float((filters or {}).get("step_size") or 0)
+    min_qty = float((filters or {}).get("min_qty") or 0)
+    qty = floor_to_step(free, step) if step > 0 else free
+    qty = float(f"{qty:.8f}")
+    if qty <= 0 or qty < min_qty:
+        raise RuntimeError(f"satılabilir miktar yok (free={free}, min={min_qty})")
+    result = await asyncio.to_thread(place_market_sell, api_key, api_secret, symbol_u, qty, None, None)
+    logger.warning("TRAILING TETIK %s: tepe=%.8f fiyat=%.8f giveback=%.1f%% qty=%.8f iptal=%s",
+                   symbol_u, state.peak_price, price, state.giveback_pct, qty, cancelled)
+    return {"symbol": symbol_u, "qty": qty, "cancelled": cancelled, "result": result}
+
+
+async def binance_trailing_guard_loop():
+    """5 sn'de bir aktif korumaları fiyatla besle; tetikte satış yap."""
+    await asyncio.sleep(10)
+    while True:
+        try:
+            metrics.beat("binance_trailing_guard_loop")
+            for state in trailing_guard.all_states():
+                try:
+                    price = await _trailing_guard_price(state.asset)
+                    if price is None:
+                        continue
+                    if trailing_guard.evaluate(state, price) != trailing_guard.STATE_TRIGGER:
+                        continue
+                    try:
+                        await _execute_trailing_sell(state, price)
+                    except Exception as exc:
+                        logger.error("trailing satis basarisiz (%s): %s", state.symbol, exc)
+                        state.triggered_at = None   # sonraki turda yeniden denenir
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("trailing turu (%s): %s", state.symbol, exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("binance_trailing_guard_loop hata: %s", exc)
+            try:
+                metrics.beat_error("binance_trailing_guard_loop", exc)
+            except Exception:
+                pass
+        await asyncio.sleep(TRAILING_GUARD_INTERVAL_SEC)
+
+
+@app.get("/api/binance/trailing")
+async def binance_trailing_list(request: Request):
+    """Aktif trailing korumaları (oturum açmış kullanıcı)."""
+    principal = _require_user(request)
+    user = await database.get_user_by_username(str(principal.get("username") or ""))
+    if not user:
+        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
+    return {"ok": True, "guards": trailing_guard.snapshot(int(user["id"])),
+            "arm_profit_pct": trailing_guard.ARM_PROFIT_PCT_DEFAULT,
+            "giveback_pct": trailing_guard.GIVEBACK_PCT_DEFAULT}
+
+
+@app.post("/api/binance/trailing/enable")
+async def binance_trailing_enable(payload: dict, request: Request):
+    """Kârda olan pozisyon için trailing korumasını başlat (GERÇEK EMİR riski)."""
+    principal = _require_user(request)
+    user = await database.get_user_by_username(str(principal.get("username") or ""))
+    if not user:
+        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
+    symbol = str(payload.get("symbol") or "").strip().upper()
+    if not symbol:
+        raise HTTPException(status_code=422, detail="symbol gerekli")
+    try:
+        entry = float(payload.get("entry_price") or 0)
+    except (TypeError, ValueError):
+        entry = 0.0
+    if entry <= 0:
+        raise HTTPException(status_code=422, detail="entry_price pozitif olmalı")
+    try:
+        state = trailing_guard.enable(int(user["id"]), symbol, entry,
+                                      giveback_pct=payload.get("giveback_pct"),
+                                      arm_profit_pct=payload.get("arm_profit_pct"))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    logger.info("trailing koruma ACILDI user=%s %s giris=%.8f giveback=%.1f%%",
+                user["username"], state.symbol, state.entry_price, state.giveback_pct)
+    return {"ok": True, "guard": state.as_dict()}
+
+
+@app.post("/api/binance/trailing/disable")
+async def binance_trailing_disable(payload: dict, request: Request):
+    """Trailing korumasını kaldır (borsadaki OCO emri ETKİLENMEZ)."""
+    principal = _require_user(request)
+    user = await database.get_user_by_username(str(principal.get("username") or ""))
+    if not user:
+        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
+    symbol = str(payload.get("symbol") or "").strip().upper()
+    removed = trailing_guard.disable(int(user["id"]), symbol) if symbol else False
+    return {"ok": True, "removed": removed, "guards": trailing_guard.snapshot(int(user["id"]))}
 
 
 @app.post("/api/binance/cancel-order")

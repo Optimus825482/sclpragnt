@@ -517,10 +517,65 @@ function BinanceTrPageInner() {
   });
 
   // Hesap verisi (varlık + bakiye + açık emir) tek noktadan tazelenir.
+  // TRAILING KORUMASI (2026-11-30): kârda olan pozisyonda sunucu tarafı kâr takibi.
+  // Kâr %1'i geçince silahlanır; fiyat tepeden %35 geri çekilirse OCO iptal edilip
+  // MARKET SATIŞ yapılır (GERÇEK emir, geri alınamaz) → onay istenir.
+  const [trailingGuards, setTrailingGuards] = useState<Record<string, { armed?: boolean; peak_gain_pct?: number; from_peak_pct?: number; giveback_pct?: number; peak_price?: number }>>({});
+  const [trailingBusy, setTrailingBusy] = useState<string | null>(null);
+  const loadTrailing = useCallback(async () => {
+    try {
+      const res = await apiRequest(`${API_BASE}/api/binance/trailing`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const map: Record<string, { armed?: boolean; peak_gain_pct?: number; from_peak_pct?: number; giveback_pct?: number; peak_price?: number }> = {};
+      for (const g of data.guards || []) map[String(g.asset || "").toUpperCase()] = g;
+      setTrailingGuards(map);
+    } catch { /* sessiz: koruma listesi gelmezse düğme pasif görünür */ }
+  }, []);
+  const toggleTrailing = useCallback(async (h: Holding) => {
+    const asset = String(h.asset || "").toUpperCase();
+    if (!asset || asset === "TRY") return;
+    const active = trailingGuards[asset];
+    setTrailingBusy(asset);
+    try {
+      if (active) {
+        await apiRequest(`${API_BASE}/api/binance/trailing/disable`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ symbol: `${asset}_TRY` }),
+        });
+      } else {
+        const entry = Number(h.avg_cost_try || 0) || Number(h.price_try || 0);
+        if (!(entry > 0)) return;
+        const ok = window.confirm(
+          `${asset} için TRAILING KORUMASI açılsın mı?
+
+` +
+          `• Kâr %1'i geçince izleme başlar
+` +
+          `• Fiyat tepeden %35 geri çekilirse bu pozisyonun AÇIK EMİRLERİ İPTAL EDİLİP MARKET SATIŞ yapılır
+
+` +
+          `Bu GERÇEK bir emirdir ve geri alınamaz.`
+        );
+        if (!ok) return;
+        await apiRequest(`${API_BASE}/api/binance/trailing/enable`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ symbol: `${asset}_TRY`, entry_price: entry }),
+        });
+      }
+    } finally {
+      setTrailingBusy(null);
+      void loadTrailing();
+    }
+  }, [trailingGuards, loadTrailing]);
+
   const reloadAccount = useCallback(() => {
     void loadOrd();
     void loadOpenOrders();
-  }, [loadOrd, loadOpenOrders]);
+    void loadTrailing();
+  }, [loadOrd, loadOpenOrders, loadTrailing]);
 
   // Her emir denemesinden (başarılı, hatalı VEYA belirsiz) sonra TÜM listeler tazelenir: set-sl-tp "iptal → kur"
   // sırasıyla çalıştığı için hata sonrası da eski emirler iptal edilmiş olabilir; eski liste korumalı gibi görünürdü.
@@ -1592,6 +1647,19 @@ function BinanceTrPageInner() {
                           >
                             🛡️ SL/TP
                           </button>
+                          {h.asset !== "TRY" && (h.pnl_pct ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => void toggleTrailing(h)}
+                              disabled={trailingBusy === h.asset || !sellEnabled}
+                              title={trailingGuards[h.asset]
+                                ? "Trailing koruması AÇIK — kapat"
+                                : "Trailing koruması aç (kâr takibi; tetikte market satış)"}
+                              className={`flex h-10 flex-1 items-center justify-center rounded-lg border font-mono text-[11px] font-bold transition-colors touch-target ${trailingGuards[h.asset] ? "border-neon-green/60 bg-neon-green/15 text-neon-green hover:bg-neon-green/25" : "border-bunker-700 bg-bunker-900 text-bunker-muted hover:text-white hover:border-cyan-400"}`}
+                            >
+                              {trailingBusy === h.asset ? "…" : trailingGuards[h.asset] ? "🛡️ ✓" : "🛡️ Takip"}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openSell(h)}
@@ -1670,6 +1738,19 @@ function BinanceTrPageInner() {
                                     <span className={`font-mono text-[10px] font-bold ${dir === "up" ? "text-neon-green" : "text-neon-red"}`}>
                                       {dir === "up" ? "▲" : "▼"}
                                     </span>
+                                  )}
+                                  {h.asset !== "TRY" && (h.pnl_pct ?? 0) > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void toggleTrailing(h)}
+                                      disabled={trailingBusy === h.asset || !sellEnabled}
+                                      title={trailingGuards[h.asset]
+                                        ? `Trailing AÇIK (tepe +%${(trailingGuards[h.asset].peak_gain_pct ?? 0).toFixed(1)}, %${trailingGuards[h.asset].giveback_pct ?? 35} geri çekilme koruması)`
+                                        : "Trailing koruması aç — tetikte market satış"}
+                                      className={`ml-1 min-h-[1.5rem] rounded border px-1.5 font-mono text-[10px] font-bold transition-colors ${trailingGuards[h.asset] ? "border-neon-green/60 bg-neon-green/15 text-neon-green" : "border-bunker-700 bg-bunker-900 text-bunker-muted hover:text-white"}`}
+                                    >
+                                      {trailingBusy === h.asset ? "…" : trailingGuards[h.asset] ? "🛡✓" : "🛡"}
+                                    </button>
                                   )}
                                 </div>
                               </td>
