@@ -56,8 +56,10 @@ def test_atr_cache_avoids_recompute(monkeypatch):
 
 
 @pytest.mark.parametrize("atr,expected", [
-    (2.0, (2.0, 1.0)),   # tipik: tetik %2, mesafe %1
-    (5.0, (3.0, 1.5)),   # üst sınırlar
+    # 2026-11-30 (ölçüm): gap çarpanı 0,5→0,35 ve gap tavanı 1,5→1,0
+    # (`trailing_stop` işlemleri tepe +3,61% iken +1,57%'de kapanıyordu).
+    (2.0, (2.0, 0.7)),   # tipik: tetik %2, mesafe %0,7
+    (5.0, (3.0, 1.0)),   # üst sınırlar
     (0.5, (1.0, 0.4)),   # alt sınırlar (tetik>gap korunur)
 ])
 def test_atr_trailing_levels_clamped(monkeypatch, atr, expected):

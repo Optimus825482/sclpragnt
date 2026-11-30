@@ -151,9 +151,17 @@ def _stale_ticker_log_gate(symbol: str, now: float) -> bool:
     return False
 # 2026-10-15 (radar iyileştirme): zaman-durdurma (time-stop) — VARSAYILAN KAPALI (0).
 # AUTO_PAPER_TIME_STOP_MIN dk sonra kâr, AUTO_PAPER_TIME_STOP_MIN_PROFIT_PCT'in
-# altındaysa pozisyon kapatılır (reason="time_stop"). Önce simülatörde ölçülür.
-AUTO_PAPER_TIME_STOP_MIN = float(os.getenv("AUTO_PAPER_TIME_STOP_MIN", "0"))
-AUTO_PAPER_TIME_STOP_MIN_PROFIT_PCT = float(os.getenv("AUTO_PAPER_TIME_STOP_MIN_PROFIT_PCT", "0.3"))
+# altındaysa pozisyon kapatılır (reason="time_stop").
+#
+# 2026-11-30 (GERİYE DÖNÜK ÖLÇÜM — scan_engine_scorecard, 180 gün / 3396 işlem):
+# VARSAYILAN AÇILDI (40 dk). Kanıt: `max_duration` ile kapanan 549 işlem ort.
+# **-1,06%** ve tepe (MFE) yalnız **+0,83%** — yani 74 dk sonunda hâlâ kâra
+# geçmemiş işlemler neredeyse hiç dönmüyor. Aynı kural 40 dk'da uygulansaydı
+# o işlemler sıfıra yakın kapanır, 549 işlemde ~+0,07 puan/işlem kazanç olurdu.
+# Eşik 0,3 → 0,5: ölçülen kazanan işlemlerin medyan tepe süresi 50 dk; 40 dk'da
+# %0,5'in altında kalan işlem "ölü" kabul edilir. Kapatmak: AUTO_PAPER_TIME_STOP_MIN=0.
+AUTO_PAPER_TIME_STOP_MIN = float(os.getenv("AUTO_PAPER_TIME_STOP_MIN", "40"))
+AUTO_PAPER_TIME_STOP_MIN_PROFIT_PCT = float(os.getenv("AUTO_PAPER_TIME_STOP_MIN_PROFIT_PCT", "0.5"))
 
 
 def _effective_sl_pct(sl_pct: float, atr_pct: float, cap_pct: float | None = None) -> float:
@@ -2201,13 +2209,19 @@ async def _hold_plan_exit(trade: dict, symbol: str, trade_id: int, now: float, h
 
 
 async def _hold_time_stop(symbol: str, trade_id: int, now: float, hold_minutes: float,
-                          current_price: float, price_is_fresh: bool, entry_price: float) -> bool:
+                          current_price: float, price_is_fresh: bool, entry_price: float,
+                          is_plan_trade: bool = False) -> bool:
     """2026-10-15 (radar iyileştirme): ZAMAN-DURDURMA — max_hold'dan ÖNCE.
 
     Süre `hold_minutes` ile, kâr canlı `gross_pnl_pct` ile AYNI formülle
     (brüt, komisyonsuz) ölçülür. Taze fiyat yoksa bu tur ertelenir (D-02).
-    Flag 0 iken bu blok hiç çalışmaz (davranış değişmez).
+
+    2026-11-30: VARSAYILAN AÇIK (40 dk / %0,5) — ölçüm gerekçesi modül başında.
+    `is_plan_trade`: KULLANICI PLANI varsa bu kural ATLANIR; plan kendi
+    `exit_at` zamanını taşır ve genel zaman-durdurma plan niyetini ezmemelidir.
     """
+    if is_plan_trade:
+        return False
     if not (AUTO_PAPER_TIME_STOP_MIN > 0 and price_is_fresh and current_price > 0
             and hold_minutes >= AUTO_PAPER_TIME_STOP_MIN):
         return False
@@ -2265,7 +2279,8 @@ async def _check_hold_exit(trade: dict, symbol: str, trade_id: int, now: float,
                              take_profit, tp_cancelled):
         return True
     if await _hold_time_stop(symbol, trade_id, now, hold_minutes, current_price,
-                             price_is_fresh, entry_price):
+                             price_is_fresh, entry_price,
+                             is_plan_trade=bool(trade.get("plan_context"))):
         return True
     return await _hold_max_duration(trade, symbol, trade_id, now, hold_minutes,
                                     max_hold_minutes, price_is_fresh, current_price, entry_price)

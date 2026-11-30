@@ -324,6 +324,7 @@ class AutoPaperTimeoutAndPassivationTests(unittest.IsolatedAsyncioTestCase):
         close_mock = AsyncMock(return_value=None)
 
         with patch("app.routers.auto_paper.market", self._fresh_market()), \
+             patch.object(auto_paper, "AUTO_PAPER_TIME_STOP_MIN", 0.0), \
              patch.object(auto_paper, "_close_trade", close_mock):
             await auto_paper._manage_single_trade(trade, now, 1.5, {"max_hold_minutes": 60.0})
 

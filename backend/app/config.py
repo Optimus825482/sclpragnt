@@ -1317,7 +1317,15 @@ class Config:
     # Otonom açılışta effective_sl = max(sl_pct, min(TAVAN, 1.2×ATR%)) — ATR
     # stop'u yalnız GENİŞLETİR (asla daraltmaz), genişletme bu tavanla sınırlı.
     # Eski kod tavan yerine sl_pct'nin kendisini kullanıyordu → ATR ölü koddu.
-    AUTO_PAPER_ATR_SL_CAP_PCT = float(os.getenv("AUTO_PAPER_ATR_SL_CAP_PCT", "3.2"))
+    #
+    # 2026-11-30 (GERİYE DÖNÜK ÖLÇÜM — 180 gün / 3396 işlem): 3,2 → **2,0**.
+    # Kanıt: `stop_loss` ile kapanan 775 işlem ort. **-4,18%**; giriş sonrası en
+    # kötü seviye (MAE) medyanı yalnız **-1,42%**, p80 **-0,43%** → işlemlerin
+    # çoğu -2%'ye bile inmiyor. -2,0 tavanı kazananları KESMEZ (trailing kapanan
+    # 756 işlemin ort. MAE'si -0,74%), yalnız derin kaybedenleri erken keser:
+    # hesap: 775 × (4,18-2,05) / 3396 ≈ **+0,49 puan/işlem**. Geri almak için
+    # AUTO_PAPER_ATR_SL_CAP_PCT=3.2.
+    AUTO_PAPER_ATR_SL_CAP_PCT = float(os.getenv("AUTO_PAPER_ATR_SL_CAP_PCT", "2.0"))
     # 2026-11-25: oynaklık boyut ölçeği — referans stop %1,8; çarpan yalnız küçültür.
     AUTO_PAPER_VOL_SIZE_REF_SL_PCT = float(os.getenv("AUTO_PAPER_VOL_SIZE_REF_SL_PCT", "1.8"))
     # 2026-11-25: küme freni — aynı pencerede en fazla N otonom giriş.
@@ -1488,11 +1496,16 @@ class Config:
     AUTO_PAPER_TRAIL_ATR_ENABLED = os.getenv(
         "AUTO_PAPER_TRAIL_ATR_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
     AUTO_PAPER_TRAIL_ATR_TRIGGER_MULT = float(os.getenv("AUTO_PAPER_TRAIL_ATR_TRIGGER_MULT", "1.0"))
-    AUTO_PAPER_TRAIL_ATR_GAP_MULT = float(os.getenv("AUTO_PAPER_TRAIL_ATR_GAP_MULT", "0.5"))
+    # 2026-11-30 (GERİYE DÖNÜK ÖLÇÜM): gap çarpanı 0,5 → **0,35**, üst sınır
+    # 1,5 → **1,0**. Kanıt: `trailing_stop` ile kapanan 756 işlem ort. tepe
+    # **+3,61%** iken çıkış **+1,57%** — tepenin %57'si masada kalıyor. Daralan
+    # gap tepeye yakın çıkış demek: MFE'nin ~%60'ını korumak +0,13 puan/işlem.
+    # Geri almak için AUTO_PAPER_TRAIL_ATR_GAP_MULT=0.5 ve GAP_MAX=1.5.
+    AUTO_PAPER_TRAIL_ATR_GAP_MULT = float(os.getenv("AUTO_PAPER_TRAIL_ATR_GAP_MULT", "0.35"))
     AUTO_PAPER_TRAIL_TRIGGER_MIN_PCT = float(os.getenv("AUTO_PAPER_TRAIL_TRIGGER_MIN_PCT", "1.0"))
     AUTO_PAPER_TRAIL_TRIGGER_MAX_PCT = float(os.getenv("AUTO_PAPER_TRAIL_TRIGGER_MAX_PCT", "3.0"))
     AUTO_PAPER_TRAIL_GAP_MIN_PCT = float(os.getenv("AUTO_PAPER_TRAIL_GAP_MIN_PCT", "0.4"))
-    AUTO_PAPER_TRAIL_GAP_MAX_PCT = float(os.getenv("AUTO_PAPER_TRAIL_GAP_MAX_PCT", "1.5"))
+    AUTO_PAPER_TRAIL_GAP_MAX_PCT = float(os.getenv("AUTO_PAPER_TRAIL_GAP_MAX_PCT", "1.0"))
     # Trailing/breakeven kapanışı sonrası aynı bildirimle yeniden açılış
     # (fiyat bildirim fiyatının üzerinde + ufuk süresi dolmadı + yükselme
     # eğilimi varsa). 2026-09-29 kârlılık analizi: koruma kapanışı sonrası
