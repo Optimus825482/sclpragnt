@@ -551,12 +551,16 @@ function BinanceTrPageInner() {
           `${asset} için TRAILING KORUMASI açılsın mı?
 
 ` +
+          `• Bu semboldeki MEVCUT TÜM EMİRLER (OCO / stop / limit) ŞİMDİ İPTAL EDİLİR
+` +
           `• Kâr %1'i geçince izleme başlar
 ` +
-          `• Fiyat tepeden %35 geri çekilirse bu pozisyonun AÇIK EMİRLERİ İPTAL EDİLİP MARKET SATIŞ yapılır
+          `• Fiyat tepeden %35 geri çekilirse MARKET SATIŞ yapılır (gerçek emir)
+` +
+          `• Kapatırsan emirler GERİ KURULMAZ
 
 ` +
-          `Bu GERÇEK bir emirdir ve geri alınamaz.`
+          `Devam edilsin mi?`
         );
         if (!ok) return;
         await apiRequest(`${API_BASE}/api/binance/trailing/enable`, {

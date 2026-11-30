@@ -19,6 +19,9 @@ def _state():
 
 
 class TrailingSellExecTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tg.reset_for_tests()      # testler arası guard state sızmasın
+
     def _patch_common(self, orders):
         return [
             patch.object(app_main, "_binance_creds_for_user_id",
@@ -121,6 +124,27 @@ class TrailingSellExecTest(unittest.IsolatedAsyncioTestCase):
         finally:
             for p in patches:
                 p.stop()
+
+    async def test_acilista_iptal_edilen_oco_satista_geri_kurulur(self):
+        """Emirler AÇILIŞTA iptal edildiği için tetikte liste boş olabilir →
+        geri kurma, guard state'inde saklanan TP/SL ile yapılır."""
+        st = _state()
+        tg.set_cancel_context(st, ["111", "112"], 4.6, 3.8)
+        oco = MagicMock(return_value={"ok": True})
+        patches = self._patch_common([])          # tetik anında açık emir YOK
+        for p in patches:
+            p.start()
+        try:
+            with patch.object(app_main, "cancel_order", MagicMock()),                  patch.object(app_main, "place_market_sell", MagicMock(side_effect=RuntimeError("x"))),                  patch.object(app_main, "place_oco_sell", oco):
+                with self.assertRaises(RuntimeError):
+                    await app_main._execute_trailing_sell(st, 5.0)
+        finally:
+            for p in patches:
+                p.stop()
+        oco.assert_called_once()
+        args = oco.call_args.args
+        self.assertAlmostEqual(4.6, float(args[4]))
+        self.assertAlmostEqual(3.8, float(args[5]))
 
 
 if __name__ == "__main__":

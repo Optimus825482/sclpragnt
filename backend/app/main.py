@@ -4423,6 +4423,10 @@ async def _execute_trailing_sell(state, price: float) -> dict:
     qty = float(f"{qty:.8f}")
     if qty <= 0 or qty < min_qty:
         raise RuntimeError(f"satılabilir miktar yok (free={free}, min={min_qty})")
+    # 2026-11-30: emirler AÇILIŞTA iptal edildiği için yedek parametreler
+    # guard state'inde taşınır (tetik anında okunan emir listesi boş olabilir).
+    fallback_tp = fallback_tp or float(getattr(state, "fallback_tp", 0) or 0)
+    fallback_sl = fallback_sl or float(getattr(state, "fallback_sl", 0) or 0)
     try:
         result = await asyncio.to_thread(place_market_sell, api_key, api_secret, symbol_u, qty, None, None)
     except Exception as exc:
@@ -4508,9 +4512,54 @@ async def binance_trailing_enable(payload: dict, request: Request):
                                       arm_profit_pct=payload.get("arm_profit_pct"))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    logger.info("trailing koruma ACILDI user=%s %s giris=%.8f giveback=%.1f%%",
-                user["username"], state.symbol, state.entry_price, state.giveback_pct)
-    return {"ok": True, "guard": state.as_dict()}
+
+    # 2026-11-30 (kullanıcı kararı): AÇILIŞTA mevcut emirler iptal edilir —
+    # OCO, stop, limit fark etmez; trailing tek koruma olur. TP/SL yalnız
+    # "tetik satışı başarısız olursa OCO geri kur" yedeği için saklanır.
+    cancelled: list[str] = []
+    fallback_tp = 0.0
+    fallback_sl = 0.0
+    try:
+        api_key, api_secret = await _decrypt_binance_creds(request, user=user)
+        symbol_u = state.symbol if "_" in state.symbol else f"{state.asset}_TRY"
+        if not await asyncio.to_thread(get_symbol_filters, api_key, api_secret, symbol_u):
+            alt = f"{state.asset}_USDT"
+            if await asyncio.to_thread(get_symbol_filters, api_key, api_secret, alt):
+                symbol_u = alt
+        try:
+            orders = await asyncio.to_thread(get_open_orders, api_key, api_secret, symbol_u, [symbol_u])
+        except Exception as exc:
+            logger.warning("trailing acilis %s: acik emirler okunamadi: %s", symbol_u, exc)
+            orders = []
+        for order in orders or []:
+            legs = order.get("orderList") if isinstance(order.get("orderList"), list) else [order]
+            for leg in legs:
+                if not isinstance(leg, dict):
+                    continue
+                otype = str(leg.get("type") or "").upper()
+                price = float(leg.get("price") or 0)
+                stop = float(leg.get("stopPrice") or leg.get("stop_price") or 0)
+                if otype in {"LIMIT_MAKER", "LIMIT", "TAKE_PROFIT_LIMIT"} and price > 0:
+                    fallback_tp = max(fallback_tp, price)
+                if stop > 0:
+                    fallback_sl = max(fallback_sl, stop)
+            oid = order.get("orderId") or order.get("order_id")
+            try:
+                await asyncio.to_thread(cancel_order, api_key, api_secret, oid, symbol_u)
+                cancelled.append(str(oid))
+            except Exception as exc:
+                logger.warning("trailing acilis %s: emir iptal edilemedi (%s): %s", symbol_u, oid, exc)
+        trailing_guard.set_cancel_context(state, cancelled, fallback_tp, fallback_sl)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 — iptal edilemese de koruma başlar
+        logger.warning("trailing acilis %s: emir iptal turu atlandi: %s", state.symbol, exc)
+
+    logger.info("trailing koruma ACILDI user=%s %s giris=%.8f giveback=%.1f%% iptal_edilen=%s",
+                user["username"], state.symbol, state.entry_price, state.giveback_pct, cancelled)
+    out = state.as_dict()
+    out["cancelled"] = cancelled
+    return {"ok": True, "guard": out}
 
 
 @app.post("/api/binance/trailing/disable")

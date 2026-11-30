@@ -46,6 +46,11 @@ class GuardState:
     created_at: float = field(default_factory=time.time)
     last_price: float | None = None
     last_check_at: float | None = None
+    # 2026-11-30 (kullanıcı kararı): düğmeye basınca MEVCUT emirler iptal edilir.
+    # Tetikte satış başarısız olursa bu parametrelerle OCO geri kurulur.
+    cancelled_orders: list[str] = field(default_factory=list)
+    fallback_tp: float = 0.0
+    fallback_sl: float = 0.0
 
     def as_dict(self) -> dict:
         peak = self.peak_price or self.entry_price
@@ -63,6 +68,9 @@ class GuardState:
             "arm_profit_pct": self.arm_profit_pct,
             "armed": self.armed,
             "triggered": self.triggered_at is not None,
+            "cancelled_orders": len(self.cancelled_orders or []),
+            "fallback_tp": round(self.fallback_tp, 8) if self.fallback_tp else None,
+            "fallback_sl": round(self.fallback_sl, 8) if self.fallback_sl else None,
             "created_at": self.created_at,
             "last_check_at": self.last_check_at,
         }
@@ -129,6 +137,15 @@ def enable(user_id: int, symbol: str, entry_price: float, giveback_pct=None,
         )
         _states[key] = state
         return state
+
+
+def set_cancel_context(state: GuardState, cancelled: list[str] | None, tp: float,
+                       sl: float) -> GuardState:
+    """Açılışta iptal edilen emirleri ve geri kurma parametrelerini sakla."""
+    state.cancelled_orders = [str(c) for c in (cancelled or [])]
+    state.fallback_tp = float(tp or 0)
+    state.fallback_sl = float(sl or 0)
+    return state
 
 
 def disable(user_id: int, symbol: str) -> bool:
