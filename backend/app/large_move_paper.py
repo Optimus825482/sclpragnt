@@ -1127,6 +1127,13 @@ async def run(market):
                     await asyncio.sleep((RADAR_WS_GRACE_SECONDS - now % RADAR_SCAN_SECONDS) % RADAR_SCAN_SECONDS)
                     close_ms = int(time.time() // 60) * MINUTE
                     try:
+                        from app import rest_budget as _rb
+                        if not _rb.background_allowed(cost=5):
+                            await asyncio.sleep(1)
+                            continue
+                    except Exception:
+                        pass
+                    try:
                         symbols = await asyncio.wait_for(trading_symbols(), timeout=6)
                         await scan_missing_bars(symbols, trackers, accept, close_ms)
                     except Exception:

@@ -129,6 +129,9 @@ _STALE_FORCE_CLOSE_FACTOR = float(getattr(config, "AUTO_PAPER_STALE_FORCE_CLOSE_
 # BAYAT uyarısı + REST yedeği sonuç satırları sembol başına BU aralıkta bir
 # düşer; REST yedeği HER TURDA AYNI ÇALIŞIR (yalnız log sıklığı — ticari
 # davranış, eşik veya bayraK değişikliği yok; DENEY_KAYDI gerektirmez).
+#: REST fiyat yedeği sembol başına en sık bu aralıkla denenir (sn).
+REST_FALLBACK_INTERVAL_SEC = float(os.getenv("AUTO_PAPER_REST_FALLBACK_SEC", "60"))
+_REST_FALLBACK_LAST: dict[str, float] = {}
 _STALE_TICKER_LOG_INTERVAL_SEC = 300.0
 _STALE_TICKER_LOG_AT: dict[str, float] = {}
 
@@ -2122,6 +2125,14 @@ async def _fresh_trade_price(trade: dict, symbol: str, now: float):
     # NORMAL sürer; REST de başarısızsa bu tur ertelenir (zorla kapanış hariç).
     if not price_is_fresh:
         rest_price = None
+        # 2026-11-30: likit olmayan sembollerde REST yedeği HER turda çalışıp
+        # pencere ağırlığını yakıyordu (canlı log: MAVTRY sürekli). Sembol başına
+        # 60 sn geri çekilme: bu tur bayat fiyatla devam edilir (yönetim yine
+        # çalışır), bir sonraki pencerede yeniden denenir.
+        _rest_try_at = _REST_FALLBACK_LAST.get(symbol, 0.0)
+        if now - _rest_try_at < REST_FALLBACK_INTERVAL_SEC:
+            return current_price, price_is_fresh, last_known_price
+        _REST_FALLBACK_LAST[symbol] = now
         try:
             rest_price, _rest_info = await _fresh_public_price(symbol, execution_only=True)
         except Exception as rest_exc:

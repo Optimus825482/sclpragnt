@@ -7755,7 +7755,29 @@ async def monitoring_background_loop():
     await restore_runtime_state()
     _bias_state: dict = {"last": 0.0, "running": False}
     _scan_state: dict = {"errors": 0}
+    _budget_skip_at: dict = {"last_log": 0.0}
     while True:
+        # 2026-11-30 (canlı log: ağırlık 1100/1200'de takılıyor): tur ~210 kline
+        # çağrısı yapar; ağırlık tavanın üstündeyse bu turu ATLA. Durum/state
+        # KORUNUR (tarama hiç koşmaz), bir sonraki turda yeniden denenir.
+        try:
+            from app import rest_budget as _rb
+            _allowed = _rb.background_allowed(cost=220)
+        except Exception:
+            _allowed = True
+        if not _allowed:
+            _now = time.time()
+            if _now - float(_budget_skip_at.get("last_log") or 0) > 120:
+                _budget_skip_at["last_log"] = _now
+                logger.warning("tarama ertelendi: Binance TR ağırlığı yüksek (%s) — koruma/okuma işlerine yol veriliyor",
+                               _rb.describe())
+            try:
+                from app import metrics as _mtr
+                _mtr.beat("monitoring_background_loop")
+            except Exception:
+                pass
+            await asyncio.sleep(10)
+            continue
         result = await _loop_scan_once(_scan_state)
         await _loop_post_scan(result)
         _loop_schedule_surge_bias(_bias_state)
