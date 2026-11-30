@@ -1,0 +1,55 @@
+/* 2026-11-30 — /astryx-demo rotasına özel CSS köprüsü.
+ *
+ * NEDEN: Astryx CSS'i `@layer reset, astryx-base, astryx-theme` içinde geliyor.
+ * Bu projede Tailwind v3 preflight'ı KATMANSIZ (`@tailwind base`) ve CSS kuralı
+ * gereği katmansız kurallar katmanlıları her zaman yener (spesifiklik değil,
+ * katman sırası belirler). Ölçüm: `.astryx-button` için eşleşen Astryx kuralları
+ * (`padding-inline: var(--spacing-3)`, `background-color: var(--color-accent)`)
+ * yükleniyor ama sonra gelen preflight `button { padding:0; background:#0000 }`
+ * kazanıyor → buton 37×40px, dolgusuz, şeffaf.
+ *
+ * ÇÖZÜM: Bu dosya KATMANSIZ ve SINIF seçici kullanır → preflight'ın eleman
+ * seçicisini (0,0,1) sınıf seçicisiyle (0,1,0) geçer. Değerler Astryx tema
+ * token'larından okunur (ham hex/px yok). Yalnız bu rotada yüklenir; panelin
+ * geri kalanı etkilenmez. Astryx'i ana panele taşırsak doğru çözüm preflight'ı
+ * bir katmana almaktır (globals.css).
+ */
+.astryx-button {
+  padding-block: var(--spacing-2);
+  padding-inline: var(--spacing-3);
+  border-radius: var(--radius-element, var(--radius-element-md, 8px));
+  font-size: var(--text-body-size, 0.875rem);
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.astryx-button[data-size="sm"] {
+  padding-block: var(--spacing-1);
+  padding-inline: var(--spacing-2);
+}
+
+.astryx-button[data-size="lg"] {
+  padding-block: var(--spacing-3);
+  padding-inline: var(--spacing-4);
+}
+
+.astryx-button[data-variant="primary"] {
+  background-color: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.astryx-button[data-variant="secondary"] {
+  background-color: var(--color-background-surface);
+  color: var(--color-text-primary);
+  border: var(--border-width, 1px) solid var(--color-border);
+}
+
+.astryx-button[data-variant="ghost"] {
+  background-color: transparent;
+  color: var(--color-text-primary);
+}
+
+.astryx-button[data-variant="destructive"] {
+  background-color: var(--color-error);
+  color: var(--color-on-error);
+}
