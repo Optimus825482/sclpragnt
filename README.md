@@ -194,7 +194,7 @@ The frontend uses same-origin API and WebSocket URLs in production, so no fronte
 
 ## Sürekli entegrasyon (CI)
 
-Test/lint/typecheck/build kapıları `.github/workflows/backend-tests.yml` içindedir ve **self-hosted runner**'da koşar (`[self-hosted, linux, x64, scalper-ci]`). Kurulum, bakım ve güvenlik notları: [`docs/SELF_HOSTED_RUNNER.md`](docs/SELF_HOSTED_RUNNER.md).
+CI, push webhook'u ile harici serviste tetiklenir (`ci.erkanerdem.online/webhook/github`, her push'a `202`). `.github/workflows/backend-tests.yml` aynı kapıları tanımlar ancak bu repoda **devre dışıdır** — açmak için `gh workflow enable ci` (runner kurulumu: [`docs/SELF_HOSTED_RUNNER.md`](docs/SELF_HOSTED_RUNNER.md)).
 
 Yerel eşdeğeri: `bash scripts/fastcheck.sh` (Git Bash/WSL gerekir) veya sırayla
 `backend/`: `ruff check app tests scripts` + `python -m pytest tests -q`; `frontend/`: `npm run lint && npm run typecheck && npm test && npm run build`.

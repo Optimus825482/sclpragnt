@@ -14,6 +14,8 @@ on:
 # Kurulum ve bakım: docs/SELF_HOSTED_RUNNER.md
 # `runs-on` üç yerde: [self-hosted, linux, x64, scalper-ci].
 # ACİL GERİ DÖNÜŞ: üç `runs-on` satırını `ubuntu-latest` yapın.
+# NOT (2026-11-30): bu workflow repoda devre dışı; CI harici webhook
+# servisinde (ci.erkanerdem.online) koşuyor. `gh workflow enable ci` ile açılır.
 permissions:
   contents: read
 
