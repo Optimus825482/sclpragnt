@@ -16,8 +16,14 @@ Authorization: Bearer <token>  # alternatif
 
 | `SCALPER_METRICS_TOKEN` | Kural |
 |---|---|
-| tanımlı değil | **Yalnız loopback** (`127.0.0.1`, `::1`). Ters proxy arkasında istek loopback görünür → dışarıdan scrape edilemez. |
+| tanımlı değil | **Loopback + özel ağ adresleri** (RFC1918, IPv6 ULA, link-local). Docker port yayınında istek köprü IP'sinden (`172.17.0.1`) gelir — bu yüzden özel ağlar kabul edilir; **genel IP'ler reddedilir**. |
 | tanımlı | Token zorunlu (`?token=` veya `Bearer`), sabit zamanlı karşılaştırma. |
+
+2026-11-30 canlı ölçümü: kural yalnız loopback iken host'tan `curl
+127.0.0.1:8004/metrics` **403** döndü (`{"detail":"metrik erişimi kapalı..."}`);
+sebep Docker SNAT'ı (istek container'a köprü IP'sinden ulaşır). Kural özel ağları
+kabul edecek şekilde genişletildi; port yalnız `127.0.0.1`'e yayınlandığı için
+internetten erişim yoktur.
 
 `/metrics` kimlik ara katmanında `public_paths` içindedir; oturum çerezi
 gerektirmez. Kapı uç noktanın kendisinde uygulanır.

@@ -26,6 +26,7 @@ Tasarım kararları
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import os
 import re
 import time
@@ -275,19 +276,34 @@ class MetricsMiddleware:
 # Erişim kapısı
 # ---------------------------------------------------------------------------
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "testclient"}
+# Docker'da port yayını (`127.0.0.1:8004:8004`) isteği container'a KÖPRÜ
+# IP'sinden (172.17.0.1 gibi) ulaştırır; backend loopback görmez. Bu yüzden
+# "token yoksa yalnız loopback" kuralı host'tan yapılan scrape'i 403'e düşürdü
+# (2026-11-30 canlı ölçüm: {"detail":"metrik erişimi kapalı..."}). Kural artık
+# özel/ayrılmış ağ adreslerini (RFC1918 + IPv6 ULA/loopback) kabul eder; port
+# yalnız 127.0.0.1'e yayınlandığı için internetten erişim yoktur.
+def _is_private_host(host: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(host.split("%")[0].strip())
+    except ValueError:
+        return False
+    return addr.is_private or addr.is_loopback or addr.is_link_local
 
 
 def metrics_allowed(client_host: str | None, provided_token: str | None) -> bool:
     """``/metrics`` erişim kuralı.
 
     - ``SCALPER_METRICS_TOKEN`` tanımlıysa: token eşleşmesi (sabit zamanlı) şart.
-    - Tanımlı değilse: YALNIZ loopback. Ters proxy arkasında istek ``127.0.0.1``
-      görünür; bu yüzden dışarıya açık deploy'da token verilmelidir.
+    - Tanımlı değilse: loopback + özel ağ adresleri (Docker köprüsü dahil).
+      Genel (public) IP'ler reddedilir; dışarıdan scrape için token gerekir.
     """
     expected = os.getenv(TOKEN_ENV, "").strip()
     if expected:
         return bool(provided_token) and hmac.compare_digest(str(provided_token), expected)
-    return (client_host or "").split("%")[0].strip().lower() in _LOOPBACK_HOSTS
+    host = (client_host or "").split("%")[0].strip().lower()
+    if host in _LOOPBACK_HOSTS:
+        return True
+    return _is_private_host(host)
 
 
 __all__ = [

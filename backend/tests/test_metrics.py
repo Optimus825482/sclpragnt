@@ -63,10 +63,15 @@ class TestMetricsEndpoint:
         for family in ("scalper_loop_ticks_total", "scalper_background_loop_up", "scalper_http_requests_total"):
             assert family in body
 
-    def test_token_yoksa_uzak_istemci_403(self, monkeypatch):
+    def test_token_yoksa_yalniz_loopback_ve_ozel_ag(self, monkeypatch):
+        # 2026-11-30: Docker port yayınında istek köprü IP'sinden (172.x) gelir →
+        # özel ağ adresleri kabul edilir; GENEL adresler reddedilir.
         monkeypatch.delenv(metrics.TOKEN_ENV, raising=False)
-        assert metrics.metrics_allowed("10.1.2.3", None) is False
         assert metrics.metrics_allowed("127.0.0.1", None) is True
+        assert metrics.metrics_allowed("172.17.0.1", None) is True
+        assert metrics.metrics_allowed("10.1.2.3", None) is True
+        assert metrics.metrics_allowed("8.8.8.8", None) is False
+        assert metrics.metrics_allowed("1.1.1.1", None) is False
 
     def test_token_varsa_zorunlu(self, monkeypatch):
         monkeypatch.setenv(metrics.TOKEN_ENV, "gizli-token")
