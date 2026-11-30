@@ -1,0 +1,47 @@
+# Scalper Agent uyarı kuralları.
+#
+# Eşikler ölçülen davranışa göre seçildi:
+#   * en uzun döngü aralığı 30 dk (retention/eğitim döngüleri) → "takıldı" 15 dk,
+#   * `failed` gauge süpervizörün KALICI hata durumudur (MAX_BACKGROUND_RESTARTS aşımı),
+#   * 5xx eşiği mutlak hız (istek/sn) olarak verildi: oran hesabı trafik sıfıra
+#     yakınken yanlış alarm üretiyordu.
+groups:
+  - name: scalper
+    rules:
+      - alert: DonguTakildi
+        expr: scalper_background_loop_tick_age_seconds > 900
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.loop }} 15 dakikadır tur atmadı"
+
+      - alert: DonguOlu
+        expr: scalper_background_loop_up == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.loop }} için canlı görev yok"
+
+      - alert: DonguKaliciHata
+        expr: scalper_background_loop_failed == 1
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.loop }} kalıcı olarak başarısız"
+
+      - alert: DonguRestartFirtinasi
+        expr: increase(scalper_background_loop_restarts[15m]) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.loop }} 15 dakikada çok kez yeniden başladı"
+
+      - alert: HTTP5xx
+        expr: sum(rate(scalper_http_requests_total{status=~"5.."}[5m])) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "5xx hızı 0.2 istek/sn üzerinde"
