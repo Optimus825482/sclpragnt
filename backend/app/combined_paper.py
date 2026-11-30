@@ -21,6 +21,7 @@ import asyncio
 import logging
 import time
 
+from app import metrics
 from app import database, paper_ledger, price_service
 from app.config import config
 
@@ -255,11 +256,15 @@ async def combined_paper_management_loop():
                     try:
                         await _manage_single(tr, now)
                     except Exception:
+                        metrics.beat_error("combined_paper_management_loop")
                         # 2026-10-15 (madde 5): yönetim hatası traceback ile görünür.
                         logger.exception("combined_paper yönetim hatası (%s, id=%s)",
                                          tr.get("symbol"), tr.get("id"))
         except asyncio.CancelledError:
+            metrics.beat_error("combined_paper_management_loop")
             raise
         except Exception as exc:
+            metrics.beat_error("combined_paper_management_loop")
             logger.warning("kombine paper döngü turu: %s", exc)
+        metrics.beat("combined_paper_management_loop")
         await asyncio.sleep(30)

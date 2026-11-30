@@ -16,6 +16,7 @@ import logging
 import statistics
 import time
 
+from app import metrics
 from app import database, ma_buy_notify, ma_buy_profiles, ma_buy_signals, notify_metrics
 from app.binance_tr_public import klines as fetch_klines, ticker_24h
 from app.config import config
@@ -332,8 +333,11 @@ async def ma_buy_loop() -> None:
             if enabled():
                 await run_once()
         except asyncio.CancelledError:
+            metrics.beat_error("ma_buy_loop")
             raise
         except Exception as exc:  # noqa: BLE001
+            metrics.beat_error("ma_buy_loop")
             _state["last_error"] = f"{type(exc).__name__}: {exc}"[:200]
             logger.warning("MA BUY izleyici turu başarısız: %s", exc)
+        metrics.beat("ma_buy_loop")
         await asyncio.sleep(max(10.0, float(getattr(config, "MA_BUY_SCAN_INTERVAL_SEC", 30) or 30)))

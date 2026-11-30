@@ -9,6 +9,7 @@ fastapi==0.141.1
 # kendi `standard` extra'sıyla gelen sürüm sabitlendi.
 python-multipart==0.0.33
 uvicorn[standard]==0.52.1
+prometheus-client==0.23.1
 websockets==17.0.1
 numpy==2.4.6
 python-dotenv==1.2.2

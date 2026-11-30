@@ -183,6 +183,35 @@ async def system_health():
     real_sell_enabled = os.getenv("ENABLE_REAL_BINANCE_SELL", "0").strip().lower() in {"1", "true", "yes", "on"}
     return {"status": "degraded" if overall_degraded else "ok", "generated_at": time.time(), "market": {"symbols": len(market.symbols), "tickers": len(market.tickers), "fresh_symbols": fresh_count, "max_ticker_age_sec": max(ages) if ages else None, "timeframes": market.timeframes, "rest_last_event_at": market.rest_last_event_at, "rest_error": market.rest_last_error, "ws_last_event_at": market.ws_last_event_at, "ws_error": market.ws_last_error, "ws_generation": market.connection_generation}, "portfolio": {"open_positions": len(analyzer.positions), "max_open_positions": max_open_json, "pending_paper_orders": len(analyzer.pending_orders)}, "database": {"backend": "postgres", "status": db_status, "postgres_configured": bool(os.getenv("DATABASE_URL", "").strip()), "vector_extension": vector_status}, "embedding": embedding_worker.snapshot(), "websocket_clients": len(ws_manager.active_connections), "llm": {"configured": bool(os.getenv("LLM_ENCRYPTION_KEY", "").strip()), "active": llm_active, "error": llm_error}, "safety": {"paper_only": not real_sell_enabled, "paper_trading_core": True, "real_sell_enabled": real_sell_enabled, "memory_content_untrusted": True, "tool_audit_enabled": True}}
 
+@router.get("/metrics", include_in_schema=False)
+async def prometheus_metrics(request: Request):
+    """Prometheus text exposition (gözlemlenebilirlik).
+
+    NEDEN: döngü sağlığı yalnız `/health` JSON'unda ve yalnız "kalıcı başarısız"
+    durumunda görünüyordu; 40 dakika sessizce takılan bir döngü fark edilmiyordu.
+    Bu uç, döngü tur nabzı + restart/hata sayaçları + HTTP istek metriklerini
+    Prometheus biçiminde verir.
+
+    ERİŞİM: `metrics.metrics_allowed` → `SCALPER_METRICS_TOKEN` tanımlıysa token
+    şart (`?token=` veya `Authorization: Bearer`), değilse YALNIZ loopback.
+    Kimlik ara katmanında bu yol `public_paths` içindedir; kapı burada uygulanır.
+    """
+    from app import metrics as _metrics
+    token = request.query_params.get("token")
+    if not token:
+        auth = request.headers.get("authorization") or ""
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+    client_host = request.client.host if request.client else None
+    if not _metrics.metrics_allowed(client_host, token):
+        raise HTTPException(
+            status_code=403,
+            detail="metrik erişimi kapalı: SCALPER_METRICS_TOKEN tanımlayın veya loopback'ten çağırın")
+    from fastapi import Response
+    return Response(content=_metrics.payload(), media_type=_metrics.CONTENT_TYPE,
+                    headers={"Cache-Control": "no-store"})
+
+
 @router.get("/api/system/db-stats")
 async def system_db_stats(request: Request = None):
     """Veritabanı boyutu + en büyük tablolar (yönetici, salt okunur).

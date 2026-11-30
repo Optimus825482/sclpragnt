@@ -1,3 +1,4 @@
+from app import metrics
 """Kullanıcı arayüzü canlı fiyatları: tüm bağlı kullanıcılar için TEK sembol birleşimi, ~3 sn'de bir yayın."""
 import asyncio
 import logging
@@ -46,5 +47,7 @@ async def watch_prices_loop():
                     await ws_manager.broadcast({"type": "watch_prices",
                                                 "data": {"prices": clean, "time": time.time()}})
         except Exception as exc:  # noqa: BLE001 — döngü ölmemeli
+            metrics.beat_error("watch_prices_loop")
             logger.debug("watch_prices atlandı: %s", type(exc).__name__)
+        metrics.beat("watch_prices_loop")
         await asyncio.sleep(WATCH_INTERVAL_SEC)

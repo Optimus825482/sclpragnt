@@ -24,6 +24,7 @@ import logging
 import time
 from datetime import datetime, timedelta
 
+from app import metrics
 from app import database
 from app.push_daily_counter import ISTANBUL_TZ, day_key, day_start, normalize_symbol
 
@@ -223,14 +224,17 @@ async def daily_first_notification_loop() -> None:
             if inserted:
                 logger.info("günün ilk bildirimi: %d yeni sembol kaydedildi", inserted)
         except Exception as exc:  # noqa: BLE001
+            metrics.beat_error("daily_first_notification_loop")
             logger.warning("günün ilk bildirimi kaydı atlandı: %s", exc)
         try:
             stats = await track()
             if stats["updated"] or stats["finalized"] or stats["errors"]:
                 logger.info("günün ilk bildirimi izleme: %s", stats)
         except Exception as exc:  # noqa: BLE001
+            metrics.beat_error("daily_first_notification_loop")
             logger.warning("günün ilk bildirimi izleme turu atlandı: %s", exc)
         first_round = False
+        metrics.beat("daily_first_notification_loop")
         await asyncio.sleep(LOOP_INTERVAL_SEC)
 
 

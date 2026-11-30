@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+
+from app import metrics
 from typing import Any
 
 logger = logging.getLogger("scalper.notification_outcomes")
@@ -122,7 +124,9 @@ async def notification_outcome_loop() -> None:
             if measured:
                 logger.info("bildirim sonucu ölçüldü: %d", measured)
         except Exception as exc:  # noqa: BLE001
+            metrics.beat_error("notification_outcome_loop")
             logger.debug("bildirim sonuç döngüsü atlandı: %s", exc)
+        metrics.beat("notification_outcome_loop")
         await asyncio.sleep(LOOP_INTERVAL_SEC)
 
 

@@ -117,6 +117,36 @@ def loop_health() -> dict:
             "max_restarts": MAX_BACKGROUND_RESTARTS}
 
 
+def background_snapshot() -> dict:
+    """Supervisor durumunun tek parça anlık görüntüsü (metrik/diagnostik yüzeyi).
+
+    `metrics.py` bu fonksiyon üzerinden okur; böylece Prometheus metrikleri ikinci
+    bir doğruluk kaynağı tutmaz. Canlı görev listesi `_background_registry`'den,
+    deneme sayaçları `_restart_counters`'tan, kalıcı hatalar `_failed_loops`'tan
+    gelir.
+    """
+    failed = {name: dict(info) for name, info in _failed_loops.items()}
+    loops = {
+        name: {
+            "running": (task is not None and not task.done()),
+            "restarts": int(_restart_counters.get(name, 0)),
+            "failed": name in failed,
+            "failed_at": (failed.get(name) or {}).get("failed_at"),
+            "error": (failed.get(name) or {}).get("error"),
+        }
+        for name, task in _background_registry.items()
+    }
+    for name, info in failed.items():
+        loops.setdefault(name, {"running": False, "restarts": int(_restart_counters.get(name, 0)),
+                                "failed": True, "failed_at": info.get("failed_at"),
+                                "error": info.get("error")})
+    return {"loops": loops,
+            "running_count": sum(1 for info in loops.values() if info.get("running")),
+            "max_restarts": MAX_BACKGROUND_RESTARTS,
+            "failed": failed,
+            "restart_counters": dict(_restart_counters)}
+
+
 def _alert_failed_loop(name: str, exc: BaseException) -> None:
     """Kalıcı olarak düşen döngü için en iyi çaba alarmı (DB/gözetim)."""
     message = (f"Arka plan döngüsü '{name}' {MAX_BACKGROUND_RESTARTS} denemede "
@@ -175,6 +205,11 @@ def _handle_task_failure(name: str, exc: BaseException) -> bool:
     Dönüş: ``True`` → yeniden başlatılmalı (deneme sınırı içinde),
     ``False`` → kalıcı "failed" durumuna geçildi (yeniden başlatılmaz, alarm verilir).
     """
+    try:
+        from app import metrics
+        metrics.beat_error(name, exc)
+    except Exception:  # noqa: BLE001 - metrik katmanı kararı etkilemez
+        pass
     current = _restart_counters.get(name, 0) + 1
     _restart_counters[name] = current
     if current > MAX_BACKGROUND_RESTARTS:
@@ -311,6 +346,15 @@ def _start_background(coro_factory, name, single_pass=False):
     # M1/P1 (R4-02): canlı görev kaydı — respawn bu kaydı güncellesin diye
     # `_start_background` yeniden çağrıldığında da kayıt tazelenir.
     _background_registry[name] = task
+    # Metrik etiketi eşlemesi: döngü gövdesindeki `metrics.beat("<fonksiyon>")`
+    # çağrısı bu kayıt adına (`learning-promotion` vb.) bağlanır; böylece
+    # `scalper_background_loop_up{loop}` ile `scalper_loop_ticks_total{loop}`
+    # AYNI etikette birleşir (birleşmeyen seriler Grafana'da işe yaramaz).
+    try:
+        from app import metrics as _metrics
+        _metrics.bind(name, coro_factory)
+    except Exception:  # noqa: BLE001 - metrik katmanı başlatmayı etkilemez
+        pass
     task.add_done_callback(_restart_if_failed)
     return task
 

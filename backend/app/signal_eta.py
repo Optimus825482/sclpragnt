@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from app import metrics
 from app import binance_tr_public, database
 from app.config import config
 
@@ -222,7 +223,9 @@ async def eta_loop() -> None:
             s = await recompute_stats()
             logger.info("signal_eta: %d yeni örnek, %d istatistik satırı", n, s)
         except Exception as exc:  # noqa: BLE001
+            metrics.beat_error("eta_loop")
             logger.warning("signal_eta turu atlandı: %s", exc)
+        metrics.beat("eta_loop")
         await asyncio.sleep(LOOP_INTERVAL_SEC)
 
 

@@ -15,6 +15,7 @@ import math
 import os
 import time
 
+from app import metrics
 from app import database
 
 logger = logging.getLogger("scalper.target_calibration")
@@ -93,5 +94,7 @@ async def calibration_refresh_loop(interval_sec: int = 600) -> None:
         try:
             await refresh_target_calibration()
         except Exception as exc:
+            metrics.beat_error("calibration_refresh_loop")
             logger.warning("hedef kalibrasyonu yenilenemedi: %s", exc)
+        metrics.beat("calibration_refresh_loop")
         await asyncio.sleep(max(30, int(interval_sec)))

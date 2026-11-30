@@ -21,6 +21,7 @@ import logging
 import math
 import time
 
+from app import metrics
 from app.config import config
 from app import database
 
@@ -221,7 +222,10 @@ async def super_scan_loop() -> None:
             else:
                 logger.debug("süper tarama turu: %s", stats)
         except asyncio.CancelledError:
+            metrics.beat_error("super_scan_loop")
             raise
         except Exception as exc:  # noqa: BLE001
+            metrics.beat_error("super_scan_loop")
             logger.warning("süper tarama turu hatası: %s", exc)
+        metrics.beat("super_scan_loop")
         await asyncio.sleep(interval)

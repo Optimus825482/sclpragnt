@@ -20,6 +20,7 @@ import asyncio
 import logging
 import time
 
+from app import metrics
 from app import momentum_scan
 from app.config import config
 from app.api_common import _start_background
@@ -243,6 +244,7 @@ async def push_top(result: dict | None) -> int:
 async def n7_hourly_loop() -> None:
     """Her saat başı N7 taramasını koşar ve sıra 1-2'yi push eder. İstisna döngüyü asla öldürmez."""
     while True:
+        metrics.beat("n7_hourly_loop")
         await asyncio.sleep(seconds_until_next_hour() + 1.0)
         try:
             if not getattr(config, "N7_HOURLY_ENABLED", True):
@@ -258,8 +260,10 @@ async def n7_hourly_loop() -> None:
             if _state["status"] == "done":
                 await push_top(_state["result"])
         except asyncio.CancelledError:
+            metrics.beat_error("n7_hourly_loop")
             raise
         except Exception:  # noqa: BLE001
+            metrics.beat_error("n7_hourly_loop")
             logger.exception("n7 saatlik döngü hatası")
             if _state["status"] == "running":
                 _finish_error("Saatlik tarama beklenmedik şekilde bitti")

@@ -23,6 +23,7 @@ import asyncio
 import logging
 import time
 
+from app import metrics
 from app import alerting, database, notification_plan
 
 logger = logging.getLogger(__name__)
@@ -203,7 +204,9 @@ async def reminder_loop() -> None:
             if n:
                 logger.info("çıkış hatırlatıcısı: %d push", n)
         except Exception as exc:  # noqa: BLE001
+            metrics.beat_error("reminder_loop")
             logger.warning("çıkış hatırlatıcısı turu atlandı: %s", exc)
+        metrics.beat("reminder_loop")
         await asyncio.sleep(LOOP_INTERVAL_SEC)
 
 

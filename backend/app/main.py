@@ -37,6 +37,7 @@ from app.circuit_breaker import breaker as strategy_breaker
 from app import calibration as calibration_service
 from app.correlation import CorrelationMonitor, cluster_exposure
 from app.promotion import pipeline as promotion_pipeline
+from app import metrics
 from app import universe_registry
 from app import database
 from app import order_requests
@@ -197,6 +198,11 @@ app.add_middleware(CORSMiddleware, allow_origins=cors_origins, allow_credentials
                    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                    allow_headers=["Authorization", "Content-Type", "X-Real-IP", "X-Bridge-Secret"])
 app.add_middleware(SecurityHeadersMiddleware)
+# 2026-11-29 (gözlemlenebilirlik): /metrics + istek sayısı/süre metrikleri.
+# GÜVENLİK: /metrics erişimi `metrics.metrics_allowed` ile ayrıca kapılır
+# (token yoksa yalnız loopback). Bu satır, metrik ara katmanını en dışa koyar;
+# böylece kimlik kapısının döndürdüğü 401/403'ler de sayılır.
+app.add_middleware(metrics.MetricsMiddleware)
 
 app.include_router(maintenance_routes.router)
 app.include_router(llm_chat_routes.router)
@@ -294,7 +300,7 @@ async def edge_tts_audio(payload: dict, request: Request = None):
 
 @app.middleware("http")
 async def require_admin_session(request: Request, call_next):
-    public_paths = {"/health", "/api/auth/status", "/api/auth/login", "/_diag/paper", "/api/v1/ai-trading-suite/status", "/api/ai-trading-suite/status", "/api/v1/ai-trading-suite/chart-score", "/api/ai-trading-suite/chart-score"}
+    public_paths = {"/health", "/metrics", "/api/auth/status", "/api/auth/login", "/_diag/paper", "/api/v1/ai-trading-suite/status", "/api/ai-trading-suite/status", "/api/v1/ai-trading-suite/chart-score", "/api/ai-trading-suite/chart-score"}
     if request.method == "OPTIONS" or request.url.path in public_paths or request.url.path.startswith("/api/v1/ai-trading-suite/") or request.url.path.startswith("/api/ai-trading-suite/"):
         return await call_next(request)
     if not security.auth_configured():
@@ -633,7 +639,9 @@ async def learning_promotion_loop():
                 if result.get("promoted"):
                     print(f"[Learning] promoted instincts: {result['promoted']}")
         except Exception as exc:
+            metrics.beat_error("learning_promotion_loop")
             print(f"[Learning] promotion loop: {exc}")
+        metrics.beat("learning_promotion_loop")
         await asyncio.sleep(15 * 60)
 
 async def retention_loop():
@@ -659,7 +667,9 @@ async def retention_loop():
             if guard.get("pruned"):
                 print(f"[Retention] boyut koruması: {guard}", flush=True)
         except Exception as exc:
+            metrics.beat_error("retention_loop")
             print(f"[Retention] sweep hatası: {exc}")
+        metrics.beat("retention_loop")
         await asyncio.sleep(6 * 3600)
 
 _ml_train_lock = asyncio.Lock()
@@ -694,10 +704,12 @@ async def ml_training_loop():
     except Exception as exc:
         print(f"[ML] startup eğitimi atlandı: {exc}", flush=True)
     while True:
+        metrics.beat("ml_training_loop")
         await asyncio.sleep(config.ML_TRAIN_INTERVAL_HOURS * 3600)
         try:
             await run_ml_training("scheduled")
         except Exception as exc:
+            metrics.beat_error("ml_training_loop")
             print(f"[ML] eğitim hatası: {exc}", flush=True)
 
 
@@ -725,16 +737,19 @@ async def calibration_refresh_loop():
                 auto_rows = await database.get_closed_auto_paper_trades_for_calibration(limit=3000)
                 trades += calibration_service.adapt_auto_paper_trades(auto_rows)
             except Exception as auto_exc:
+                metrics.beat_error("calibration_refresh_loop")
                 print(f"[Calibration] auto_paper verisi okunamadı: {auto_exc}", flush=True)
             buckets = calibration_service.build_buckets(trades)
             calibration_service.store_buckets(buckets)
             informative = sum(1 for s in buckets.values() if s["samples"] >= calibration_service.MIN_BUCKET_SAMPLES)
             print(f"[Calibration] {len(buckets)} kova, {informative} karar-verebilir", flush=True)
         except Exception as exc:
+            metrics.beat_error("calibration_refresh_loop")
             print(f"[Calibration] yenileme hatası: {exc}")
         if informative:
             await asyncio.sleep(7 * 24 * 3600)      # veri var → haftalık kadans
         else:
+            metrics.beat("calibration_refresh_loop")
             await asyncio.sleep(3600)               # veri yok → saatte bir dene
 
 
@@ -3019,13 +3034,17 @@ async def binance_account_push_loop():
                     if u.get("is_active") and ws_manager.has_owner(int(u["id"])):
                         users.append(u)
                 except (KeyError, TypeError, ValueError):
+                    metrics.beat_error("binance_account_push_loop")
                     continue
             if users:
                 await asyncio.gather(*(_one(u) for u in users))
         except asyncio.CancelledError:
+            metrics.beat_error("binance_account_push_loop")
             raise
         except Exception as exc:
+            metrics.beat_error("binance_account_push_loop")
             logger.debug("binance_account_push_loop hata: %s", exc)
+        metrics.beat("binance_account_push_loop")
         await asyncio.sleep(15)
 
 
@@ -3144,6 +3163,7 @@ async def binance_price_tick_loop():
                         rest_rows = await binance_tr_public.ticker_24h(missing)
                         rows.extend(rest_rows if isinstance(rest_rows, list) else [])
                     except Exception as exc:
+                        metrics.beat_error("binance_price_tick_loop")
                         logger.debug("Canlı tick REST yedeği atlandı: %s", type(exc).__name__)
             raw: dict[str, dict] = {}
             for row in rows:
@@ -3151,12 +3171,14 @@ async def binance_price_tick_loop():
                 try:
                     price = float(row.get("lastPrice") or row.get("price") or 0)
                 except (TypeError, ValueError):
+                    metrics.beat_error("binance_price_tick_loop")
                     continue
                 if price <= 0:
                     continue
                 try:
                     quote_volume = float(row.get("quoteVolume") or 0)
                 except (TypeError, ValueError):
+                    metrics.beat_error("binance_price_tick_loop")
                     quote_volume = 0.0
                 if symbol_u == "USDTTRY":
                     raw["USDTTRY"] = {"price_try": price, "symbol": symbol_u, "qv": quote_volume}
@@ -3211,9 +3233,12 @@ async def binance_price_tick_loop():
                 await ws_manager.broadcast({"type": "binance_price", "data": {
                     "ticks": ticks, "time": int(time.time() * 1000)}})
         except asyncio.CancelledError:
+            metrics.beat_error("binance_price_tick_loop")
             raise
         except Exception as exc:
+            metrics.beat_error("binance_price_tick_loop")
             logger.debug("Canlı Hesap fiyat tick'i atlandı: %s", type(exc).__name__)
+        metrics.beat("binance_price_tick_loop")
         await asyncio.sleep(2)
 # Varlık -> (cache bitiş zamanı, {"avg_price": float, "quote": "TRY"|"USDT"})
 # ÇOK KULLANICILI (2026-09-19): anahtar (user_id, asset) — kullanıcıların FIFO

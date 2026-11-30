@@ -15,6 +15,7 @@ import asyncio
 import logging
 import time
 
+from app import metrics
 from app import database, ma_buy_notify, ma_buy_profiles, ma_buy_tracker
 from app.binance_tr_public import klines as fetch_klines, ticker_24h, trading_symbols
 from app.config import config
@@ -288,7 +289,10 @@ async def h4_scan_warmup_loop() -> None:
                 if task is not None:
                     await task
         except asyncio.CancelledError:
+            metrics.beat_error("h4_scan_warmup_loop")
             raise
         except Exception as exc:  # noqa: BLE001
+            metrics.beat_error("h4_scan_warmup_loop")
             logger.warning("H4 kesişim ısıtma turu başarısız: %s", exc)
+        metrics.beat("h4_scan_warmup_loop")
         await asyncio.sleep(seconds_until_next_bar_close(int(time.time() * 1000)))
