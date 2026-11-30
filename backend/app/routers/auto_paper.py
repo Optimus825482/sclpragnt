@@ -1425,21 +1425,22 @@ def _atr_trailing_levels(symbol: str, price: float) -> tuple[float, float] | Non
 # Backtest: 2086 gerçek giriş, 43 politika, komisyon %0,2 düşülmüş.
 # `ROLL0.5x_act0.5` → +%0,473/işlem, kazanma %64,8, CI [+0,343, +0,608],
 # train +0,414 / test +0,589. Mevcut legacy çıkış aynı evrende -%0,592.
-_ATR5_TRAIL_CACHE: dict[str, tuple[float, float]] = {}
-_ATR5_TRAIL_TTL_SEC = 60.0
+_TRAIL_ATR_CACHE: dict[str, tuple[float, float]] = {}
+_TRAIL_ATR_TTL_SEC = 60.0
 _SHADOW_LOG_TS: dict[str, float] = {}
 
 
-def _atr_pct_5m_cached(symbol: str, price: float) -> float | None:
-    """ATR M5 **yüzde** olarak (60 sn önbellekli)."""
+def _trail_atr_pct_cached(symbol: str, price: float, timeframe: str = "1m") -> float | None:
+    """İz süren için ATR **yüzde** (verilen zaman dilimi, 60 sn önbellekli)."""
+    key = f"{timeframe}:{symbol}"
     now = time.time()
-    cached = _ATR5_TRAIL_CACHE.get(symbol)
-    if cached and (now - cached[0]) < _ATR5_TRAIL_TTL_SEC:
+    cached = _TRAIL_ATR_CACHE.get(key)
+    if cached and (now - cached[0]) < _TRAIL_ATR_TTL_SEC:
         return cached[1]
-    atr = _atr_pct_for(symbol, price, "5m")
+    atr = _atr_pct_for(symbol, price, timeframe)
     if atr and atr > 0:
         pct = atr * 100.0
-        _ATR5_TRAIL_CACHE[symbol] = (now, pct)
+        _TRAIL_ATR_CACHE[key] = (now, pct)
         return pct
     return None
 
@@ -1449,7 +1450,7 @@ def _tight_trailing_levels(symbol: str, price: float) -> tuple[float, float] | N
 
     tetik = `AUTO_PAPER_TIGHT_TRAIL_ACTIVATE_PCT` (vars. %0,5) — eski ATR15
     tetiği (≈%1,5-3) çok geç kalıyordu; kâr erken kilitlenmeli.
-    mesafe = `AUTO_PAPER_TIGHT_TRAIL_ATR_MULT` × ATR(5m) (vars. 0,5) — **kayan**
+    mesafe = `AUTO_PAPER_TIGHT_TRAIL_ATR_MULT` × ATR(tf) (vars. 0,3 × 1m) — **kayan**
     ATR: her turda güncel 5m ATR okunur, böylece oynaklık artınca mesafe açar.
     ATR okunamazsa 0,35 (legacy gap) kullanılır; tetik her zaman mesafeden
     büyük tutulur ki aktivasyonda stop girişin altına düşmesin.
@@ -1461,11 +1462,67 @@ def _tight_trailing_levels(symbol: str, price: float) -> tuple[float, float] | N
     gap_max = float(getattr(config, "AUTO_PAPER_TIGHT_TRAIL_GAP_MAX_PCT", 3.0))
     act = float(getattr(config, "AUTO_PAPER_TIGHT_TRAIL_ACTIVATE_PCT", 0.5))
     mult = float(getattr(config, "AUTO_PAPER_TIGHT_TRAIL_ATR_MULT", 0.5))
-    atr5 = _atr_pct_5m_cached(symbol, price)
-    gap = atr5 * mult if atr5 else 0.35
+    tf = str(getattr(config, "AUTO_PAPER_TIGHT_TRAIL_ATR_TF", "1m")).lower()
+    atr_v = _trail_atr_pct_cached(symbol, price, tf)
+    gap = atr_v * mult if atr_v else 0.35
     gap = max(gap_min, min(gap_max, gap))
     trigger = max(act, gap + 0.1)
     return round(trigger, 3), round(gap, 3)
+
+
+# 2026-11-30 (SÜRÜCÜ TÜKENİŞİ): yükselişi besleyen etkenlerin bozulması.
+# Ölçüm (`scripts/exit_driver_decay.py`, 1334 işlem, 1m): tükeniş bayrağı
+# (3 sürücüden 2'si bozuk + fiyat duraklaması) ile çıkış +%0,675/işlem,
+# yalnız iz süren +%0,506 → **+0,17 puan**. Tarihsel testte sürücüler
+# hacim/taker akışıydı; canlıda order book + CVD + whale akışı ile ölçülüyor.
+# Order book geçmişi olmadığı için canlıda önce GÖLGE loglanır.
+_DECAY_LOG_TS: dict[str, float] = {}
+
+
+def _decay_exit_signal(symbol: str, mfe_pct: float, price: float) -> tuple[bool, str]:
+    """Sürücü tükenişi bayrağı (kaç sürücü bozuk?) — (tetik, açıklama).
+
+    Sürücüler (hepsi "yükselişi besleyen" tarafta olmalı; bozulursa puan):
+      emir defteri dengesizliği  depth_imbalance < -0,15  (satıcı tarafı ağır)
+      işlem akışı dengesizliği   trade_imbalance < 0,35   (satış agresif)
+      CVD                        cvd_try < 0               (net para çıkışı)
+      whale akışı                whale_sells > whale_buys  (büyük satışlar)
+    Ek şart: fiyat duraklaması — son 5 × 1m mumda yeni tepe yok.
+    Kâr eşiği: mfe < %0,5 ise hiç yok (korumasız pozisyonda sinyal anlamsız).
+    """
+    if mfe_pct < 0.5:
+        return False, "kâr<0.5"
+    try:
+        st = market.liquidity_status(symbol, 0, allow_warmup=True, ignore_ws_freshness=True)
+    except Exception:
+        return False, "veri yok"
+    if not isinstance(st, dict) or not st.get("data_ready", False):
+        return False, "veri yok"
+    flow = st.get("trade_flow") or {}
+    imbalance = st.get("depth_imbalance")
+    trade_imb = flow.get("trade_imbalance")
+    cvd = flow.get("cvd_try")
+    whales_b = int(flow.get("whale_buys") or 0)
+    whales_s = int(flow.get("whale_sells") or 0)
+    score = 0
+    if imbalance is not None and float(imbalance) < -0.15:
+        score += 1
+    if trade_imb is not None and float(trade_imb) < 0.35:
+        score += 1
+    if cvd is not None and float(cvd) < 0:
+        score += 1
+    if whales_s > whales_b:
+        score += 1
+    # fiyat duraklaması: 1m kapanışlarda son 5 barda yeni tepe yok
+    try:
+        kline = market.get_ut_kline(symbol, "1m")
+        highs = (kline or {}).get("highs") or []
+        stall = len(highs) >= 6 and max(highs[-5:]) < max(highs[-15:-5] or highs[-5:])
+    except Exception:
+        stall = False
+    detail = (f"skor={score} kitap={imbalance} akis={trade_imb} cvd={cvd} "
+              f"whale={whales_b}/{whales_s} duraklama={stall}")
+    return (score >= 2 and stall), detail
 
 
 def _shadow_trail_log(symbol: str, legacy: tuple[float, float], tight: tuple[float, float]) -> None:
@@ -2662,6 +2719,21 @@ async def _apply_trailing(trade: dict, symbol: str, trade_id: int, now: float, c
                 symbol, trade_id, applied_trailing, take_profit, gross_pnl_pct)
     # Trailing stop koruması: aktifse ve fiyat stopa düştüyse kapat.
     # 2026-10-15 (madde 2): dolum iki fiyatın KÖTÜSÜ (min), gap iyimser yazılmaz.
+    # 2026-11-30: sürücü tükenişi katmanı (yalnız sıkı modda; shadow loglar).
+    mode = str(getattr(config, "AUTO_PAPER_EXIT_MODE", "legacy")).lower()
+    if mode in {"atr_tight", "shadow"}:
+        _mfe = float(trade.get("max_favorable_pct") or 0) or gross_pnl_pct
+        fired, detail = _decay_exit_signal(symbol, max(_mfe, gross_pnl_pct), current_price)
+        now_ts = time.time()
+        if now_ts - _DECAY_LOG_TS.get(symbol, 0) >= 60:
+            _DECAY_LOG_TS[symbol] = now_ts
+            logger.info("auto_paper %s: TÜKENİŞ %s | %s", symbol,
+                        "TETİK" if fired else "yok", detail)
+        if fired and mode == "atr_tight":
+            await _close_trade(trade_id, symbol,
+                               _settlement_input("decay_exit", current_price, current_price),
+                               now, "decay_exit")
+            return True
     if trailing_activated and current_trailing_stop > 0 and current_price <= current_trailing_stop:
         await _close_trade(trade_id, symbol,
                            _settlement_input("trailing_stop", current_price, current_trailing_stop),
