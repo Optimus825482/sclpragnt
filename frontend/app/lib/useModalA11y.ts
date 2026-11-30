@@ -54,10 +54,11 @@ const FOCUSABLE_SELECTOR = [
 export interface ModalA11y {
   /**
    * Konteyner (dialog gövdesi) ref'i — `tabIndex={-1}` ile birlikte kullanılır.
-   * React 18'in `useRef<HTMLElement | null>(null)` imzası `RefObject<T | null>` üretir;
-   * `useRef<HTMLElement>(null)` aynı tipi döndürür, bu yüzden ikisi de kabul edilir.
+   * React 19: `useRef<HTMLElement>(null)` artık `RefObject<HTMLElement | null>`
+   * döndürür (React 18'de `RefObject<HTMLElement>` idi), bu yüzden tip `| null`
+   * ile tanımlanır.
    */
-  ref: RefObject<HTMLElement>;
+  ref: RefObject<HTMLElement | null>;
   /** Konteyner üzerine bağlanacak Tab tuzağı işleyicisi. */
   onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
   /** `aria-label` / `aria-labelledby` kararı: `label` verilirse `aria-label` basar. */
