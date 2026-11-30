@@ -52,23 +52,72 @@ def api_key() -> str:
 KEY = None
 
 
+def _parquet_ok(path: Path) -> bool:
+    """Geçerli parquet mi? (PAR1 sihirli baytı + makul boyut)."""
+    try:
+        if path.stat().st_size < 1024:
+            return False
+        with path.open("rb") as fh:
+            return fh.read(4) == b"PAR1"
+    except OSError:
+        return False
+
+
 def fetch(date: str, hour: int, symbol: str, kind: str) -> Path | None:
-    """Saatlik parquet dosyasını diske önbellekleyerek indirir."""
+    """Saatlik parquet dosyasını diske önbellekleyerek indirir.
+
+    2026-11-30 (üretim): sağlayıcı bazen 0 bayt / hata gövdesi döndürüyor
+    ("404: Not Found", "Parquet magic bytes not found"). Bu yüzden indirme
+    **doğrulanır** (PAR1 sihirli baytı) ve atomik yazılır (geçici dosya + rename);
+    bozuk dosya önbellekte kalmaz. 404 kalıcıdır (o saatte veri yok).
+    """
     path = CACHE / f"{date}_{hour:02d}_{symbol}_{kind}.parquet"
-    if path.exists() and path.stat().st_size > 0:
-        return path
-    CACHE.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        if _parquet_ok(path):
+            return path
+        try:
+            path.unlink()
+        except OSError:
+            return None
+    try:
+        CACHE.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
     rel = f"binance_spot/{date}/{hour:02d}/{symbol}_{kind}.parquet"
     url = f"{BASE}/download?api_key={KEY}&file={urllib.parse.quote(rel)}"
-    try:
-        with urllib.request.urlopen(url, timeout=120) as r:
-            data = r.read()
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                data = r.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            if attempt == 1:
+                return None
+            time.sleep(1.0)
+            continue
+        except Exception:
+            if attempt == 1:
+                return None
+            time.sleep(1.0)
+            continue
+        if len(data) < 1024 or data[:4] != b"PAR1":
+            if attempt == 1:
+                return None
+            time.sleep(1.0)
+            continue
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(data)
+            tmp.replace(path)
+        except OSError:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
             return None
-        raise
-    path.write_bytes(data)
-    return path
+        return path
+    return None
 
 
 def minute_trades(path: Path) -> pd.DataFrame:
@@ -158,9 +207,15 @@ def features(symbol: str, start_ts: float, hours: int = 4) -> pd.DataFrame | Non
         tp = fetch(date, hour, symbol, "trades")
         if tp is None:
             continue
-        mt = minute_trades(tp)
+        try:
+            mt = minute_trades(tp)
+        except Exception:
+            continue
         op = fetch(date, hour, symbol, "orderbook")
-        md = minute_depth(op) if op else None
+        try:
+            md = minute_depth(op) if op else None
+        except Exception:
+            md = None
         if md is not None and not md.empty:
             mt = mt.join(md[["depth_imbalance", "depth_try"]], how="outer")
         frames.append(mt)
