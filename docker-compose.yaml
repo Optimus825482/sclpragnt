@@ -67,6 +67,14 @@ services:
       context: ./backend
     restart: unless-stopped
     stop_grace_period: 10s
+    # 2026-11-30 (gözlemlenebilirlik): Prometheus host'ta `--network host` ile
+    # çalışır ve `/metrics`'i BURADAN (loopback) scrape eder. Port YALNIZ
+    # 127.0.0.1'e yayınlanır → internete/gateway'e açılmaz, `metrics_allowed`
+    # kuralındaki "token yoksa sadece loopback" kuralıyla birebir uyumludur.
+    # Alternatif (nginx'e /metrics rotası + token) daha çok hareketli parça
+    # gerektirirdi: gateway yeniden derleme + gizli anahtar dağıtımı.
+    ports:
+      - "127.0.0.1:8004:8004"
     # #74: en yüksek tüketici — 309 sembollük evrende scanner + LLM + WS
     # yayıncısı aynı süreçte. 2G / 2 CPU.
     mem_limit: 2g
