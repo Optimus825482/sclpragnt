@@ -4388,6 +4388,21 @@ async def _execute_trailing_sell(state, price: float) -> dict:
     except Exception as exc:
         logger.warning("trailing %s: açık emirler okunamadı: %s", symbol_u, exc)
         orders = []
+    # İptal ÖNCESİ koruma parametreleri saklanır: satış başarısız olursa OCO
+    # geri kurulabilsin (aksi hâlde pozisyon KORUMASIZ kalırdı).
+    fallback_tp = 0.0
+    fallback_sl = 0.0
+    for order in orders or []:
+        for leg in (order.get("orderList") or [order]) if isinstance(order.get("orderList"), list) else [order]:
+            if not isinstance(leg, dict):
+                continue
+            otype = str(leg.get("type") or "").upper()
+            price = float(leg.get("price") or 0)
+            stop = float(leg.get("stopPrice") or leg.get("stop_price") or 0)
+            if otype in {"LIMIT_MAKER", "LIMIT", "TAKE_PROFIT_LIMIT"} and price > 0:
+                fallback_tp = max(fallback_tp, price)
+            if stop > 0:
+                fallback_sl = max(fallback_sl, stop)
     cancelled = []
     for order in orders or []:
         oid = order.get("orderId") or order.get("order_id")
@@ -4408,7 +4423,23 @@ async def _execute_trailing_sell(state, price: float) -> dict:
     qty = float(f"{qty:.8f}")
     if qty <= 0 or qty < min_qty:
         raise RuntimeError(f"satılabilir miktar yok (free={free}, min={min_qty})")
-    result = await asyncio.to_thread(place_market_sell, api_key, api_secret, symbol_u, qty, None, None)
+    try:
+        result = await asyncio.to_thread(place_market_sell, api_key, api_secret, symbol_u, qty, None, None)
+    except Exception as exc:
+        # OCO iptal edildi ama satış gitmedi → pozisyonu KORUMASIZ bırakma.
+        if fallback_tp > 0 and fallback_sl > 0:
+            try:
+                await asyncio.to_thread(place_oco_sell, api_key, api_secret, symbol_u, qty,
+                                        fallback_tp, fallback_sl)
+                logger.error("trailing %s: satış başarısız (%s) — OCO GERİ KURULDU (TP=%.8f SL=%.8f)",
+                             symbol_u, exc, fallback_tp, fallback_sl)
+            except Exception as oco_exc:
+                logger.critical("trailing %s: satış başarısız VE OCO geri kurulamadı — "
+                                "pozisyon korumasız! (%s / %s)", symbol_u, exc, oco_exc)
+        else:
+            logger.critical("trailing %s: satış başarısız ve geri kurulacak OCO yok "
+                            "(pozisyon zaten korumasızdı): %s", symbol_u, exc)
+        raise
     logger.warning("TRAILING TETIK %s: tepe=%.8f fiyat=%.8f giveback=%.1f%% qty=%.8f iptal=%s",
                    symbol_u, state.peak_price, price, state.giveback_pct, qty, cancelled)
     return {"symbol": symbol_u, "qty": qty, "cancelled": cancelled, "result": result}
