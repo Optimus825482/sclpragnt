@@ -4615,6 +4615,13 @@ _EXIT_SIGNAL_LATCH: dict[tuple[int, str], float] = {}
 # yazmadığını buraya bırakır; /api/hft/pipeline ve /api/diag/hft bunu gösterir.
 # (Canlı: gerçek hesapta açık pozisyon yokken sayaç 0 görünüyor ve sebebi
 #  loglarda INFO seviyesinde olduğu için LOG_LEVEL=warn'da hiç görünmüyordu.)
+# 2026-12-01: döngü 5 sn'ye indi. `_binance_positions_uncached` HER turda
+# bakiye + işlem geçmişi + fiyat çekiyor; 1-5 sn'de borsaya vurmamak için kısa
+# TTL önbellek (vars. 5 sn). Karar/fiyat tazeliğini etkilemez: fiyat zaten
+# pozisyon satırından gelir, sürücüler canlı okunur.
+_EXIT_SIGNAL_POS_CACHE: dict[int, tuple[float, dict]] = {}
+_EXIT_SIGNAL_PRUNE_TS: dict[str, float] = {"t": 0.0}
+
 _EXIT_SIGNAL_HEALTH: dict = {
     "tick": 0, "last_tick": None, "users": 0, "with_keys": 0,
     "holdings": 0, "candidates": 0, "logged": 0, "skip": "başlamadı",
@@ -4866,12 +4873,19 @@ async def exit_signal_loop():
                     logger.warning("exit_signal user=%s anahtar cozulemedi: %s", uid, exc)
                     continue
                 principal = {"username": user.get("username")}
-                try:
-                    pos = await _binance_positions_uncached(principal, uid, api_key, api_secret)
-                except Exception as exc:  # noqa: BLE001
-                    _hlt["reasons"].append(f"pozisyon okunamadı ({type(exc).__name__})")
-                    logger.warning("exit_signal user=%s pozisyon okunamadi: %s", uid, exc)
-                    continue
+                pos_ttl = float(getattr(config, "EXIT_SIGNAL_POS_TTL_SEC", 5.0))
+                onbellek = _EXIT_SIGNAL_POS_CACHE.get(uid)
+                if onbellek and (time.time() - onbellek[0]) < pos_ttl:
+                    pos = onbellek[1]          # taze: borsaya gitme
+                else:
+                    try:
+                        pos = await _binance_positions_uncached(principal, uid,
+                                                                api_key, api_secret)
+                        _EXIT_SIGNAL_POS_CACHE[uid] = (time.time(), pos)
+                    except Exception as exc:  # noqa: BLE001
+                        _hlt["reasons"].append(f"pozisyon okunamadı ({type(exc).__name__})")
+                        logger.warning("exit_signal user=%s pozisyon okunamadi: %s", uid, exc)
+                        continue
                 min_value = float(getattr(config, "EXIT_SIGNAL_MIN_VALUE_TRY", 50))
                 holdings = pos.get("holdings") or []
                 _hlt["holdings"] = int(_hlt.get("holdings") or 0) + len(holdings)
@@ -4949,6 +4963,23 @@ async def exit_signal_loop():
                 _hlt["skip"] = " · ".join(nedenler) if nedenler else "pozisyon yok"
             else:
                 _hlt["skip"] = ""
+            # Budama: 5 sn nabızla tablo büyümesin (vars. 14 gün).
+            if time.time() - float(_EXIT_SIGNAL_PRUNE_TS["t"]) > 3600:
+                _EXIT_SIGNAL_PRUNE_TS["t"] = time.time()
+                gun = int(getattr(config, "EXIT_SIGNAL_LOG_RETENTION_DAYS", 14))
+                if gun > 0:
+                    def _budama(conn):
+                        return conn.execute(
+                            "delete from exit_signal_log "
+                            "where ts < now() - (%s * interval '1 day')",
+                            (gun,)).rowcount
+                    try:
+                        silinen = await database._run_db(_budama)
+                        if silinen:
+                            logger.warning("exit_signal_log budama: %s satır silindi "
+                                           "(>%s gün)", silinen, gun)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("exit_signal_log budama atlandi: %s", exc)
             _EXIT_SIGNAL_HEALTH.update(_hlt)   # atomik yayın (tur bitti)
             await _exit_signal_followup()
         except Exception as exc:  # noqa: BLE001

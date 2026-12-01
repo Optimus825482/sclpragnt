@@ -1557,11 +1557,24 @@ class Config:
     # Boş string gelebilir (Coolify) → env_int toleranslı (2026-12-01 kesintisi).
     HFT_INLINE_INTERVAL_SEC = env_int("HFT_INLINE_INTERVAL_SEC", 45)
     EXIT_SIGNAL_ENABLED = os.getenv("EXIT_SIGNAL_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
-    EXIT_SIGNAL_INTERVAL_SEC = float(os.getenv("EXIT_SIGNAL_INTERVAL_SEC", "20"))
+    # 2026-12-01 (Erkan: "5 saniyede çok şey değişir"): döngü 20 sn'de bir
+    # çalıştığı için log aralığını düşürmek TEK BAŞINA yetmiyordu — veri yine
+    # 20 sn'lik oluyordu. Varsayılan 5 sn. Maliyet (ölçüm, 3 pozisyon):
+    #   5 sn → 51.840 satır/gün ≈ 13 MB/gün · 20 sn → 12.960 satır/gün ≈ 3 MB/gün
+    #   1 sn → 259.200 satır/gün ≈ 65 MB/gün (aylık ~1.9 GB) → önerilmez.
+    # Pozisyon sorgusu `EXIT_SIGNAL_POS_TTL_SEC` ile önbelleklenir.
+    EXIT_SIGNAL_INTERVAL_SEC = env_num("EXIT_SIGNAL_INTERVAL_SEC", 5.0)
     # Çok küçük bakiyeleri (toz) izleme: TRY değeri bu eşiğin altındaysa atlanır.
     EXIT_SIGNAL_MIN_VALUE_TRY = float(os.getenv("EXIT_SIGNAL_MIN_VALUE_TRY", "50"))
     # Aynı karar tekrar tekrar yazılmasın: karar değişmediyse bu sürede 1 kayıt.
-    EXIT_SIGNAL_LOG_EVERY_SEC = float(os.getenv("EXIT_SIGNAL_LOG_EVERY_SEC", "60"))
+    # Karar DEĞİŞİNCE her zaman loglanır; bu yalnız "aynı kararı" kaç sn'de bir
+    # tekrar yazacağıdır (nabız). 5 sn seçildi: panel akıcı, DB makul.
+    EXIT_SIGNAL_LOG_EVERY_SEC = env_num("EXIT_SIGNAL_LOG_EVERY_SEC", 5.0)
+    # Pozisyon (bakiye+işlem geçmişi) önbelleği — döngü 5 sn'ye indiği için
+    # HER turda borsaya gitmemek adına. Fiyat/karar tazeliğini etkilemez.
+    EXIT_SIGNAL_POS_TTL_SEC = env_num("EXIT_SIGNAL_POS_TTL_SEC", 5.0)
+    # exit_signal_log budama (gün). 5 sn nabızla ~13 MB/gün → 14 gün ≈ 180 MB.
+    EXIT_SIGNAL_LOG_RETENTION_DAYS = env_int("EXIT_SIGNAL_LOG_RETENTION_DAYS", 14)
     # 2026-12-01 (ölçüm, NILTRY son 100 dk): "0,5×ATR anında" kuralı **18 karar
     # değişimi** üretiyordu (gürültüde ÇIK/TUT zıplaması). Eşik tabanı + ısrar +
     # kilit ile **1** değişime indi. KISMI (yarısını sat) kaldırıldı: TUT / ÇIK.
