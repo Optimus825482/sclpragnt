@@ -105,8 +105,8 @@ def test_vwap_backfill_emir_defterini_atlar():
     assert 'if want_orderbook else None' in hf
 
     w = (KOK / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
-    assert 'detail_isim != "vwap-backfill"' in w
-    assert "want_orderbook=" in w
+    assert 'is_vwap = detail_isim == "vwap-backfill"' in w
+    assert "want_orderbook=not is_vwap" in w
 
 
 class _HealConn:
