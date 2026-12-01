@@ -86,7 +86,16 @@ def stall_state(symbol: str, bars: int = 20) -> dict:
     trs = [max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
            for i in range(1, len(k))]
     atr = statistics.mean(trs[-14:]) if len(trs) >= 14 else statistics.mean(trs or [0])
+    # 2026-12-01 (ölçüm, 382 olay / 10 sembol): 60 dk VWAP'ın ALTINDA olmak
+    # tepe riskini ayırt eden 2. en güçlü gösterge (Youden J +0.32, yarıya
+    # bölmede +0.36/+0.28). CVD büyüklüğü ise J ~0.01 (işe yaramıyor).
+    qv = [float(x[7]) for x in k]
+    qv_top = sum(qv) or 1.0
+    vwap60 = sum(float(x[4]) * float(x[7]) for x in k) / qv_top
+    son = closes[-1] if closes else 0.0
+    vwap_dist = ((son - vwap60) / vwap60 * 100.0) if vwap60 else 0.0
     return {"high5": max(highs[-5:]), "high_prev": max(highs[:-5]) if len(highs) > 5 else max(highs),
+            "vwap60": vwap60, "vwap_dist": vwap_dist,
             "stall": max(highs[-5:]) < max(highs[:-5]) if len(highs) > 5 else False,
             "vol_last5": statistics.mean(vols[-5:]), "vol_prev": statistics.mean(vols[:-5]) if len(vols) > 5 else statistics.mean(vols),
             "atr": atr, "high_15m": max(highs[-15:]) if len(highs) >= 15 else max(highs)}
@@ -337,6 +346,10 @@ def _compact(r: dict, sym: str, show_pnl: bool) -> str:
         (f"oran {f['ratio']:.2f}" if f["ratio"] is not None else "oran -"),
         f"buyuk {f['big_buy']:,.0f}/{f['big_sell']:,.0f}",
         (_color("DURAKLAMA", "YELLOW") if s["stall"] else "trend"),
+        # VWAP60 mesafesi: negatif = fiyat 60 dk ortalamasının ALTINDA (yapı bozuk)
+        ("vwap60 "
+         + _color(f"{s.get('vwap_dist', 0.0):+.2f}%",
+                  "RED" if s.get("vwap_dist", 0.0) < -0.96 else "GREEN")),
     ]
     return "  ".join(parts) + "  → " + _color(karar, tag) + _color(f" ({gerekce})", "DIM")
 
