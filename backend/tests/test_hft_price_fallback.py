@@ -103,7 +103,8 @@ def test_vwap_backfill_artik_parquet_indirmez():
     tamamen atlanır, fiyat Binance TR kline'ından alınır."""
     w = (KOK / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
     assert 'is_vwap = detail_isim == "vwap-backfill"' in w
-    assert "kline_backfill.backfill_symbol" in w
+    assert "kline_backfill.fetch_range" in w
+    assert "kline_backfill.store_candles" in w
     assert "skip_ingest=is_vwap" in w
 
 
