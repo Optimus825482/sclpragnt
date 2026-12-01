@@ -4141,7 +4141,7 @@ _POSITIONS_TTL_SEC = 3.0
 # 2026-12-01 ÖLÇÜM: 60 sn çok kısaydı — toz (dust) varlıklar için her dakika
 # yeniden işlem geçmişi sorgulanıyordu (/open/v1/orders/trades 5 dk'da 260 çağrı,
 # önbellek isabet oranı %0). 300 sn, pozitif sonuç önbelleğiyle aynı seviye.
-_COST_NEGATIVE_TTL_SEC = env_num("BINANCE_COST_NEGATIVE_TTL_SEC", 300.0)
+_COST_NEGATIVE_TTL_SEC = env_num("BINANCE_COST_NEGATIVE_TTL_SEC", 120.0)
 #: Bu TRY değerinin altındaki varlıklar için işlem geçmişi HİÇ sorgulanmaz.
 #: Panelde zaten "50 TL altını gizle" var; toz bakiyeler için geçmiş taraması
 #: ağırlık bütçesini boşa harcıyordu. 0 = kapalı (eski davranış).
