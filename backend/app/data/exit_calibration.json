@@ -62,5 +62,17 @@
         "j": 0.172
       }
     ]
+  },
+  "EULTRY": {
+    "n_tops": 64,
+    "window": "+2%/-1%",
+    "note": "hicbir surucu ayirt etmedi (J<=0.034) -> yalniz fiyat tabanli cikis",
+    "drivers": []
+  },
+  "NILTRY": {
+    "n_tops": 298,
+    "window": "+2%/-1%",
+    "note": "298 tepede hicbir surucu ayirt etmedi (en iyi J +0.077) -> yalniz fiyat",
+    "drivers": []
   }
 }

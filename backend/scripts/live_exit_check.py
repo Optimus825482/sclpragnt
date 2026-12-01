@@ -253,7 +253,8 @@ def cal_score(r: dict, profile: dict) -> tuple[int, int, list[str]]:
         if float(v) < float(dr["threshold"]):
             broken += 1
             names.append(f"{dr['name']}<{dr['threshold']:g}")
-    need = max(1, (len(drivers) + 1) // 2)
+    # Sürücü YOK ise (EULTRY/NILTRY ölçümü): karar yalnız fiyat tabanlı olsun.
+    need = 0 if not drivers else max(1, (len(drivers) + 1) // 2)
     return broken, need, names
 
 
