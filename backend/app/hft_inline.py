@@ -330,6 +330,9 @@ def calibrate(conn, symbol: str, t0: float, t1: float) -> dict | None:
         (symbol, int(t0) // 60, int(t1) // 60)):
         ft[int(m)] = (imb, cvd, br, bn)
     if len(px) < 400 or len(ft) < 400:
+        logger.info(
+            "hft worker: %s icin davranis verisi az (1m mum=%s, hft dk=%s) — "
+            "fiyat verisi yoksa etiketleme yapilamaz", symbol, len(px), len(ft))
         return None
 
     best = None
@@ -411,6 +414,9 @@ def behavior_profile(conn, symbol: str, t0: float, t1: float) -> dict | None:
         (symbol, int(t0) // 60, int(t1) // 60)):
         ft[int(m)] = (imb, cvd, br, bn, qv)
     if len(px) < 400 or len(ft) < 400:
+        logger.info(
+            "hft worker: %s icin davranis verisi az (1m mum=%s, hft dk=%s) — "
+            "fiyat verisi yoksa etiketleme yapilamaz", symbol, len(px), len(ft))
         return None
     events = hft_labeling.detect_events(px, ft)
     return hft_labeling.build_behavior_profile(events)
@@ -454,6 +460,26 @@ def heal_behavior_conn(conn, max_symbols: int = 1) -> list[str]:
            where p.behavior is null
            group by f.symbol having count(*) >= 600
            order by count(*) desc limit %s""", (max_symbols,)).fetchall()
+    if not rows:
+        # 2026-12-01: sessiz kalınca "neden 0 sembol hazır" cevaplanamıyordu.
+        try:
+            veri = conn.execute(
+                "select count(distinct symbol) from hft_minute_features").fetchone()[0]
+            yeterli = conn.execute(
+                """select count(*) from (select symbol from hft_minute_features
+                   group by symbol having count(*) >= 600) t""").fetchone()[0]
+            prof = conn.execute(
+                "select count(*), count(behavior) from exit_calibration_profiles").fetchone()
+            mum = conn.execute(
+                """select count(distinct symbol) from historical_candles
+                   where timeframe='1m'""").fetchone()[0]
+            logger.info(
+                "hft worker: davranis adayi YOK | hft veri sembolu=%s · >=600dk=%s · "
+                "profil=%s (behavior dolu=%s) · 1m mum sembolu=%s",
+                veri, yeterli, prof[0], prof[1], mum)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("hft worker teshis hatasi: %s", exc)
+        return []
     done: list[str] = []
     for sym, n in rows:
         t1 = time.time()
