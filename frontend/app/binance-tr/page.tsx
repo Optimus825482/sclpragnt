@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { API_BASE, apiRequest, getJSON } from "../lib/api";
 import { localDateInput } from "../lib/format";
+import ExitSignalFeed from "./ExitSignalFeed";
 import { subscribeTopic, useLiveMessages } from "../lib/liveSocket";
 import { commissionPct, netOpenPnlPct, netOpenPnlTry } from "../lib/pnl";
 import { useAuth } from "../lib/auth";
@@ -1439,6 +1440,11 @@ function BinanceTrPageInner() {
           </div>
 
           <div className="mt-4 max-w-sm"><FeeModeCard /></div>
+
+          {/* ÇIKIŞ SİNYALİ AKIŞI — pozisyon varken yukarı akan canlı kararlar */}
+          <div className="mt-4">
+            <ExitSignalFeed />
+          </div>
 
           {/* SEKME NAVİGASYONU */}
           <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-b border-bunker-700 pb-2">

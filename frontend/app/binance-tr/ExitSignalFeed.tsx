@@ -1,0 +1,212 @@
+"use client";
+
+/**
+ * Çıkış Sinyali Akışı — yukarı doğru akan canlı pencere.
+ *
+ * NEDEN: kullanıcı gerçek hesabında pozisyon açtığında, çıkış kararlarını
+ * (TUT / KISMİ / ÇIK) anlık görmek ve bu kararların KAYDINI tutmak istiyor.
+ * Kararlar sunucuda `exit_signal_log` tablosuna yazılıyor (main.py
+ * exit_signal_loop); bu bileşen onları 5 sn'de bir okur.
+ *
+ * UI kararları (Emil Kowalski design-eng):
+ *  - Akış yönü: yeni kayıt ALTTA doğar, eskiler YUKARI kayar (sohbet/terminal hissi).
+ *  - Giriş animasyonu: translateY(6px) + opacity, 180ms ease-out; scale(0) YOK.
+ *  - Sadece transform/opacity animate edilir (composite-only, jank yok).
+ *  - `prefers-reduced-motion` açıksa animasyon kapanır.
+ *  - Renk: TUT yeşil · KISMİ amber · ÇIK kırmızı; skor aynı ölçekte.
+ */
+
+import { useEffect, useRef, useState } from "react";
+import { API_BASE, apiRequest } from "../lib/api";
+
+export type ExitSignal = {
+  id: number;
+  symbol: string;
+  ts: string;
+  price: number | null;
+  pnl_pct: number | null;
+  dd_pct: number | null;
+  decision: "TUT" | "KISMI" | "CIK" | string;
+  reason: string | null;
+  score: number | null;
+  need: number | null;
+  depth_imbalance: number | null;
+  cvd: number | null;
+  buy_ratio: number | null;
+  outcome: string | null;
+  followup_pct: number | null;
+  profile_source: string | null;
+};
+
+const DECISION_STYLE: Record<string, { chip: string; dot: string; label: string }> = {
+  TUT: { chip: "border-neon-green/40 bg-neon-green/10 text-neon-green", dot: "bg-neon-green", label: "TUT" },
+  KISMI: { chip: "border-amber-400/40 bg-amber-400/10 text-amber-300", dot: "bg-amber-400", label: "KISMİ" },
+  CIK: { chip: "border-neon-red/40 bg-neon-red/10 text-neon-red", dot: "bg-neon-red", label: "ÇIK" },
+};
+
+const OUTCOME_LABEL: Record<string, string> = {
+  dogru: "✓ doğru çıkış",
+  erken: "✗ erken çıktı",
+  notr: "~ nötr",
+  tut_dogru: "✓ tut doğru",
+  tut_gec: "✗ geç kaldı",
+};
+
+function fmtTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "--:--";
+  return d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function fmtCompact(v: number | null): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return "-";
+  const abs = Math.abs(v);
+  if (abs >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${(v / 1_000).toFixed(0)}k`;
+  return v.toFixed(0);
+}
+
+export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string; limit?: number }) {
+  const [signals, setSignals] = useState<ExitSignal[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [lastAt, setLastAt] = useState<number>(0);
+  const seen = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const qs = new URLSearchParams({ limit: String(limit) });
+        if (symbol) qs.set("symbol", symbol);
+        const r = await apiRequest(`${API_BASE}/api/binance/exit-signals?${qs.toString()}`, { cache: "no-store" });
+        if (!r.ok) throw new Error(String(r.status));
+        const data = (await r.json()) as { signals?: ExitSignal[] };
+        const rows = (data.signals || []).slice().reverse(); // eski → yeni (üstten alta)
+        if (!alive) return;
+        setSignals(rows);
+        setError(null);
+        setLastAt(Date.now());
+      } catch (e) {
+        if (alive) setError("Sinyal akışı alınamadı");
+      }
+    };
+    load();
+    const t = setInterval(load, 5000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [symbol, limit]);
+
+  const isNew = (id: number) => !seen.current.has(id);
+
+  useEffect(() => {
+    signals.forEach((s) => seen.current.add(s.id));
+  }, [signals]);
+
+  return (
+    <section className="card overflow-hidden border-bunker-700/60">
+      <header className="flex items-center justify-between gap-2 border-b border-bunker-800 px-3 py-2">
+        <div className="flex items-center gap-2">
+          <span className="relative flex h-2 w-2">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400/60" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-cyan-400" />
+          </span>
+          <h3 className="text-xs font-semibold tracking-wide text-bunker-100">ÇIKIŞ SİNYALLERİ</h3>
+          {symbol ? <span className="font-mono text-[10px] text-cyan-300">{symbol}</span> : null}
+        </div>
+        <span className="font-mono text-[10px] text-bunker-muted">
+          {error ? <span className="text-neon-red">{error}</span> : lastAt ? "canlı · 5sn" : "yükleniyor"}
+        </span>
+      </header>
+
+      <div
+        className="flex h-[240px] flex-col justify-end gap-1 overflow-hidden px-2 py-2"
+        style={{ maskImage: "linear-gradient(to bottom, transparent 0, black 28px, black 100%)", WebkitMaskImage: "linear-gradient(to bottom, transparent 0, black 28px, black 100%)" }}
+      >
+        {signals.length === 0 ? (
+          <p className="px-2 pb-2 text-[11px] text-bunker-muted">
+            Pozisyon açtığında kararlar burada yukarı doğru akacak.
+          </p>
+        ) : (
+          signals.map((s) => {
+            const style = DECISION_STYLE[s.decision] || DECISION_STYLE.TUT;
+            const fresh = isNew(s.id);
+            return (
+              <div
+                key={s.id}
+                className="exit-feed-row flex shrink-0 items-center gap-2 rounded-md border border-transparent px-2 py-1 font-mono text-[11px] hover:border-bunker-700/60 hover:bg-bunker-900/60"
+                data-fresh={fresh ? "1" : "0"}
+              >
+                <span className="w-14 shrink-0 text-bunker-muted">{fmtTime(s.ts)}</span>
+                <span className={`flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${style.chip}`}>
+                  <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
+                  {style.label}
+                </span>
+                <span className="shrink-0 text-bunker-100">{s.price ? s.price.toFixed(4) : "-"}</span>
+                <span
+                  className={`w-12 shrink-0 text-right ${
+                    (s.pnl_pct ?? 0) > 0 ? "text-neon-green" : (s.pnl_pct ?? 0) < 0 ? "text-neon-red" : "text-bunker-muted"
+                  }`}
+                >
+                  {s.pnl_pct === null || s.pnl_pct === undefined ? "" : `${s.pnl_pct > 0 ? "+" : ""}${s.pnl_pct.toFixed(2)}%`}
+                </span>
+                <span className="w-14 shrink-0 text-right text-bunker-muted">
+                  {s.score ?? 0}/{s.need ?? 0}
+                </span>
+                <span className="w-16 shrink-0 text-right text-bunker-muted">
+                  şd {fmtCompact(s.cvd)}
+                </span>
+                <span className="w-14 shrink-0 text-right text-bunker-muted">
+                  {s.depth_imbalance === null || s.depth_imbalance === undefined
+                    ? "-"
+                    : s.depth_imbalance.toFixed(2)}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-bunker-muted" title={s.reason || ""}>
+                  {s.reason || ""}
+                </span>
+                {s.outcome && s.outcome !== "-" ? (
+                  <span
+                    className={`shrink-0 text-[10px] ${
+                      s.outcome.startsWith("dogru") || s.outcome.startsWith("tut_dogru")
+                        ? "text-neon-green"
+                        : s.outcome.startsWith("erken") || s.outcome.startsWith("tut_gec")
+                          ? "text-neon-red"
+                          : "text-bunker-muted"
+                    }`}
+                  >
+                    {OUTCOME_LABEL[s.outcome] || s.outcome}
+                    {s.followup_pct !== null && s.followup_pct !== undefined
+                      ? ` ${s.followup_pct > 0 ? "+" : ""}${s.followup_pct.toFixed(1)}%`
+                      : ""}
+                  </span>
+                ) : null}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <style jsx>{`
+        .exit-feed-row[data-fresh="1"] {
+          animation: exitFeedIn 180ms cubic-bezier(0.23, 1, 0.32, 1);
+        }
+        @keyframes exitFeedIn {
+          from {
+            opacity: 0;
+            transform: translateY(6px);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .exit-feed-row[data-fresh="1"] {
+            animation: none;
+          }
+        }
+      `}</style>
+    </section>
+  );
+}
