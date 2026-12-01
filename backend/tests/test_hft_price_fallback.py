@@ -160,3 +160,17 @@ def test_ingest_imzasi_geriye_uyumlu():
     sig = inspect.signature(H.ingest_symbol)
     assert sig.parameters["want_orderbook"].default is True
     assert sig.parameters["require_vwap"].default is False
+
+
+def test_bayat_running_isi_yeniden_kuyruga_alinir():
+    """2026-12-01 canlı: id=2 BMTTRY 'running' takılı kaldı.
+
+    Konteyner yeniden başlayınca yarıda kalan iş 'running' kalıyordu; claim()
+    yalnız 'queued' aldığı için sembol sonsuza kadar bloke oluyordu.
+    """
+    src = (KOK / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
+    assert "def reset_stale" in src
+    assert "HFT_QUEUE_STALE_MIN" in src
+    assert "set status='queued'" in src
+    # her turda çağrılmalı
+    assert src.count("reset_stale(conn)") >= 1

@@ -97,6 +97,32 @@ def ensure_schema(conn) -> None:
         logger.warning("hft_worker: sema hazirlanamadi: %s", exc)
 
 
+#: Bu süreden uzun süre 'running' kalan iş bayat sayılır ve yeniden kuyruğa girer.
+#: NEDEN (2026-12-01): konteyner yeniden başlayınca yarıda kalan iş 'running'
+#: kalıyordu; claim() yalnız 'queued' aldığı için sembol SONSUZA KADAR bloke
+#: oluyordu (canlı: id=2 BMTTRY running — hiç ilerlemedi).
+QUEUE_STALE_MIN = int(os.getenv("HFT_QUEUE_STALE_MIN", "30"))
+
+
+def reset_stale(conn) -> int:
+    """Bayat 'running' işleri yeniden kuyruğa al."""
+    try:
+        cur = conn.execute(
+            """update hft_backfill_queue
+               set status='queued', detail='bayat-is-yeniden-kuyruk', updated_at=now()
+               where status='running'
+                 and updated_at < now() - (%s || ' minutes')::interval
+               returning id, symbol""", (QUEUE_STALE_MIN,)).fetchall()
+        conn.commit()
+        for row in cur or []:
+            logger.warning("hft_worker: bayat is yeniden kuyruga alindi - id=%s %s", row[0], row[1])
+        return len(cur or [])
+    except Exception as exc:  # noqa: BLE001
+        conn.rollback()
+        logger.debug("bayat is temizligi atlandi: %s", exc)
+        return 0
+
+
 def claim(conn):
     """Kuyruktan bir iş al (atomik: queued → running)."""
     row = conn.execute(
@@ -206,6 +232,7 @@ def main() -> None:
             with connect() as conn:
                 if turns == 0:
                     ensure_schema(conn)
+                reset_stale(conn)
                 busy = run_once(conn, args.interval)
         except Exception as exc:  # noqa: BLE001
             logger.warning("hft_worker turu basarisiz: %s: %s", type(exc).__name__, exc)
