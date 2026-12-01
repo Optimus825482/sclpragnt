@@ -83,3 +83,23 @@ def test_skip_nedenleri_toplanir_son_kullanici_ezmez():
 def test_diag_toz_ve_en_buyuk_deger_yayinlanir():
     d = (KOK / "app" / "routers" / "_diag.py").read_text(encoding="utf-8")
     assert '"max_value_try"' in d and '"dust"' in d
+
+
+def test_saglik_tur_sonunda_atomik_yayinlanir():
+    """Canlı: tur SÜRERKEN okunan sağlık YARIM durum gösteriyordu
+    (holdings 84 iken skip "pozisyon yok"). Artık yerel kopya + tek update."""
+    m = (KOK / "app" / "main.py").read_text(encoding="utf-8")
+    i = m.index("async def exit_signal_loop")
+    blok = m[i:i + 12000]
+    assert "_hlt = dict(_EXIT_SIGNAL_HEALTH)" in blok
+    assert '_EXIT_SIGNAL_HEALTH.update(_hlt)' in blok
+    # update, tur sonunda (followup'tan hemen once) olmali
+    assert blok.index('_EXIT_SIGNAL_HEALTH.update(_hlt)') < blok.index('await _exit_signal_followup()')
+
+
+def test_esik_yoksa_none_yazilmaz():
+    """Bazı sembollerde best_retreat_pct None → "tepe %None" görünüyordu."""
+    h = (KOK / "app" / "hft_inline.py").read_text(encoding="utf-8")
+    assert "esik is not None else 'yok'" in h
+    assert "tepe is not None else '-'" in h
+    assert 'tepe %{behave.get(\'base_tepe_orani\')}' not in h

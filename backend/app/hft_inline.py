@@ -555,10 +555,15 @@ def process_row(conn, symbol: str, t0: float, t1: float,
         behave = behavior_profile(conn, symbol, t0, t1)
         if behave:
             save_behavior_only(conn, symbol, behave)
+            tepe = behave.get("base_tepe_orani")
+            esik = behave.get("best_retreat_pct")
+            # 2026-12-01: eşik None dönebilir ("hiçbir eşikte tutmak kaybettirmiyor")
+            # → "tepe %None" yerine okunur metin.
             return "done", (
-                f"sürücü yok · davranış: tepe %{behave.get('base_tepe_orani')} · "
-                f"eşik %{behave.get('best_retreat_pct')} · {behave.get('events')} olay "
-                f"(saat={written}, satir={rows})")
+                f"sürücü yok · davranış: tepe "
+                f"{('%' + str(round(tepe, 1))) if tepe is not None else '-'} · "
+                f"eşik {('%' + str(round(esik, 1))) if esik is not None else 'yok'} · "
+                f"{behave.get('events') or 0} olay (saat={written}, satir={rows})")
         # 2026-12-01 (canlı: 17 `error` satırı): fiyat VAR ama etiketlenecek
         # olay (≥%2 yükseliş + geri çekilme) YOKSA bu bir HATA değil, ölçülmüş
         # bir sonuçtur ("bu sembolde tepe/düzeltme olayı oluşmadı"). `error`

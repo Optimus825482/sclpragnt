@@ -4805,7 +4805,10 @@ async def exit_signal_loop():
         try:
             metrics.beat("exit_signal_loop")
             users = await database.list_users()
-            _hlt = _EXIT_SIGNAL_HEALTH
+            # 2026-12-01: tur SÜRERKEN gelen HTTP okuması YARIM durum görüyordu
+            # (canlı: holdings 84 iken skip "pozisyon yok"). Artık tur boyunca
+            # YEREL kopya güncellenir, tur sonunda tek hamlede yayınlanır.
+            _hlt = dict(_EXIT_SIGNAL_HEALTH)
             _hlt["tick"] = int(_hlt.get("tick") or 0) + 1
             _hlt["last_tick"] = time.time()
             _hlt["users"] = len(users)
@@ -4927,6 +4930,7 @@ async def exit_signal_loop():
                 _hlt["skip"] = " · ".join(nedenler) if nedenler else "pozisyon yok"
             else:
                 _hlt["skip"] = ""
+            _EXIT_SIGNAL_HEALTH.update(_hlt)   # atomik yayın (tur bitti)
             await _exit_signal_followup()
         except Exception as exc:  # noqa: BLE001
             logger.warning("exit_signal_loop hata: %s", exc)
