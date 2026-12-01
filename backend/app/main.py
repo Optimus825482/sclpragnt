@@ -3540,7 +3540,14 @@ async def binance_account(request: Request):
 _POSITIONS_TTL_SEC = 3.0
 # Maliyeti bulunamayan varlık (işlem geçmişi yok / geçici hata) için kısa TTL:
 # 300 sn boyunca "Giriş: —" kalmasın, ama her istekte N+1 de olmasın.
-_COST_NEGATIVE_TTL_SEC = 60.0
+# 2026-12-01 ÖLÇÜM: 60 sn çok kısaydı — toz (dust) varlıklar için her dakika
+# yeniden işlem geçmişi sorgulanıyordu (/open/v1/orders/trades 5 dk'da 260 çağrı,
+# önbellek isabet oranı %0). 300 sn, pozitif sonuç önbelleğiyle aynı seviye.
+_COST_NEGATIVE_TTL_SEC = float(os.getenv("BINANCE_COST_NEGATIVE_TTL_SEC", "300"))
+#: Bu TRY değerinin altındaki varlıklar için işlem geçmişi HİÇ sorgulanmaz.
+#: Panelde zaten "50 TL altını gizle" var; toz bakiyeler için geçmiş taraması
+#: ağırlık bütçesini boşa harcıyordu. 0 = kapalı (eski davranış).
+_COST_DUST_SKIP_TRY = float(os.getenv("BINANCE_COST_DUST_SKIP_TRY", "25"))
 # 2026-10-18 (Binance TR sayfası geç yükleniyor): TTL dolduktan sonra en çok bu kadar saniye "bayat" yanıt
 # HEMEN döner ve arka planda tek-uçuş tazeleme başlar (stale-while-revalidate). Emir/dolum sonrası
 # `_invalidate_positions_cache` kaydı düşürdüğü ve bakiye cache kimliği değiştiği için bayat yanıt
@@ -3720,9 +3727,20 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
     _cost_sem = asyncio.Semaphore(5)
     usdt_box = {"usdt_try": 0.0}
 
+    # Varlık başına TRY değeri (toz filtresi için) — fiyat adımından ÖNCE yok;
+    # bu yüzden toz kontrolü _prices_then_costs içindeki değerle yapılır.
+    price_map: dict[str, float] = {}
+
     async def _cost_for(h: dict):
         if h["asset"] == "TRY":
             return None
+        if _COST_DUST_SKIP_TRY > 0:
+            # Toz varlık: geçmiş sorgusu yapmadan "maliyet yok" dön ve uzun süre önbelle.
+            px = price_map.get(f"{h['asset']}TRY") or price_map.get(f"{h['asset']}USDT") or 0.0
+            if px > 0 and float(h.get("total") or 0) * float(px) < _COST_DUST_SKIP_TRY:
+                info = {"avg_price": None, "quote": "TRY", "dust_skipped": True}
+                _binance_cost_cache[(user_id, h["asset"])] = (now_ts + _COST_NEGATIVE_TTL_SEC, info)
+                return info
         sym = h.get("_cost_symbol") or f"{h['asset']}TRY"
         async with _cost_sem:
             try:
@@ -3741,6 +3759,7 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
         # Maliyet, fiyat adımının seçtiği çifte (TRY/USDT) ve USDTTRY kuruna bağlı → zincir;
         # açık emir sorgusu bu zincirle PARALEL koşar (2026-10-18).
         price_by_symbol = await _prices_for_symbols(candidates, warn=True)
+        price_map.update({str(k).upper(): float(v or 0.0) for k, v in price_by_symbol.items()})
         usdt_try = price_by_symbol.get("USDTTRY", 0.0)
         usdt_box["usdt_try"] = usdt_try
         for h in held:

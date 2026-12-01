@@ -1722,6 +1722,8 @@ _HISTORY_LOCK = threading.Lock()
 _HISTORY_MAX_KEYS = 400
 #: Önbellek isabet/ıska sayacı — düzeltmenin işe yaradığını ÖLÇMEK için.
 _HISTORY_STATS = {"hits": 0, "misses": 0}
+#: Teşhis: son sorguların parametreleri (neden 250 ayrı anahtar oluşuyor?)
+_HISTORY_SAMPLE: list[dict] = []
 
 
 def _history_key(api_key: str, symbol: str, start_time, end_time, limit, offset) -> tuple:
@@ -1749,6 +1751,13 @@ def _history_cache_put(key: tuple, rows: list[dict]) -> None:
     if REST_TRADES_CACHE_SEC <= 0:
         return
     _HISTORY_STATS["misses"] += 1
+    try:
+        tag, sym, start, end, limit, offset = key
+        _HISTORY_SAMPLE.append({"symbol": sym, "start": start, "end": end,
+                               "limit": limit, "offset": offset, "tag": tag[-4:]})
+        del _HISTORY_SAMPLE[:-12]
+    except Exception:  # noqa: BLE001
+        pass
     with _HISTORY_LOCK:
         if len(_HISTORY_CACHE) >= _HISTORY_MAX_KEYS:
             _HISTORY_CACHE.clear()   # basit ve öngörülebilir tahliye
@@ -1759,6 +1768,7 @@ def clear_history_cache() -> None:
     with _HISTORY_LOCK:
         _HISTORY_CACHE.clear()
         _HISTORY_STATS.update({"hits": 0, "misses": 0})
+        _HISTORY_SAMPLE.clear()
 
 
 def history_cache_stats() -> dict:
@@ -1767,10 +1777,16 @@ def history_cache_stats() -> dict:
         hits = int(_HISTORY_STATS["hits"])
         misses = int(_HISTORY_STATS["misses"])
         size = len(_HISTORY_CACHE)
+        sample = [dict(x) for x in _HISTORY_SAMPLE[-8:]]
+        by_symbol: dict[str, int] = {}
+        for x in _HISTORY_SAMPLE:
+            by_symbol[str(x.get("symbol"))] = by_symbol.get(str(x.get("symbol")), 0) + 1
     total = hits + misses
     return {"hits": hits, "misses": misses, "keys": size,
             "hit_rate": round(100.0 * hits / total, 1) if total else None,
-            "ttl_sec": REST_TRADES_CACHE_SEC}
+            "ttl_sec": REST_TRADES_CACHE_SEC,
+            "sample": sample,
+            "by_symbol": dict(sorted(by_symbol.items(), key=lambda kv: kv[1], reverse=True)[:10])}
 
 
 def get_trade_history(api_key: str, api_secret: str, symbol: str,

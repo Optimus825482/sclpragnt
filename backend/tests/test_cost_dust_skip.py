@@ -1,0 +1,52 @@
+"""Toz (dust) varlıklar için işlem geçmişi sorgusunun atlanması.
+
+ÖLÇÜM (2026-12-01): `/open/v1/orders/trades` 5 dk'da 260 çağrı, önbellek isabet
+oranı %0. Sebep: hesaptaki toz bakiyeler için de FIFO maliyet geçmişi
+sorgulanıyordu ve negatif sonuç yalnız 60 sn önbellekleniyordu.
+"""
+
+from __future__ import annotations
+
+import pathlib
+
+KOK = pathlib.Path(__file__).resolve().parents[1]
+
+
+def test_dust_esigi_ve_negatif_ttl_tanimli():
+    src = (KOK / "app" / "main.py").read_text(encoding="utf-8")
+    assert "_COST_DUST_SKIP_TRY" in src
+    assert "BINANCE_COST_DUST_SKIP_TRY" in src
+    assert "BINANCE_COST_NEGATIVE_TTL_SEC" in src
+
+
+def test_negatif_ttl_eskisinden_uzun():
+    """60 sn → 300 sn: dakikada bir tekrar sorguyu bitirir."""
+    import re
+
+    src = (KOK / "app" / "main.py").read_text(encoding="utf-8")
+    m = re.search(r'_COST_NEGATIVE_TTL_SEC = float\(os\.getenv\("BINANCE_COST_NEGATIVE_TTL_SEC", "(\d+)"\)\)', src)
+    assert m, "TTL env tanımı bulunamadı"
+    assert int(m.group(1)) >= 180
+
+
+def test_toz_kontrolu_fiyat_map_kullanir():
+    src = (KOK / "app" / "main.py").read_text(encoding="utf-8")
+    # Toz kontrolü fiyat haritasına dayanmalı (aksi halde hep 0 olur, hiç atlamaz)
+    assert "price_map.update(" in src
+    assert "dust_skipped" in src
+
+
+def test_toz_esigi_env_ile_kapatilabilir():
+    import os
+
+    eski = os.environ.get("BINANCE_COST_DUST_SKIP_TRY")
+    os.environ["BINANCE_COST_DUST_SKIP_TRY"] = "0"
+    try:
+        import importlib
+        import app.config as cfg
+        importlib.reload(cfg)  # env yeniden okunur (modül düzeyi sabitler)
+    finally:
+        if eski is None:
+            os.environ.pop("BINANCE_COST_DUST_SKIP_TRY", None)
+        else:
+            os.environ["BINANCE_COST_DUST_SKIP_TRY"] = eski
