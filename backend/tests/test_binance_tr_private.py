@@ -724,7 +724,7 @@ def test_throttle_private_request_sleeps_on_high_weight():
     btp._used_weight_1m = 1000
     btp._weight_reported_at = time.time()
     with mock.patch.object(btp.time, "sleep") as sleeper:
-        btp._throttle_private_request()
+        btp._throttle_private_request("/open/v1/orders/cancel")
     assert sleeper.called
     # Cleanup
     btp._used_weight_1m = 0

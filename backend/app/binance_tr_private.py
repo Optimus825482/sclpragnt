@@ -13,6 +13,7 @@ emir göndermeyin; alış/çekim/acil emir yoktur.
 import hashlib
 import hmac
 import json
+import os
 import logging
 import math
 import random
@@ -37,8 +38,12 @@ REST_TIMEOUT_SEC = 15
 RECV_WINDOW_MS = 10000
 
 # Binance TR resmi dokümantasyonu: IP başına 1 dakikada 1200 request weight sınırı.
-REST_MAX_WEIGHT_1M = 1200
-REST_WEIGHT_SOFT_LIMIT = 950  # 950'ye ulaşınca proaktif bekleme
+REST_MAX_WEIGHT_1M = int(os.getenv("REST_MAX_WEIGHT_1M", "1200"))
+REST_WEIGHT_SOFT_LIMIT = int(os.getenv("REST_WEIGHT_SOFT_LIMIT", "950"))  # proaktif bekleme
+#: KORUMA PAYI — 2026-12-01 canlı log: ağırlık 1101/1200'de takılıydı ve HER
+#: istek (stop/iptal dahil) 15 sn bekletiliyordu. Koruma dışı uçlar bu paya
+#: kadar erken yavaşlatılır ki emir iptali/stop emri beklemesin.
+REST_PROTECT_RESERVE = int(os.getenv("REST_PROTECT_RESERVE", "150"))
 REST_REQUEST_GAP_SEC = 0.08  # İki private istek arası min 80ms (istek patlamasını önler)
 
 # B-14: imzalı istekler için sınırlı yeniden deneme + sunucu saati ofseti.
@@ -224,6 +229,32 @@ def _unwrap(payload: dict) -> dict | list:
     return data if data is not None else payload
 
 
+#: Uç başına istek sayacı (teşhis) — {path: {"n": int, "last": ts}}
+_ENDPOINT_HITS: dict[str, dict] = {}
+
+
+def record_endpoint(path: str) -> None:
+    """Hangi ucun kaç kez çağrıldığını say (ağırlık tüketicisini bulmak için)."""
+    key = str(path or "?").split("?")[0]
+    slot = _ENDPOINT_HITS.setdefault(key, {"n": 0, "last": 0.0})
+    slot["n"] = int(slot["n"]) + 1
+    slot["last"] = time.time()
+
+
+def endpoint_report(window_sec: float = 300.0, top: int = 12) -> dict:
+    """Son `window_sec` içinde en çok çağrılan uçlar (dakikadaki istek sayısıyla)."""
+    now = time.time()
+    rows = []
+    for path, slot in _ENDPOINT_HITS.items():
+        last = float(slot.get("last") or 0)
+        if now - last > window_sec:
+            continue
+        rows.append({"path": path, "hits": int(slot.get("n") or 0),
+                     "age_sec": round(now - last, 1)})
+    rows.sort(key=lambda r: r["hits"], reverse=True)
+    return {"window_sec": window_sec, "top": rows[:top]}
+
+
 def _record_used_weight(resp_headers) -> None:
     """X-MBX-USED-WEIGHT-1M başlığını yakalayarak global ağırlık durumunu günceller."""
     global _used_weight_1m, _weight_reported_at
@@ -250,7 +281,16 @@ def _update_cooldown(delay: float) -> None:
         _cooldown_until = max(_cooldown_until, time.time() + delay)
 
 
-def _throttle_private_request() -> None:
+def _is_protection_path(path: str) -> bool:
+    """Pozisyon koruması sayılan uçlar (stop/iptal/emir durumu).
+
+    Bunlar gecikirse gerçek para riski doğar; ağırlık payı önce onlara ayrılır.
+    """
+    p = str(path or "")
+    return ("/open/v1/orders" in p) or ("/open/v1/account" in p)
+
+
+def _throttle_private_request(path: str = "") -> None:
     """Sunucunun bildirdiği ağırlık tavana yaklaştıysa veya aktif cooldown varsa bekle."""
     now = time.time()
 
@@ -267,14 +307,21 @@ def _throttle_private_request() -> None:
         age = now - _weight_reported_at
         current_weight = _used_weight_1m if (0 <= age < 60.0) else 0
 
-    if current_weight >= 1100:
-        # Gerçekten kritik tavan (1100/1200): IP ban riskini önlemek için pencerenin sıfırlanmasını bekle
+    protect = _is_protection_path(path)
+    # Koruma dışı işler koruma payını yemesin: onlar için acil eşik daha ERKEN.
+    emergency = REST_MAX_WEIGHT_1M if protect else max(0, REST_MAX_WEIGHT_1M - REST_PROTECT_RESERVE)
+    if current_weight >= REST_MAX_WEIGHT_1M - 100:
+        # Gerçekten kritik tavan: IP ban riskini önlemek için pencerenin sıfırlanmasını bekle
         wait = min(max(1.0, 60.0 - age), 15.0)
         logger.warning(
-            "Binance TR ağırlığı acil seviyede (%d/%d, yaş: %.1fs). Koruma beklemesi: %.1fs",
-            current_weight, REST_MAX_WEIGHT_1M, age, wait
+            "Binance TR ağırlığı acil seviyede (%d/%d, yaş: %.1fs). %s beklemesi: %.1fs",
+            current_weight, REST_MAX_WEIGHT_1M, age,
+            "Koruma" if protect else "Arka plan", wait
         )
-        time.sleep(wait)
+        time.sleep(wait if protect else min(wait, 5.0))
+    elif current_weight >= emergency:
+        # Koruma payı korunuyor: koruma dışı istek bu turda kısa bekler.
+        time.sleep(1.0)
     elif current_weight >= REST_WEIGHT_SOFT_LIMIT:
         # Yumuşak sınır (950-1100): Sistemi 60s kitlemek yerine dinamik pacing uygula.
         # İstekler arasına mikro gecikme koyarak tüketim hızını düşür ve ağırlığın erimesini sağla.
@@ -391,6 +438,14 @@ def _order_client_id(params: dict) -> str:
     return str(params.get("clientId") or params.get("listClientId") or "")
 
 
+def _count(path: str) -> None:
+    """Sayaç çağrısı — hata teşhisini engellememek için sessiz."""
+    try:
+        record_endpoint(path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _signed_request(method: str, path: str, params: dict | None,
                     api_key: str, api_secret: str,
                     idempotent: bool = True,
@@ -408,6 +463,7 @@ def _signed_request(method: str, path: str, params: dict | None,
     Emir POST'larında timeout, 5xx veya bozuk cevap sonucu belirsizse aynı
     istek tekrar gönderilmez. Binance TR clientId benzersizlik garantisi vermez.
     """
+    _count(path)  # teşhis: hangi uç ağırlığı yiyor (endpoint_report)
     base_params = dict(params or {})
     base_params["recvWindow"] = RECV_WINDOW_MS
     offset_ms = _server_time_offset_ms()
@@ -425,7 +481,7 @@ def _signed_request(method: str, path: str, params: dict | None,
     semaphore = _semaphore_for(method, path)
     for attempt in range(1, REST_MAX_ATTEMPTS + 1):
         if attempt == 1:
-            _throttle_private_request()
+            _throttle_private_request(path)
         sleep_for = 0.0
         refresh_offset = False
         with semaphore:

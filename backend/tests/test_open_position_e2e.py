@@ -39,7 +39,8 @@ def fake(monkeypatch):
     async def fake_ticker_price(symbols=None):
         return [{"symbol": "ADATRY", "price": str(srv.price)}]
     monkeypatch.setattr("app.binance_tr_public.ticker_price", fake_ticker_price)
-    monkeypatch.setattr(btp, "_throttle_private_request", lambda: None)
+    # 2026-12-01: _throttle_private_request(path) — koruma payı için uç adı alır.
+    monkeypatch.setattr(btp, "_throttle_private_request", lambda *a, **k: None)
     btp._symbols_cache["expires"] = 0
     btp._server_time_cache.clear()
     btp.invalidate_account_balance_cache(KEY)

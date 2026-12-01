@@ -4852,6 +4852,25 @@ async def hft_backfill_status(request: Request, limit: int = 30):
         for r in rows]}
 
 
+@app.get("/api/binance/rest-weight")
+async def binance_rest_weight(request: Request):
+    """Binance TR REST ağırlık teşhisi — hangi uç bütçeyi yiyor?
+
+    NEDEN: 2026-12-01 canlı logda ağırlık sürekli 1101/1200'de takılıydı ve
+    pozisyon koruması 15 sn gecikmeyle çalışıyordu. Hangi ucun tükettiğini
+    görmeden "azalt" demek ölçümsüz olurdu; bu uç sayımı verir.
+    """
+    _require_user(request)
+    from app import rest_budget
+
+    def op(_conn):
+        return rest_budget.describe()
+
+    data = await database._run_db(op)
+    data["protection_headroom"] = rest_budget.protection_headroom()
+    return {"ok": True, **data}
+
+
 @app.get("/api/hft/pipeline")
 async def hft_pipeline_status(request: Request):
     """Veri toplama + kalibrasyon hattının durumu (çıkış sinyali paneli boşken gösterilir)."""

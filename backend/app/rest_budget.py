@@ -60,5 +60,19 @@ def background_allowed(cost: int = 1, ceiling: int | None = None) -> bool:
 
 
 def describe() -> dict:
+    try:
+        endpoints = priv.endpoint_report()
+    except Exception:  # noqa: BLE001
+        endpoints = {}
     return {"used_weight": used_weight(), "ceiling": BG_REST_CEILING,
-            "allowed": background_allowed()}
+            "allowed": background_allowed(), "endpoints": endpoints}
+
+
+def protection_headroom() -> int:
+    """Koruma (emir iptali/stop) için kalan ağırlık payı.
+
+    2026-12-01 canlı log: ağırlık sürekli 1101/1200'de takılıydı ve HER istek
+    15 sn bekletiliyordu — yani pozisyon koruması 15 sn gecikmeyle çalışıyordu.
+    """
+    limit = int(getattr(priv, "REST_MAX_WEIGHT_1M", 1200) or 1200)
+    return max(0, limit - used_weight())
