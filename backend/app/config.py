@@ -1565,7 +1565,10 @@ class Config:
     # 2026-12-01 (ölçüm, NILTRY son 100 dk): "0,5×ATR anında" kuralı **18 karar
     # değişimi** üretiyordu (gürültüde ÇIK/TUT zıplaması). Eşik tabanı + ısrar +
     # kilit ile **1** değişime indi. KISMI (yarısını sat) kaldırıldı: TUT / ÇIK.
-    EXIT_SIGNAL_MIN_RETREAT_PCT = float(os.getenv("EXIT_SIGNAL_MIN_RETREAT_PCT", "0.8"))
+    # 2026-12-01 ölçümü (382 olay): %0.8 ayrım gücü SIFIR (yanlış alarm %100),
+    # %1.2 → Youden J +0.531 (yanlış alarm %28). Bu değer TABAN'dır; sembolün
+    # ölçülmüş eşiği daha yüksekse o kullanılır.
+    EXIT_SIGNAL_MIN_RETREAT_PCT = env_num("EXIT_SIGNAL_MIN_RETREAT_PCT", 1.2)
     EXIT_SIGNAL_PERSIST = int(os.getenv("EXIT_SIGNAL_PERSIST", "2"))
     # Kararın doğruluğunu ölçmek için kaç dakika sonraki fiyat takip edilir.
     EXIT_SIGNAL_FOLLOWUP_MIN = float(os.getenv("EXIT_SIGNAL_FOLLOWUP_MIN", "15"))

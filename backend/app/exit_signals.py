@@ -136,7 +136,7 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
       * Eski kural (0,5×ATR anında) → **18 karar değişimi**
       * min %0,8 geri çekilme + ısrar + kilit → **1 karar değişimi**
     Bu yüzden:
-      eşik    = max(0,5×ATR(1m), min_retreat_pct)      (vars. %0,8)
+      eşik    = max(0,5×ATR(1m), taban)   (taban: çağıran ≥ ölçülen, vars. %1,2)
       CIK     = eşik aşıldı VE sürücüler onaylıyor
       CIK     = eşiğin 1,5 katı aşıldı VE en az 1 sürücü bozuk (güçlü düşüş)
       sürücü yoksa (EULTRY/NILTRY): eşik aşıldı → CIK (yalnız fiyat)
@@ -161,15 +161,24 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
     #   3) `exit_edge=False` ise yükseltilmiş taban  4) varsayılan %0,8
     behavior = profile.get("behavior") or {}
     prof_floor = profile.get("min_retreat_pct")
-    if min_retreat_pct is not None:
-        floor_pct = float(min_retreat_pct)
-    elif behavior.get("exit_edge") is False:
-        # Ölçüm: bu sembolde çekilmede çıkmak kazandırmıyor → yalnız güçlü düşüşte çık.
-        floor_pct = max(2.5, float(behavior.get("best_retreat_pct") or 0) * 2)
-    elif prof_floor is not None:
-        floor_pct = float(prof_floor)
+    # 2026-12-01 ÖLÇÜM (382 olay / 10 sembol / 14 gün, reports/cvd_support.md):
+    # geri çekilme eşiği %0.8 → Youden J 0.000 (tepe yakalama %100, YANLIŞ ALARM
+    # %100) · %1.0 → +0.401 · %1.2 → +0.531 · %1.4 → +0.561. Varsayılan %1.2.
+    #
+    # KUSUR DÜZELTMESİ: eskiden `min_retreat_pct` verildiğinde sembolün ÖLÇÜLMÜŞ
+    # eşiği tamamen EZİLİYORDU. Canlı döngü her zaman 0.8 gönderdiği için
+    # `exit_edge=False → eşik 2.5` kuralı hiç uygulanmıyordu. Artık açık
+    # parametre TABAN'dır; sembolün ölçümü ve kenar-yok kuralı onun ÜSTÜNE çıkar.
+    no_edge = behavior.get("exit_edge") is False
+    olculen = float(prof_floor or 0.0)
+    if no_edge:
+        olculen = max(2.5, float(behavior.get("best_retreat_pct") or 0) * 2)
+    if min_retreat_pct is not None and float(min_retreat_pct) > 0:
+        floor_pct = max(float(min_retreat_pct), olculen)
+    elif olculen > 0:
+        floor_pct = olculen
     else:
-        floor_pct = 0.8
+        floor_pct = 1.2
     thr_pct = max(0.5 * float(s.atr_pct or 0.0), floor_pct)
     strong = dd_pct >= thr_pct * 1.5
     confirmed = dd_pct >= thr_pct and len(broken) >= need

@@ -30,8 +30,9 @@ def test_geri_cekilme_yoksa_tut():
 
 
 def test_geri_cekilme_ve_defter_bozuksa_cik():
-    # eşik = max(0,5×ATR %0,4 ; taban %0,8) = %0,8 → 4,75→4,70 = %1,06 geçer
-    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=-0.30), ACETRY)
+    # 2026-12-01 ölçümü: taban %0,8 → %1,2 (382 olay: J 0.000 → +0.531).
+    # eşik = max(0,5×ATR %0,4 ; taban %1,2) = %1,2 → 4,75→4,67 = %1,68 geçer
+    r = E.decide(snap(price=4.67, peak_price=4.75, depth_imbalance=-0.30), ACETRY)
     assert r["decision"] == "CIK"
     assert "depth_imbalance" in r["reason"]
 
@@ -45,7 +46,7 @@ def test_kucuk_geri_cekilme_artik_tetiklemez():
 
 def test_geri_cekilme_var_surucu_saglam_tut():
     """KISMI kaldırıldı: onay yoksa CIK yok, TUT kalır."""
-    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=+0.40), ACETRY)
+    r = E.decide(snap(price=4.67, peak_price=4.75, depth_imbalance=+0.40), ACETRY)
     assert r["decision"] == "TUT"
     assert "onay" in r["reason"]
 
@@ -147,3 +148,36 @@ def test_sert_esik_altinda_surucu_kurali_gecerli():
     prof = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10}]}
     snap = Snapshot(price=53.76, peak_price=54.30, atr_pct=0.5, depth_imbalance=0.29)
     assert decide(snap, prof)["decision"] == "TUT"      # -%1,0, sürücü sağlam
+
+
+def test_eski_esik_0_8_artik_tetiklemez():
+    """ÖLÇÜM (2026-12-01): %0,8 eşiğinin ayrım gücü SIFIR (yanlış alarm %100).
+
+    4,75 → 4,70 = %1,06 geri çekilme: eski tabanla CIK, yeni tabanla (%1,2) TUT.
+    """
+    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=-0.90), ACETRY)
+    assert r["decision"] == "TUT"
+    assert "%1.20" in r["reason"] or "1.20" in r["reason"]
+
+
+def test_sembolun_olculmus_esigi_acik_parametreyi_EZMEZ():
+    """Kusur: canlı döngü 0.8 gönderince `exit_edge=False → 2.5` hiç uygulanmıyordu.
+
+    Artık açık parametre TABAN'dır; sembolün ölçümü daha yüksekse o kullanılır.
+    """
+    kenarsiz = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10}],
+                "min_retreat_pct": 0.8,
+                "behavior": {"exit_edge": False, "best_retreat_pct": 0.8}}
+    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=-0.30),
+                 kenarsiz, min_retreat_pct=1.2)
+    assert r["decision"] == "TUT"          # 2.5 tabanı uygulanır
+    assert "2.5" in r["reason"] or "eşik" in r["reason"]
+
+
+def test_taban_ile_olculen_esik_birlikte():
+    """Ölçülen eşik tabandan BÜYÜKSE o kullanılır (ör. 3.0)."""
+    profil = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10}],
+              "min_retreat_pct": 3.0, "behavior": {}}
+    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=-0.90),
+                 profil, min_retreat_pct=1.2)
+    assert r["decision"] == "TUT"

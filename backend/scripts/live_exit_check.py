@@ -184,7 +184,11 @@ def verdict_calibrated(r: dict) -> tuple[str, str]:
     GÜRÜLTÜ KORUMASI — ölçüldü (NILTRY son 100 dk, 1m mum):
       eski "0,5×ATR anında" kuralı → **18 karar değişimi**
       taban %0,8 + 2 tur ısrar + yeni tepeye kadar kilit → **1 karar değişimi**
-    Eşik = max(0,5×ATR1m, %0,8). Sürücü onayı yoksa CIK verilmez (TUT kalır);
+    Eşik = max(0,5×ATR1m, %1,2). 2026-12-01 ÖLÇÜMÜ (382 olay / 10 sembol):
+      %0,8 → Youden J 0.000 (tepe yakalama %100, YANLIŞ ALARM %100)
+      %1,2 → J +0.531 (yanlış alarm %28) · %1,4 → +0.561 (alarm %20)
+    %1,2 seçildi: J'yi 0.53'e çıkarır, yakalamanın %81'ini korur.
+    Sürücü onayı yoksa CIK verilmez (TUT kalır);
     eşiğin 1,5 katı aşılırsa **en az 1 sürücü** yeterli (güçlü düşüş).
     """
     atr = r.get("atr") or 0.0
@@ -276,7 +280,7 @@ MODE = "calibrated"
 
 # SERT düşüş: bu seviyede sürücü onayı ARANMAZ (2026-12-01 canlı: TRUMP -%12,68
 # iken 'TUT (sürücü sağlam)' diyordu).
-MIN_RETREAT_PCT = 0.8      # taban geri çekilme (ölçülmüş: gürültü filtresi)
+MIN_RETREAT_PCT = 1.2      # taban geri çekilme (ölçülmüş: gürültü filtresi)
 HARD_RETREAT_PCT = env_num("EXIT_SIGNAL_HARD_RETREAT_PCT", 5.0)
 PERSIST_TURNS = 2       # kaç tur üst üste tetiklenirse karar verilir
 # 2026-12-01 (kullanıcı: "kontrolü sıklaştır"): ısrar filtresi TUR sayıyordu.
