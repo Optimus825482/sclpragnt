@@ -3773,8 +3773,17 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
                 # 300 sn değil kısa süre cache'le → "Giriş: —" uzun süre takılı kalmaz.
                 if not (info and info.get("avg_price")):
                     _binance_cost_cache[(user_id, h["asset"])] = (now_ts + _COST_NEGATIVE_TTL_SEC, info or {})
+                    # 2026-12-01: "ALIŞ MALİYETİ —" şikâyeti. Sessiz kalırsa nedeni
+                    # bilinemiyor; hangi varlık/sembolde geçmiş gelmedi görünsün.
+                    logger.info(
+                        "maliyet yok | varlık=%s adet=%s değer_try=%.2f semboller=%s",
+                        h["asset"], h.get("total"), float(h.get("total") or 0) * float(
+                            price_map.get(f"{h['asset']}TRY") or price_map.get(f"{h['asset']}USDT") or 0.0),
+                        sym)
                 return info
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("maliyet hatası | varlık=%s sembol=%s hata=%s: %s",
+                               h["asset"], sym, type(exc).__name__, exc)
                 return None
 
     async def _prices_then_costs():
@@ -3906,7 +3915,8 @@ def _avg_buy_cost(
                         t["_query_symbol"] = sym
                     raw_trades.extend(part)
             except Exception as e:
-                logger.debug("Binance TR %s trade geçmişi okunamadı: %s", sym, e)
+                logger.info("Binance TR %s trade geçmişi okunamadı: %s: %s",
+                            sym, type(e).__name__, e)
             if raw_trades:
                 break
 
