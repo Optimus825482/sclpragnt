@@ -174,3 +174,11 @@ def test_bayat_running_isi_yeniden_kuyruga_alinir():
     assert "set status='queued'" in src
     # her turda çağrılmalı
     assert src.count("reset_stale(conn)") >= 1
+
+
+def test_acilista_tum_running_isler_kuyruga_doner():
+    """Konteyner yeniden başlayınca yarıda kalan iş sahipsizdir → hepsi queued."""
+    src = (KOK / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
+    assert "def reset_all_running" in src
+    assert "acilis-kurtarma" in src
+    assert src.index("reset_all_running(conn)") < src.index("run_once")

@@ -123,6 +123,28 @@ def reset_stale(conn) -> int:
         return 0
 
 
+def reset_all_running(conn) -> int:
+    """Açılışta TÜM 'running' işleri kuyruğa geri al.
+
+    Neden: konteyner yeniden başladığında hiçbir indirme hayatta değildir, yani
+    'running' satırların hepsi sahipsizdir. 30 dakikalık bayatlık eşiğini
+    beklemek sembolü gereksiz bloke ediyordu (canlı: BMTTRY 15+ dk takılı).
+    """
+    try:
+        rows = conn.execute(
+            """update hft_backfill_queue
+               set status='queued', detail='acilis-kurtarma', updated_at=now()
+               where status='running' returning id, symbol""").fetchall()
+        conn.commit()
+        for row in rows or []:
+            logger.warning("hft_worker: acilista sahipsiz is kuyruga alindi - id=%s %s", row[0], row[1])
+        return len(rows or [])
+    except Exception as exc:  # noqa: BLE001
+        conn.rollback()
+        logger.debug("acilis kurtarma atlandi: %s", exc)
+        return 0
+
+
 def claim(conn):
     """Kuyruktan bir iş al (atomik: queued → running)."""
     row = conn.execute(
@@ -232,6 +254,7 @@ def main() -> None:
             with connect() as conn:
                 if turns == 0:
                     ensure_schema(conn)
+                    reset_all_running(conn)   # açılışta sahipsiz iş kalmaz
                 reset_stale(conn)
                 busy = run_once(conn, args.interval)
         except Exception as exc:  # noqa: BLE001
