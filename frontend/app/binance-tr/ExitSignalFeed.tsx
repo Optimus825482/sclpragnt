@@ -4,7 +4,7 @@
  * Çıkış Sinyali Akışı — yukarı doğru akan canlı pencere.
  *
  * NEDEN: kullanıcı gerçek hesabında pozisyon açtığında, çıkış kararlarını
- * (TUT / KISMİ / ÇIK) anlık görmek ve bu kararların KAYDINI tutmak istiyor.
+ * (TUT / ÇIK) anlık görmek ve bu kararların KAYDINI tutmak istiyor.
  * Kararlar sunucuda `exit_signal_log` tablosuna yazılıyor (main.py
  * exit_signal_loop); bu bileşen onları 5 sn'de bir okur.
  *
@@ -66,11 +66,58 @@ function fmtCompact(v: number | null): string {
   return v.toFixed(0);
 }
 
+type PipelineStatus = {
+  profiles: { symbol: string; n_tops: number | null; window: string | null; retreat_pct: number | null; exit_edge: boolean | null }[];
+  queue_counts: Record<string, number>;
+  coverage: { symbol: string; minutes: number }[];
+  signal_count: number;
+  last_signal_at: string | null;
+};
+
+/** Boş durumda "sistem ne yapıyor" satırları — veri toplama / kalibrasyon durumu. */
+function PipelineHint({ st }: { st: PipelineStatus | null }) {
+  if (!st) {
+    return <p className="px-2 pb-2 text-[11px] text-bunker-muted">Pozisyon açtığında kararlar burada yukarı doğru akacak.</p>;
+  }
+  const mins = st.coverage.reduce((a, c) => a + c.minutes, 0);
+  const running = st.queue_counts["running"] || 0;
+  const queued = st.queue_counts["queued"] || 0;
+  const ready = st.profiles.filter((p) => p.retreat_pct != null);
+  return (
+    <div className="space-y-1 px-2 pb-2 font-mono text-[11px] leading-relaxed text-bunker-muted">
+      <p>
+        <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-cyan-400/70" />
+        Veri toplanıyor: <span className="text-bunker-100">{st.coverage.length}</span> sembol ·{" "}
+        <span className="text-bunker-100">{(mins / 1000).toFixed(0)}k</span> dakika
+      </p>
+      <p>
+        Kalibrasyon: <span className="text-bunker-100">{ready.length}</span> sembol hazır
+        {ready.slice(0, 3).map((p) => (
+          <span key={p.symbol} className="ml-1 text-cyan-300">
+            {p.symbol}%{p.retreat_pct}
+          </span>
+        ))}
+      </p>
+      {(running > 0 || queued > 0) && (
+        <p>
+          Kuyruk: <span className="text-amber-300">{running} çalışıyor</span> · {queued} bekliyor
+        </p>
+      )}
+      <p className="pt-0.5">
+        {st.signal_count > 0
+          ? "Son kararlar için pozisyon açık olmalı — kararlar burada yukarı doğru akacak."
+          : "Pozisyon açtığında kararlar burada yukarı doğru akacak."}
+      </p>
+    </div>
+  );
+}
+
 export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string; limit?: number }) {
   const [signals, setSignals] = useState<ExitSignal[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [lastAt, setLastAt] = useState<number>(0);
   const seen = useRef<Set<number>>(new Set());
+  const [pipeline, setPipeline] = useState<PipelineStatus | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -97,6 +144,28 @@ export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string
       clearInterval(t);
     };
   }, [symbol, limit]);
+
+  // Akış boşken hattın ne yaptığını göster (15 sn'de bir, yalnız boşken yoklama).
+  useEffect(() => {
+    if (signals.length > 0) return;
+    let alive = true;
+    const load = async () => {
+      try {
+        const r = await apiRequest(`${API_BASE}/api/hft/pipeline`, { cache: "no-store" });
+        if (!r.ok) return;
+        const data = (await r.json()) as PipelineStatus;
+        if (alive) setPipeline(data);
+      } catch {
+        /* durum bilgisi kritik değil */
+      }
+    };
+    load();
+    const t = setInterval(load, 15000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [signals.length]);
 
   const isNew = (id: number) => !seen.current.has(id);
 
@@ -125,9 +194,7 @@ export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string
         style={{ maskImage: "linear-gradient(to bottom, transparent 0, black 28px, black 100%)", WebkitMaskImage: "linear-gradient(to bottom, transparent 0, black 28px, black 100%)" }}
       >
         {signals.length === 0 ? (
-          <p className="px-2 pb-2 text-[11px] text-bunker-muted">
-            Pozisyon açtığında kararlar burada yukarı doğru akacak.
-          </p>
+          <PipelineHint st={pipeline} />
         ) : (
           signals.map((s) => {
             const style = DECISION_STYLE[s.decision] || DECISION_STYLE.TUT;

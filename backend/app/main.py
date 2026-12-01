@@ -4850,6 +4850,49 @@ async def hft_backfill_status(request: Request, limit: int = 30):
         for r in rows]}
 
 
+@app.get("/api/hft/pipeline")
+async def hft_pipeline_status(request: Request):
+    """Veri toplama + kalibrasyon hattının durumu (çıkış sinyali paneli boşken gösterilir)."""
+    _require_user(request)
+
+    def op(conn):
+        prof = conn.execute(
+            """select symbol, n_tops, "window",
+                      (behavior->>'best_retreat_pct')::float,
+                      (behavior->>'base_tepe_orani')::float,
+                      (behavior->>'exit_edge')::boolean,
+                      updated_at
+               from exit_calibration_profiles
+               order by updated_at desc limit 12""").fetchall()
+        q = conn.execute(
+            """select status, count(*) from hft_backfill_queue group by status""").fetchall()
+        qrows = conn.execute(
+            """select symbol, status, detail, updated_at from hft_backfill_queue
+               order by id desc limit 6""").fetchall()
+        cov = conn.execute(
+            """select symbol, count(*), min(minute_ts), max(minute_ts)
+               from hft_minute_features group by symbol order by count(*) desc limit 12""").fetchall()
+        last = conn.execute(
+            "select max(ts), count(*) from exit_signal_log").fetchone()
+        return prof, q, qrows, cov, last
+
+    prof, q, qrows, cov, last = await database._run_db(op)
+    return {"ok": True,
+            "profiles": [{"symbol": r[0], "n_tops": r[1], "window": r[2],
+                          "retreat_pct": r[3], "tepe_orani": r[4], "exit_edge": r[5],
+                          "updated_at": r[6].isoformat() if hasattr(r[6], "isoformat") else str(r[6])}
+                         for r in prof],
+            "queue_counts": {str(r[0]): int(r[1]) for r in q},
+            "queue": [{"symbol": r[0], "status": r[1], "detail": r[2],
+                       "updated_at": r[3].isoformat() if hasattr(r[3], "isoformat") else str(r[3])}
+                      for r in qrows],
+            "coverage": [{"symbol": r[0], "minutes": int(r[1]),
+                          "from": str(r[2]), "to": str(r[3])} for r in cov],
+            "last_signal_at": (last[0].isoformat() if last and hasattr(last[0], "isoformat")
+                               else (str(last[0]) if last and last[0] else None)),
+            "signal_count": int(last[1]) if last else 0}
+
+
 @app.post("/api/hft/backfill/{symbol}")
 async def hft_backfill_enqueue(symbol: str, request: Request):
     """Elle veri tamamlama + kalibrasyon tetikle."""

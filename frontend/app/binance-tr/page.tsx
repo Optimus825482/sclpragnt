@@ -19,7 +19,6 @@ import {
 import Link from "next/link";
 import { useIsUserView } from "../lib/adminView";
 import UserBinance from "../components/user/UserBinance";
-import FeeModeCard from "./FeeModeCard";
 
 const BinancePositionChartModal = dynamic(() => import("./BinancePositionChartModal"), { ssr: false });
 
@@ -1438,8 +1437,6 @@ function BinanceTrPageInner() {
               </p>
             </div>
           </div>
-
-          <div className="mt-4 max-w-sm"><FeeModeCard /></div>
 
           {/* ÇIKIŞ SİNYALİ AKIŞI — pozisyon varken yukarı akan canlı kararlar */}
           <div className="mt-4">
