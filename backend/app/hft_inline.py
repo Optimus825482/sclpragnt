@@ -559,7 +559,23 @@ def process_row(conn, symbol: str, t0: float, t1: float,
                 f"sürücü yok · davranış: tepe %{behave.get('base_tepe_orani')} · "
                 f"eşik %{behave.get('best_retreat_pct')} · {behave.get('events')} olay "
                 f"(saat={written}, satir={rows})")
-        return "error", f"kalibrasyon icin yetersiz veri (saat={written}, satir={rows})"
+        # 2026-12-01 (canlı: 17 `error` satırı): fiyat VAR ama etiketlenecek
+        # olay (≥%2 yükseliş + geri çekilme) YOKSA bu bir HATA değil, ölçülmüş
+        # bir sonuçtur ("bu sembolde tepe/düzeltme olayı oluşmadı"). `error`
+        # yazmak kuyruğu kirletiyor ve gerçek arızaları gizliyordu.
+        px_n = 0
+        try:
+            px_n = int(conn.execute(
+                """select count(*) from historical_candles
+                   where timeframe='1m' and symbol=%s and open_time between %s and %s""",
+                (symbol, int(t0 * 1000), int(t1 * 1000))).fetchone()[0] or 0)
+        except Exception:  # noqa: BLE001
+            px_n = 0
+        if px_n >= 400:
+            return "done", (f"olay yok · 1m mum={px_n} · etiketlenecek tepe/düzeltme "
+                            f"olayı oluşmadı (saat={written}, satir={rows})")
+        return "error", (f"fiyat yok · kalibrasyon icin yetersiz veri "
+                         f"(saat={written}, satir={rows}, 1m mum={px_n})")
     from app.exit_signals import should_replace_profile
     old = _existing(conn, symbol)
     behave = behavior_profile(conn, symbol, t0, t1)

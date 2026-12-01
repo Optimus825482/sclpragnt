@@ -78,3 +78,25 @@ def test_acilista_hatali_isler_kurtarilir():
     # yalnız tur 0'da çağrılmalı (her turda değil)
     assert "if turns == 0:" in m
     assert m.count("reset_fixable_errors(conn)") == 2   # tanım + çağrı
+
+
+def test_olay_yok_hatasi_error_degil_done():
+    """Fiyat var ama tepe/düzeltme olayı yoksa satır 'error' OLMAMALI.
+
+    Canlı (2026-12-01 18:17): 17 satır
+      "kalibrasyon icin yetersiz veri (saat=0, satir=0) · kline: 20160 mum"
+    Kline yazıldığı halde error yazılıyordu — bu ölçülmüş bir sonuç
+    ("olay oluşmadı"), arıza değil; kuyruğu kirletiyordu.
+    """
+    m = _metin()
+    i = m.index("def process_row")
+    blok = m[i:i + 3200]
+    assert 'return "done", (f"olay yok' in blok
+    assert "etiketlenecek tepe/düzeltme" in blok
+    assert "if px_n >= 400:" in blok
+
+
+def test_diag_detay_kirpma_yeterli_uzunlukta():
+    d = (pathlib.Path(__file__).resolve().parents[1] /
+         "app" / "routers" / "_diag.py").read_text(encoding="utf-8")
+    assert '[:110]' in d, "60 karakter kesme sebebi gizliyordu (kline: 20...)"

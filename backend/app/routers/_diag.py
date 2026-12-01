@@ -271,7 +271,7 @@ async def hft_diag():
         "profiles": {"total": int(prof.get("toplam") or 0),
                      "with_behavior": int(prof.get("davranisli") or 0)},
         "queue_counts": {str(r[0]): int(r[1]) for r in q},
-        "queue": [{"symbol": _mask(r[0]), "status": r[1], "detail": (r[2] or "")[:60],
+        "queue": [{"symbol": _mask(r[0]), "status": r[1], "detail": (r[2] or "")[:110],
                    "updated_at": r[3].isoformat() if hasattr(r[3], "isoformat") else str(r[3])}
                   for r in son],
         # 2026-12-01: "0 sinyal" neden? Döngü turu, anahtar/pozisyon sayısı ve
@@ -297,5 +297,5 @@ def _signal_loop_public() -> dict:
         "holdings": int(hlt.get("holdings") or 0),
         "candidates": int(hlt.get("candidates") or 0),
         "logged": int(hlt.get("logged") or 0),
-        "skip": (hlt.get("skip") or "")[:60],
+        "skip": (hlt.get("skip") or "")[:80],
     }
