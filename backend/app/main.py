@@ -4617,7 +4617,11 @@ _EXIT_SIGNAL_LATCH: dict[tuple[int, str], float] = {}
 #  loglarda INFO seviyesinde olduğu için LOG_LEVEL=warn'da hiç görünmüyordu.)
 _EXIT_SIGNAL_HEALTH: dict = {
     "tick": 0, "last_tick": None, "users": 0, "with_keys": 0,
-    "holdings": 0, "candidates": 0, "logged": 0, "skip": "başlamadı"}
+    "holdings": 0, "candidates": 0, "logged": 0, "skip": "başlamadı",
+    # 2026-12-01 (canlı diag kusuru): tek "skip" alanı SON kullanıcının nedenini
+    # yazıyordu → "holdings 84" varken "binance anahtarı yok" görünüyordu.
+    # Artık nedenler TOPLANIR; en büyük pozisyon değeri ve toz sayısı da yazılır.
+    "reasons": [], "max_value_try": 0.0, "dust": 0}
 
 
 def exit_signal_health() -> dict:
@@ -4809,12 +4813,16 @@ async def exit_signal_loop():
             _hlt["holdings"] = 0
             _hlt["candidates"] = 0
             _hlt["logged"] = 0
+            _hlt["reasons"] = []
+            _hlt["max_value_try"] = 0.0
+            _hlt["dust"] = 0
             _hlt["skip"] = "pozisyon yok"
             for user in users:
                 uid = int(user["id"])
                 keys = await database.get_user_binance_keys(uid)
                 if not keys or not keys.get("api_key_encrypted"):
-                    _hlt["skip"] = "binance anahtarı yok"
+                    if "binance anahtarı yok" not in _hlt["reasons"]:
+                        _hlt["reasons"].append("binance anahtarı yok")
                     continue
                 _hlt["with_keys"] = int(_hlt.get("with_keys") or 0) + 1
                 try:
@@ -4828,26 +4836,30 @@ async def exit_signal_loop():
                     # 2026-12-01: "0 sinyal"in sebebi okunamayan anahtar olabilir;
                     # eskiden burada sessizce `continue` ediliyordu ve panel
                     # "pozisyon yok" gibi görünüyordu. Artık ayırt edilir.
-                    _hlt["skip"] = f"anahtar çözülemedi ({type(exc).__name__})"
+                    _hlt["reasons"].append(f"anahtar çözülemedi ({type(exc).__name__})")
                     logger.warning("exit_signal user=%s anahtar cozulemedi: %s", uid, exc)
                     continue
                 principal = {"username": user.get("username")}
                 try:
                     pos = await _binance_positions_uncached(principal, uid, api_key, api_secret)
                 except Exception as exc:  # noqa: BLE001
-                    _hlt["skip"] = f"pozisyon okunamadı ({type(exc).__name__})"
+                    _hlt["reasons"].append(f"pozisyon okunamadı ({type(exc).__name__})")
                     logger.warning("exit_signal user=%s pozisyon okunamadi: %s", uid, exc)
                     continue
                 min_value = float(getattr(config, "EXIT_SIGNAL_MIN_VALUE_TRY", 50))
                 holdings = pos.get("holdings") or []
                 _hlt["holdings"] = int(_hlt.get("holdings") or 0) + len(holdings)
                 if not holdings:
-                    _hlt["skip"] = "gerçek hesapta açık pozisyon yok"
+                    if "gerçek hesapta açık pozisyon yok" not in _hlt["reasons"]:
+                        _hlt["reasons"].append("gerçek hesapta açık pozisyon yok")
                 for _poz in holdings:
                     symbol = str(_poz.get("symbol") or f"{_poz.get('asset')}TRY").upper()
                     value = float(_poz.get("value_try") or 0)
                     price = float(_poz.get("price") or 0)
+                    _hlt["max_value_try"] = max(float(_hlt.get("max_value_try") or 0.0),
+                                                value)
                     if value < min_value or price <= 0:
+                        _hlt["dust"] = int(_hlt.get("dust") or 0) + 1
                         continue
                     key = (uid, symbol)
                     now_ts = time.time()
@@ -4906,6 +4918,15 @@ async def exit_signal_loop():
                         logger.info("exit_signal %s: %s (skor %s/%s - %s)",
                                     symbol, res["decision"], res["score"], res["need"], res["reason"])
                     await _exit_signal_queue(symbol, _EXIT_SIGNAL_FIRST_SEEN[key], now_ts)
+            # 0 aday varsa "neden"i topluca yaz (tek alan son kullanıcıyı yansıtıyordu).
+            if int(_hlt.get("candidates") or 0) == 0:
+                nedenler = list(_hlt.get("reasons") or [])
+                if int(_hlt.get("dust") or 0) > 0:
+                    nedenler.append(f"{int(_hlt['dust'])} pozisyon toz/fiyatsız "
+                                    f"(en büyüğü {float(_hlt.get('max_value_try') or 0):.0f} TRY)")
+                _hlt["skip"] = " · ".join(nedenler) if nedenler else "pozisyon yok"
+            else:
+                _hlt["skip"] = ""
             await _exit_signal_followup()
         except Exception as exc:  # noqa: BLE001
             logger.warning("exit_signal_loop hata: %s", exc)

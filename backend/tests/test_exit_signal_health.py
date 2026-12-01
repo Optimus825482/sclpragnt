@@ -64,3 +64,22 @@ def test_atlama_nedeni_okunamayan_pozisyonu_pozisyon_yok_diye_yazmaz():
     assert "pozisyon okunamadı" in blok
     # sessiz continue kalmamalı (decrypt/pozisyon hatalarında log + skip yazılır)
     assert 'logger.warning("exit_signal user=%s pozisyon okunamadi' in blok
+
+
+def test_skip_nedenleri_toplanir_son_kullanici_ezmez():
+    """Canlı: {"with_keys":3,"holdings":84,"candidates":0,
+              "skip":"binance anahtarı yok"} — 84 pozisyon varken anahtarsız
+    kullanıcının nedeni tek alanı yazıyordu (son kullanıcı kazanıyordu)."""
+    m = (KOK / "app" / "main.py").read_text(encoding="utf-8")
+    assert '"reasons": [], "max_value_try": 0.0, "dust": 0' in m
+    i = m.index("async def exit_signal_loop")
+    blok = m[i:i + 12000]
+    assert '_hlt["reasons"].append' in blok
+    assert '_hlt["dust"] = int(_hlt.get("dust") or 0) + 1' in blok
+    assert " pozisyon toz/fiyatsız " in blok
+    assert '" · ".join(nedenler)' in blok
+
+
+def test_diag_toz_ve_en_buyuk_deger_yayinlanir():
+    d = (KOK / "app" / "routers" / "_diag.py").read_text(encoding="utf-8")
+    assert '"max_value_try"' in d and '"dust"' in d

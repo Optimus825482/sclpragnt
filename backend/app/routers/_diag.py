@@ -297,5 +297,8 @@ def _signal_loop_public() -> dict:
         "holdings": int(hlt.get("holdings") or 0),
         "candidates": int(hlt.get("candidates") or 0),
         "logged": int(hlt.get("logged") or 0),
-        "skip": (hlt.get("skip") or "")[:80],
+        "skip": (hlt.get("skip") or "")[:160],
+        # 2026-12-01: "holdings 84 / candidates 0" durumunu ayırt etmek için
+        "max_value_try": round(float(hlt.get("max_value_try") or 0.0), 2),
+        "dust": int(hlt.get("dust") or 0),
     }
