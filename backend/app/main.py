@@ -3272,6 +3272,14 @@ def _invalidate_binance_cost_cache(user_id: int, asset: str | None = None) -> No
 # ÇOK KULLANICILI: anahtar (user_id, date) — A kullanıcısının gün işlemleri
 # B kullanıcısına sızmasın.
 _binance_day_trades_cache: dict[tuple[int, str], tuple[float, dict]] = {}
+
+# 2026-12-01 ÖLÇÜM: `/open/v1/orders/trades` 5 dakikada 692 çağrıya çıktı
+# (ağırlık bütçesini yiyen tek uç). Sebep: "görülmüş varlık" havuzu hiç
+# kırpılmıyordu (229 sembol) ve gün işlemleri her istekte HEPSİ için geçmiş
+# çekiyordu. Sınırlar env ile ayarlanabilir; 0 = sınırsız (eski davranış).
+BINANCE_SEEN_ASSETS_MAX = int(os.getenv("BINANCE_SEEN_ASSETS_MAX", "45"))
+BINANCE_TRADES_SYMBOL_MAX = int(os.getenv("BINANCE_TRADES_SYMBOL_MAX", "90"))
+BINANCE_TRADES_TODAY_TTL = float(os.getenv("BINANCE_TRADES_TODAY_TTL", "180"))
 _binance_day_trades_inflight: dict[tuple[int, str], asyncio.Task] = {}
 
 
@@ -3282,6 +3290,20 @@ async def _load_seen_binance_assets(username: str) -> set[str]:
         return {str(a).upper() for a in json.loads(raw or "[]") if a}
     except Exception:
         return set()
+
+
+def _trim_seen_assets(assets: set[str], keep: set[str]) -> set[str]:
+    """Havuzu sınırla: şu an elde tutulanlar HER ZAMAN kalır, gerisi alfabetik kırpılır.
+
+    2026-12-01: havuz 229 varlığa çıkmıştı ve gün işlemleri her istekte hepsi için
+    işlem geçmişi sorguluyordu (692 çağrı / 5 dk). Kırpma olmadan bu büyüme sürer.
+    """
+    if BINANCE_SEEN_ASSETS_MAX <= 0 or len(assets) <= BINANCE_SEEN_ASSETS_MAX:
+        return assets
+    tutulan = set(keep)
+    kalan = sorted(a for a in assets if a not in tutulan)
+    bos_yer = max(0, BINANCE_SEEN_ASSETS_MAX - len(tutulan))
+    return tutulan | set(kalan[:bos_yer])
 
 
 async def _save_seen_binance_assets(username: str, assets: set[str]) -> None:
@@ -5466,7 +5488,8 @@ async def _compute_binance_trades_day(
     assets = sorted(current_assets | known_assets | {"USDT"})
     # 2026-10-18: havuz yalnız DEĞİŞTİYSE ve kritik yol dışında yazılır.
     if current_assets - known_assets:
-        _spawn_background(_save_seen_binance_assets(username, current_assets | known_assets))
+        _spawn_background(_save_seen_binance_assets(
+            username, _trim_seen_assets(current_assets | known_assets, current_assets)))
 
     # Varlık → mevcut sembol çiftleri (sıra: TRY önce)
     # Rate limit dostu eşzamanlılık (Semaphore: 3) ve nazik istek aralığı
@@ -5485,7 +5508,11 @@ async def _compute_binance_trades_day(
 
     # 2026-10-18: aday başına ayrı to_thread(get_symbol_filters) yerine sembol kümesi TEK
     # iş parçacığı turunda süzülür (liste 6 saat cache'li; döngü yalnız sözlük okur).
-    cand_list = [f"{asset}_{quote}" for asset in assets if asset != "TRY" for quote in ("TRY", "USDT")]
+    # Mevcut bakiyeler ÖNCE gelir; sembol sınırı aşılırsa havuzdan gelenler kırpılır.
+    sirali = sorted(assets, key=lambda a: (a not in current_assets, a))
+    if BINANCE_TRADES_SYMBOL_MAX > 0:
+        sirali = sirali[:BINANCE_TRADES_SYMBOL_MAX]
+    cand_list = [f"{asset}_{quote}" for asset in sirali if asset != "TRY" for quote in ("TRY", "USDT")]
 
     def _existing_symbols() -> list[str]:
         return [c for c in cand_list if get_symbol_filters(api_key, api_secret, c)]
@@ -5729,7 +5756,7 @@ async def _compute_binance_trades_day(
                          "gross_pnl_try": round(daily_gross, 2),
                          "wins": wins, "losses": losses, "unmatched": unmatched}}
     today_str = datetime.now(timezone(timedelta(hours=3))).strftime("%Y-%m-%d")
-    cache_ttl = 120.0 if date == today_str else 3600.0
+    cache_ttl = BINANCE_TRADES_TODAY_TTL if date == today_str else 3600.0
     _binance_day_trades_cache[(user_id, date)] = (now_ts + cache_ttl, payload)
     return payload
 
