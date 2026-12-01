@@ -242,6 +242,7 @@ def islet(rows: list[dict], haz: dict, t: int, prm: dict, kayma: dict) -> dict:
     son = min(t + HORIZON, len(rows) - 1)
     atr = haz["atr"]
     kalan, gelir = 1.0, 0.0
+    cikislar: list[dict] = []
     zirve = rows[t]["h"]
     deneme = None                 # başarısız tepe denemesinin zirvesi
     kismi_yapildi = False
@@ -282,6 +283,7 @@ def islet(rows: list[dict], haz: dict, t: int, prm: dict, kayma: dict) -> dict:
             alim_gucu_var = alim_zirve > 0 and haz["alim"][j] >= prm["alim_min"] * alim_zirve
             if deneme is not None and guc_zayif and alim_gucu_var and r["c"] < deneme:
                 gelir += 0.5 * r["c"] * (1 - kayma["satis_pct"] / 100.0)
+                cikislar.append({"j": j, "qty": 0.5, "fiyat": r["c"], "sebep": "kismi"})
                 kalan -= 0.5
                 kismi_yapildi = True
                 kismi_bar = j
@@ -293,6 +295,7 @@ def islet(rows: list[dict], haz: dict, t: int, prm: dict, kayma: dict) -> dict:
         if (prm["yuksek_dip"] and kalan > 0 and onayli
                 and r["c"] < onayli[-1] and haz["satis_oran"][j] >= prm["satis_oran"]):
             gelir += kalan * r["c"] * (1 - kayma["satis_pct"] / 100.0)
+            cikislar.append({"j": j, "qty": kalan, "fiyat": r["c"], "sebep": "dip"})
             kalan = 0.0
             kalan_bar = j
             sebep = "dip+satis" if sebep == "ufuk" else sebep + "+dip"
@@ -300,6 +303,7 @@ def islet(rows: list[dict], haz: dict, t: int, prm: dict, kayma: dict) -> dict:
         # --- GÜVENLİK: zirveden k×ATR ---
         if kalan > 0 and r["c"] <= zirve - prm["atr_kat"] * atr[j]:
             gelir += kalan * r["c"] * (1 - kayma["satis_pct"] / 100.0)
+            cikislar.append({"j": j, "qty": kalan, "fiyat": r["c"], "sebep": "atr"})
             kalan = 0.0
             kalan_bar = j
             sebep = "atr" if sebep == "ufuk" else sebep + "+atr"
@@ -309,6 +313,7 @@ def islet(rows: list[dict], haz: dict, t: int, prm: dict, kayma: dict) -> dict:
     if kalan > 0:
         j = son
         gelir += kalan * rows[j]["c"] * (1 - kayma["satis_pct"] / 100.0)
+        cikislar.append({"j": j, "qty": kalan, "fiyat": rows[j]["c"], "sebep": "ufuk"})
         kalan_bar = j
     brut = (gelir / giris - 1) * 100.0
     mfe = (max(rows[k]["h"] for k in range(t + 1, son + 1)) / giris - 1) * 100.0
@@ -318,6 +323,7 @@ def islet(rows: list[dict], haz: dict, t: int, prm: dict, kayma: dict) -> dict:
     return {"brut": brut, "mfe": mfe, "verilen": mfe - brut, "kacirilan": kacirilan,
             "kismi": kismi_yapildi, "kismi_bar": kismi_bar, "kalan_bar": kalan_bar,
             "sure": (kalan_bar or son) - t, "sebep": sebep, "giris": giris,
+            "cikislar": cikislar,
             "dip_sayisi": len(onayli)}
 
 
