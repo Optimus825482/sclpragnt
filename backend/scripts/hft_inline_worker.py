@@ -119,6 +119,21 @@ def run_once(conn, interval: int) -> bool:
     return True
 
 
+def _bekle_kapali(interval_sec: int = 300) -> None:
+    """Yapılandırma eksikse ÇIKMA — bekle.
+
+    2026-12-01 canlı: konteyner `Restarting (0)` döngüsüne giriyordu. Sebep
+    yapılandırma eksikliğinde `return` etmesiydi: Docker yeniden başlatıyor,
+    loglar siliniyor ve sorun görünmez oluyordu. Beklemek, hatayı
+    `docker logs` üzerinde GÖRÜNÜR tutar.
+    """
+    while True:
+        time.sleep(interval_sec)
+        logger.warning("hft_worker: hala yapilandirma bekliyor "
+                       "(pyarrow=%s, api_key=%s)", hft_inline.PYARROW_OK,
+                       bool(hft_inline.api_key()))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="HFT veri + kalibrasyon işçisi")
     ap.add_argument("--interval", type=int, default=int(os.getenv("HFT_INLINE_INTERVAL_SEC", DEFAULT_INTERVAL)))
@@ -134,13 +149,18 @@ def main() -> None:
     logging.getLogger("scalper.hft_inline").setLevel(logging.INFO)
 
     if os.getenv("HFT_WORKER_ENABLED", "true").strip().lower() not in {"1", "true", "yes", "on"}:
-        logger.info("hft_worker: HFT_WORKER_ENABLED=false -> kapali")
+        logger.warning("hft_worker: HFT_WORKER_ENABLED=false -> kapali (beklemede kalinir)")
+        _bekle_kapali()
         return
     if not hft_inline.PYARROW_OK:
-        logger.error("hft_worker: pyarrow yok -> calisamaz (imaj: Dockerfile.collector)")
+        logger.error("hft_worker: pyarrow YOK -> calisamaz. Imaj Dockerfile.collector olmali "
+                     "(pip install pyarrow). Beklemede kalinir.")
+        _bekle_kapali()
         return
     if not hft_inline.api_key():
-        logger.error("hft_worker: CRYPTOHFTDATA_API_KEY yok -> kapali")
+        logger.error("hft_worker: CRYPTOHFTDATA_API_KEY bos -> calisamaz. compose ortam "
+                     "degiskenini kontrol edin. Beklemede kalinir.")
+        _bekle_kapali()
         return
 
     logger.info("hft_worker basladi · aralik=%ss · cache=%s", args.interval, hft_inline.CACHE_DIR)

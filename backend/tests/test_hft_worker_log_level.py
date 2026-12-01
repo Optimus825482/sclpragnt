@@ -51,3 +51,21 @@ def test_basic_config_warn_ile_patlamaz(mod, monkeypatch):
     """Gerçek hata yolu: basicConfig(level=log_level()) hata vermemeli."""
     monkeypatch.setenv("LOG_LEVEL", "warn")
     logging.basicConfig(level=mod.log_level())  # ValueError fırlatmamalı
+
+
+def test_yapilandirma_eksikse_cikmaz_bekler():
+    """2026-12-01 canlı: konteyner `Restarting (0)` döngüsündeydi.
+
+    Sebep: yapılandırma eksikliğinde `return` → konteyner kapanıyor, Docker
+    yeniden başlatıyor, loglar kayboluyor. Artık bekler, hata görünür kalır.
+    """
+    src = YOL.read_text(encoding="utf-8")
+    govde = src.split("def _bekle_kapali", 1)[1].split("def main", 1)[0]
+    assert "while True" in govde and "sleep" in govde
+    # Eksik yapılandırma yolları artık `return` DEĞİL, bekleme çağırmalı.
+    main_govde = src.split("def main", 1)[1]
+    assert main_govde.count("_bekle_kapali()") >= 3
+
+
+def test_bekle_kapali_fonksiyonu_var(mod):
+    assert callable(mod._bekle_kapali)
