@@ -4527,6 +4527,10 @@ async def binance_trailing_guard_loop():
 _EXIT_SIGNAL_PEAK: dict[tuple[int, str], float] = {}
 _EXIT_SIGNAL_FIRST_SEEN: dict[tuple[int, str], float] = {}
 _EXIT_SIGNAL_LAST: dict[tuple[int, str], tuple[str, float]] = {}
+_EXIT_SIGNAL_STREAK: dict[tuple[int, str], int] = {}
+# Kilit: CIK kararı verildiğinde o anki tepe saklanır; fiyat YENİ TEPE yapana kadar
+# karar CIK kalır (gürültüde TUT'a geri dönmez — ölçüm: 18 → 1 karar değişimi).
+_EXIT_SIGNAL_LATCH: dict[tuple[int, str], float] = {}
 
 
 async def _exit_signal_drivers(symbol: str, price: float) -> dict:
@@ -4753,7 +4757,31 @@ async def exit_signal_loop():
                         depth_imbalance=drivers.get("depth_imbalance"),
                         cvd=drivers.get("cvd"), buy_ratio=drivers.get("buy_ratio"),
                         big_net=drivers.get("big_net"), stall=bool(drivers.get("stall")))
-                    res = exit_signals.decide(snap, profile)
+                    res = exit_signals.decide(
+                        snap, profile,
+                        min_retreat_pct=float(getattr(config, "EXIT_SIGNAL_MIN_RETREAT_PCT", 0.8)))
+                    persist = max(1, int(getattr(config, "EXIT_SIGNAL_PERSIST", 2)))
+                    latch_peak = _EXIT_SIGNAL_LATCH.get(key)
+                    if latch_peak is not None:
+                        if peak > latch_peak:      # yeni tepe → kilit açılır
+                            _EXIT_SIGNAL_LATCH.pop(key, None)
+                            _EXIT_SIGNAL_STREAK[key] = 0
+                            res = dict(res, decision="TUT",
+                                       reason="yeni tepe geldi, kilit açıldı")
+                        else:
+                            res = dict(res, decision="CIK",
+                                       reason=f"kilitli: {res.get('reason')}")
+                    elif res["decision"] == "CIK":
+                        streak = _EXIT_SIGNAL_STREAK.get(key, 0) + 1
+                        _EXIT_SIGNAL_STREAK[key] = streak
+                        if streak >= persist:
+                            _EXIT_SIGNAL_LATCH[key] = peak
+                            res = dict(res, reason=f"kilit açıldı: {res.get('reason')}")
+                        else:
+                            res = dict(res, decision="TUT",
+                                       reason=f"ısrar bekleniyor ({streak}/{persist})")
+                    else:
+                        _EXIT_SIGNAL_STREAK[key] = 0
                     last_dec, last_ts = _EXIT_SIGNAL_LAST.get(key, ("", 0.0))
                     every = float(getattr(config, "EXIT_SIGNAL_LOG_EVERY_SEC", 60))
                     if res["decision"] != last_dec or (now_ts - last_ts) >= every:
@@ -5271,6 +5299,23 @@ async def binance_fee_mode_set(payload: dict, request: Request):
     return {"ok": True, **(res if isinstance(res, dict) else {})}
 
 
+def _day_pnl_attribution(sell_time_ms: float, last_buy_ms: float | None,
+                         start_ms: float, end_ms: float) -> tuple[bool, bool]:
+    """(gosterim_gunu, gunluk_kz) — 2026-12-01 düzeltmesi.
+
+    ÖNCEKİ HATA: satış yalnız "son alımın günü" ise işleniyordu; **dün alıp bugün
+    satan** kullanıcının gerçekleşen kârı bugünün GÜNLÜK K/Z'sine HİÇ girmiyordu
+    (satır düne yazılıyor, günlük toplam eksik kalıyordu).
+
+    Yeni sözleşme:
+      gosterim_gunu : satış, girişin (son alım) gününde gösterilir → gidiş-dönüş
+                      aynı satırda görünür (UI mantığı korunur)
+      gunluk_kz     : satışın GERÇEKLEŞTİĞİ güne yazılır → GÜNLÜK NET K/Z doğru
+    """
+    anchor = last_buy_ms if last_buy_ms is not None else sell_time_ms
+    return (start_ms <= anchor < end_ms, start_ms <= sell_time_ms < end_ms)
+
+
 @app.get("/api/binance/trades-day")
 async def binance_trades_day(request: Request, date: str, limit_per_symbol: int = 200):
     """Seçilen günün (YYYY-MM-DD, TR saatine göre) TÜM alım/satım işlemleri.
@@ -5492,12 +5537,13 @@ async def _compute_binance_trades_day(
                 continue
 
             # Güne aitlik: alım kendi gününe; satış son alımının gününe (alımı yoksa kendi gününe).
+            # 2026-12-01: gösterim günü (giriş günü) ile GÜNLÜK K/Z günü (satış günü) ayrıldı.
             if f.get("isBuyer"):
-                anchor_ms = t_time
                 last_buy_ms = t_time
+                is_today = is_pnl_today = (start_ms <= t_time < end_ms)
             else:
-                anchor_ms = last_buy_ms if last_buy_ms is not None else t_time
-            is_today = (start_ms <= anchor_ms < end_ms)
+                is_today, is_pnl_today = _day_pnl_attribution(
+                    t_time, last_buy_ms, start_ms, end_ms)
             if is_today:
                 summary["fills"] += 1
                 day_rows.append(f)
@@ -5551,26 +5597,30 @@ async def _compute_binance_trades_day(
             if is_today:
                 summary["sell_qty"] += qty
                 summary["sell_revenue_try"] += qty * price * rate_to_try
-                if matched > 1e-12:
-                    basis_vwap_orig = basis_cost_orig / matched
-                    basis_vwap_try = basis_cost_try / matched
-                    gross_try = (price * rate_to_try - basis_vwap_try) * matched
-                    net_try = gross_try - comm_try - basis_comm_try
-                    f["basis_price"] = round(basis_vwap_orig, 8)
-                    f["realized_pnl_try"] = round(net_try, 2)
-                    basis_total_try = basis_cost_try + basis_comm_try
-                    f["realized_pnl_pct"] = (round(net_try / basis_total_try * 100, 4)
-                                             if basis_total_try > 0 else None)
+            if matched > 1e-12:
+                basis_vwap_orig = basis_cost_orig / matched
+                basis_vwap_try = basis_cost_try / matched
+                gross_try = (price * rate_to_try - basis_vwap_try) * matched
+                net_try = gross_try - comm_try - basis_comm_try
+                f["basis_price"] = round(basis_vwap_orig, 8)
+                f["realized_pnl_try"] = round(net_try, 2)
+                basis_total_try = basis_cost_try + basis_comm_try
+                f["realized_pnl_pct"] = (round(net_try / basis_total_try * 100, 4)
+                                         if basis_total_try > 0 else None)
+                if is_today:
                     sym_basis_try += basis_total_try
+                    summary["realized_pnl_try"] += net_try
+                # GÜNLÜK NET K/Z: satışın gerçekleştiği güne göre (dün alınmış olsa da)
+                if is_pnl_today:
                     daily_net += net_try
                     daily_gross += gross_try
-                    summary["realized_pnl_try"] += net_try
                     if net_try >= 0:
                         wins += 1
                     else:
                         losses += 1
-                else:
-                    f["realized_pnl_pct"] = None
+            else:
+                f["realized_pnl_pct"] = None
+                if is_today:
                     unmatched += 1
 
         summary["realized_pnl_pct"] = (round(summary["realized_pnl_try"] / sym_basis_try * 100, 4)

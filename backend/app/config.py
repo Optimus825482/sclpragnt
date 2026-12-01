@@ -1554,6 +1554,11 @@ class Config:
     EXIT_SIGNAL_MIN_VALUE_TRY = float(os.getenv("EXIT_SIGNAL_MIN_VALUE_TRY", "50"))
     # Aynı karar tekrar tekrar yazılmasın: karar değişmediyse bu sürede 1 kayıt.
     EXIT_SIGNAL_LOG_EVERY_SEC = float(os.getenv("EXIT_SIGNAL_LOG_EVERY_SEC", "60"))
+    # 2026-12-01 (ölçüm, NILTRY son 100 dk): "0,5×ATR anında" kuralı **18 karar
+    # değişimi** üretiyordu (gürültüde ÇIK/TUT zıplaması). Eşik tabanı + ısrar +
+    # kilit ile **1** değişime indi. KISMI (yarısını sat) kaldırıldı: TUT / ÇIK.
+    EXIT_SIGNAL_MIN_RETREAT_PCT = float(os.getenv("EXIT_SIGNAL_MIN_RETREAT_PCT", "0.8"))
+    EXIT_SIGNAL_PERSIST = int(os.getenv("EXIT_SIGNAL_PERSIST", "2"))
     # Kararın doğruluğunu ölçmek için kaç dakika sonraki fiyat takip edilir.
     EXIT_SIGNAL_FOLLOWUP_MIN = float(os.getenv("EXIT_SIGNAL_FOLLOWUP_MIN", "15"))
     # Trailing/breakeven kapanışı sonrası aynı bildirimle yeniden açılış

@@ -115,12 +115,20 @@ def _driver_values(s: Snapshot) -> dict[str, float | None]:
     }
 
 
-def decide(s: Snapshot, profile: dict) -> dict:
-    """Karar üret: {decision, score, need, reason, drivers}.
+def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> dict:
+    """Karar üret: **yalnız TUT veya CIK** (kullanıcı kararı 2026-12-01).
 
-    Ölçüm dayanağı (CryptoHFTData, +%4/−%2 tepeler):
-      ACETRY defter −0,10 J+0,32 · CHIPTRY CVD −10k J+0,30 · PUMPTRY defter 0 J+0,19
-      BERATRY CVD −10k J+0,17 · EULTRY/NILTRY hiçbiri (J≈0) → yalnız fiyat
+    KISMI (yarısını sat) kaldırıldı — kullanıcı iki durumlu karar istiyor.
+
+    GÜRÜLTÜ KORUMASI (ölçüldü, NILTRY son 100 dk):
+      * Eski kural (0,5×ATR anında) → **18 karar değişimi**
+      * min %0,8 geri çekilme + ısrar + kilit → **1 karar değişimi**
+    Bu yüzden:
+      eşik    = max(0,5×ATR(1m), min_retreat_pct)      (vars. %0,8)
+      CIK     = eşik aşıldı VE sürücüler onaylıyor
+      CIK     = eşiğin 1,5 katı aşıldı VE en az 1 sürücü bozuk (güçlü düşüş)
+      sürücü yoksa (EULTRY/NILTRY): eşik aşıldı → CIK (yalnız fiyat)
+    Israr (2 tur) ve kilit (yeni tepeye kadar) çağıranda tutulur (main loop).
     """
     drivers = profile.get("drivers") or []
     vals = _driver_values(s)
@@ -136,29 +144,31 @@ def decide(s: Snapshot, profile: dict) -> dict:
     peak = s.peak_price or s.price
     dd = max(0.0, peak - s.price)
     dd_pct = (dd / s.price * 100) if s.price else 0.0
-    atr_abs = (s.atr_pct / 100.0) * s.price if s.price else 0.0
-    fast_drop = bool(atr_abs and dd >= 0.5 * atr_abs)
-    soft_drop = bool(atr_abs and dd >= 0.25 * atr_abs)
-
+    floor_pct = 0.8 if min_retreat_pct is None else float(min_retreat_pct)
+    thr_pct = max(0.5 * float(s.atr_pct or 0.0), floor_pct)
+    strong = dd_pct >= thr_pct * 1.5
+    confirmed = dd_pct >= thr_pct and len(broken) >= need
     detail = ", ".join(broken) if broken else "sürücü sağlam"
-    if fast_drop and len(broken) >= need:
+
+    if not drivers:
+        if dd_pct >= thr_pct:
+            return {"decision": "CIK", "score": 0, "need": 0,
+                    "reason": f"geri çekilme %{dd_pct:.2f} ≥ eşik %{thr_pct:.2f} (yalnız fiyat)",
+                    "drivers": [], "dd_pct": dd_pct}
+        return {"decision": "TUT", "score": 0, "need": 0,
+                "reason": f"geri çekilme %{dd_pct:.2f} < eşik %{thr_pct:.2f}", "drivers": [], "dd_pct": dd_pct}
+
+    if confirmed:
         return {"decision": "CIK", "score": len(broken), "need": need,
-                "reason": f"0,5×ATR geri çekilme + {len(broken)}/{need} sürücü bozuk ({detail})",
+                "reason": f"geri çekilme %{dd_pct:.2f} + {len(broken)}/{need} sürücü bozuk ({detail})",
                 "drivers": broken, "dd_pct": dd_pct}
-    if fast_drop:
-        return {"decision": "KISMI", "score": len(broken), "need": need,
-                "reason": "0,5×ATR geri çekilme (sürücü doğrulamadı)",
-                "drivers": broken, "dd_pct": dd_pct}
-    if soft_drop and len(broken) >= max(1, need):
-        return {"decision": "KISMI", "score": len(broken), "need": need,
-                "reason": f"0,25×ATR geri çekilme + {detail}",
-                "drivers": broken, "dd_pct": dd_pct}
-    if s.stall and len(broken) >= need and drivers:
-        return {"decision": "KISMI", "score": len(broken), "need": need,
-                "reason": f"duraklama + {detail}",
+    if strong and len(broken) >= 1:
+        return {"decision": "CIK", "score": len(broken), "need": need,
+                "reason": f"güçlü geri çekilme %{dd_pct:.2f} + {detail}",
                 "drivers": broken, "dd_pct": dd_pct}
     return {"decision": "TUT", "score": len(broken), "need": need,
-            "reason": "geri çekilme yok / sürücüler sağlam",
+            "reason": (f"eşik altı (geri çekilme %{dd_pct:.2f} / eşik %{thr_pct:.2f})"
+                       if dd_pct < thr_pct else f"geri çekilme var ama sürücü onayı yok ({detail})"),
             "drivers": broken, "dd_pct": dd_pct}
 
 

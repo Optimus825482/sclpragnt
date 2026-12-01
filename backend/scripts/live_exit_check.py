@@ -145,29 +145,94 @@ def verdict(r: dict) -> tuple[str, str]:
 
 
 def verdict_calibrated(r: dict) -> tuple[str, str]:
-    """Sembolün KENDİ kalibrasyonuna göre karar (app/data/exit_calibration.json).
+    """Yalnız **TUT / ÇIK** (KISMI kaldırıldı, kullanıcı kararı 2026-12-01).
 
-    Ölçüm özeti (ACETRY 31 tepe, CHIPTRY 33, PUMPTRY 26 · +%4/−%2):
-      ACETRY  : defter < −0,10      J +0,32
-      CHIPTRY : CVD < −10k          J +0,30 · alıcı < 0,45 J +0,27 · whale J +0,21
-      PUMPTRY : defter < 0          J +0,19
-    Fiyat geri çekilmesi ana tetik; sürücüler **doğrulama** katmanı.
+    GÜRÜLTÜ KORUMASI — ölçüldü (NILTRY son 100 dk, 1m mum):
+      eski "0,5×ATR anında" kuralı → **18 karar değişimi**
+      taban %0,8 + 2 tur ısrar + yeni tepeye kadar kilit → **1 karar değişimi**
+    Eşik = max(0,5×ATR1m, %0,8). Sürücü onayı yoksa CIK verilmez (TUT kalır);
+    eşiğin 1,5 katı aşılırsa **en az 1 sürücü** yeterli (güçlü düşüş).
     """
     atr = r.get("atr") or 0.0
     dd = r.get("dd_from_peak")
-    fast_drop = bool(atr and dd is not None and dd >= 0.5 * atr)
-    soft_drop = bool(atr and dd is not None and dd >= 0.25 * atr)
+    px = r.get("price") or 0.0
     broken, need, names = cal_score(r, PROFILE)
-    tag = ", ".join(names) if names else "sürücü sağlam"
-    if fast_drop and broken >= need:
-        return "ÇIK", f"0,5×ATR geri çekilme + {broken}/{need} sürücü bozuk ({tag})"
-    if fast_drop:
-        return "KISMİ ÇIK (yarısını sat)", "0,5×ATR geri çekilme (sürücü doğrulamadı)"
-    if soft_drop and broken >= 1:
-        return "KISMİ ÇIK (yarısını sat)", f"0,25×ATR geri çekilme + {tag}"
-    if r.get("stall") and broken >= need:
-        return "KISMİ ÇIK (yarısını sat)", f"duraklama + {tag}"
-    return "TUT", "geri çekilme yok / sürücüler sağlam"
+    detail = ", ".join(names) if names else "sürücü sağlam"
+    dd_pct = (dd / px * 100) if (dd is not None and px) else 0.0
+    atr_pct = (atr / px * 100) if px else 0.0
+    thr_pct = max(0.5 * atr_pct, MIN_RETREAT_PCT)
+    strong = dd_pct >= thr_pct * 1.5
+    drivers = (PROFILE.get("drivers") or [])
+
+    if not drivers:
+        if dd_pct >= thr_pct:
+            return "ÇIK", f"geri çekilme %{dd_pct:.2f} ≥ eşik %{thr_pct:.2f} (yalnız fiyat)"
+        return "TUT", f"geri çekilme %{dd_pct:.2f} < eşik %{thr_pct:.2f}"
+    if dd_pct >= thr_pct and broken >= need:
+        return "ÇIK", f"geri çekilme %{dd_pct:.2f} + {broken}/{need} sürücü bozuk ({detail})"
+    if strong and broken >= 1:
+        return "ÇIK", f"güçlü geri çekilme %{dd_pct:.2f} + {detail}"
+    if dd_pct < thr_pct:
+        return "TUT", f"eşik altı (geri çekilme %{dd_pct:.2f} / eşik %{thr_pct:.2f})"
+    return "TUT", f"geri çekilme var ama sürücü onayı yok ({detail})"
+
+
+def verdict(r: dict) -> tuple[str, str]:
+    """Karar. Duraklama (5 × 1m mum) 4-5 dakika geç geldiği için yerine
+    **ölçülebilir geri çekilme** de kabul edilir:
+      hızlı: tepe − 0,5×ATR(1m) · yumuşak: tepe − 0,35×ATR(1m)
+    dd ve ATR aynı birimde (mutlak fiyat) karşılaştırılır.
+    """
+    sc = r["score"]
+    stall = r["stall"]
+    atr = r.get("atr") or 0.0
+    dd = r.get("dd_from_peak")
+    fast_drop = bool(atr and dd is not None and dd >= 0.5 * atr)
+    soft_drop = bool(atr and dd is not None and dd >= 0.35 * atr)
+    if sc >= 3 and (stall or fast_drop):
+        why = "duraklama" if stall else "tepeden hızlı geri çekilme"
+        return "ÇIK", f"3+ sürücü bozuk + {why}"
+    if sc >= 2 and (stall or soft_drop):
+        why = "duraklama" if stall else "geri çekilme"
+        return "KISMİ ÇIK (yarısını sat)", f"2 sürücü bozuk + {why}"
+    if sc >= 2:
+        return "TUT (tetikte kal)", "sürücüler bozuluyor ama yeni tepe geliyor"
+    if sc <= 1 and not stall:
+        return "TUT", "sürücüler sağlam, trend sürüyor"
+    return "TUT (izlemeye al)", "karışık sinyal"
+
+
+def verdict_calibrated(r: dict) -> tuple[str, str]:
+    """Yalnız **TUT / ÇIK** (KISMI kaldırıldı, kullanıcı kararı 2026-12-01).
+
+    GÜRÜLTÜ KORUMASI — ölçüldü (NILTRY son 100 dk, 1m mum):
+      eski "0,5×ATR anında" kuralı → **18 karar değişimi**
+      taban %0,8 + 2 tur ısrar + yeni tepeye kadar kilit → **1 karar değişimi**
+    Eşik = max(0,5×ATR1m, %0,8). Sürücü onayı yoksa CIK verilmez (TUT kalır);
+    eşiğin 1,5 katı aşılırsa **en az 1 sürücü** yeterli (güçlü düşüş).
+    """
+    atr = r.get("atr") or 0.0
+    dd = r.get("dd_from_peak")
+    px = r.get("price") or 0.0
+    broken, need, names = cal_score(r, PROFILE)
+    detail = ", ".join(names) if names else "sürücü sağlam"
+    dd_pct = (dd / px * 100) if (dd is not None and px) else 0.0
+    atr_pct = (atr / px * 100) if px else 0.0
+    thr_pct = max(0.5 * atr_pct, MIN_RETREAT_PCT)
+    strong = dd_pct >= thr_pct * 1.5
+    drivers = (PROFILE.get("drivers") or [])
+
+    if not drivers:
+        if dd_pct >= thr_pct:
+            return "ÇIK", f"geri çekilme %{dd_pct:.2f} ≥ eşik %{thr_pct:.2f} (yalnız fiyat)"
+        return "TUT", f"geri çekilme %{dd_pct:.2f} < eşik %{thr_pct:.2f}"
+    if dd_pct >= thr_pct and broken >= need:
+        return "ÇIK", f"geri çekilme %{dd_pct:.2f} + {broken}/{need} sürücü bozuk ({detail})"
+    if strong and broken >= 1:
+        return "ÇIK", f"güçlü geri çekilme %{dd_pct:.2f} + {detail}"
+    if dd_pct < thr_pct:
+        return "TUT", f"eşik altı (geri çekilme %{dd_pct:.2f} / eşik %{thr_pct:.2f})"
+    return "TUT", f"geri çekilme var ama sürücü onayı yok ({detail})"
 
 
 def verdict_calibrated_OLD(r: dict) -> tuple[str, str]:
@@ -215,7 +280,7 @@ def _tag(karar: str) -> str:
     if karar.startswith("ÇIK"):
         return "CIK"
     if karar.startswith("KISMİ"):
-        return "KISMI"
+        return "CIK"
     if karar.startswith("TUT (tetikte"):
         return "TETIK"
     return "TUT"
@@ -226,6 +291,10 @@ def _color(text: str, key: str) -> str:
 
 
 MODE = "calibrated"
+MIN_RETREAT_PCT = 0.8   # taban geri çekilme (ölçülmüş: gürültü filtresi)
+PERSIST_TURNS = 2       # kaç tur üst üste tetiklenirse karar verilir
+_LATCH: dict[str, float] = {}   # CIK kilitliyken o anki tepe
+_STREAK: dict[str, int] = {}    # üst üste tetik sayacı
 PROFILE: dict = {}
 PROFILE_PATH = Path(__file__).resolve().parents[1] / "app" / "data" / "exit_calibration.json"
 
@@ -259,6 +328,9 @@ def cal_score(r: dict, profile: dict) -> tuple[int, int, list[str]]:
 
 
 def _decide(r: dict) -> tuple[str, str]:
+    forced = r.get("_force")
+    if forced:
+        return forced
     return verdict_calibrated(r) if MODE == "calibrated" else verdict(r)
 
 
@@ -294,7 +366,7 @@ def main():
     ap.add_argument("--full", action="store_true", help="her turda ayrıntılı blok")
     ap.add_argument("--mode", default="calibrated", choices=["calibrated", "legacy"],
                     help="calibrated: yalnız emir defteri (ACETRY ölçümü) · legacy: 4 sürücü skoru")
-    ap.add_argument("--grace", type=int, default=3, help="ilk N turda geri çekilme kararı verilmez (ısınma)")
+    ap.add_argument("--grace", type=int, default=1, help="ilk N turda karar verilmez (oturum tepesi tohumlanır)")
     ap.add_argument("--depth-threshold", type=float, default=-0.10,
                     help="defter dengesi eşiği (kalibre: -0.10)")
     args = ap.parse_args()
@@ -328,6 +400,24 @@ def main():
         if i <= args.grace:
             r["dd_from_peak"] = 0.0  # ısınma: geçmiş tepe karar üretmesin
         if not args.full:
+            # ısrar + kilit: gürültüde ÇIK/TUT zıplamasını engeller
+            if sym in _LATCH:
+                if r["price"] > _LATCH[sym]:
+                    _LATCH.pop(sym, None)
+                    _STREAK[sym] = 0
+                    r["_force"] = ("TUT", "yeni tepe geldi, kilit açıldı")
+                else:
+                    r["_force"] = ("ÇIK", "kilitli (yeni tepe gelmedi)")
+            else:
+                karar0, _ = _decide(r)
+                if karar0.startswith("ÇIK"):
+                    _STREAK[sym] = _STREAK.get(sym, 0) + 1
+                    if _STREAK[sym] >= PERSIST_TURNS:
+                        _LATCH[sym] = r["price"]
+                    else:
+                        r["_force"] = ("TUT", f"ısrar bekleniyor ({_STREAK[sym]}/{PERSIST_TURNS})")
+                else:
+                    _STREAK[sym] = 0
             line = _compact(r, sym, args.entry is not None)
             print(line, flush=True)
             tag = _tag(_decide(r)[0])

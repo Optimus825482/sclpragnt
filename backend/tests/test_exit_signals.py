@@ -30,43 +30,57 @@ def test_geri_cekilme_yoksa_tut():
 
 
 def test_geri_cekilme_ve_defter_bozuksa_cik():
-    # ATR %0,4 → 0,4×4,60/100 = 0,0184₺; 0,5×ATR = 0,0092 → tepe 4,74 fiyat 4,72
-    r = E.decide(snap(price=4.72, peak_price=4.74, depth_imbalance=-0.30), ACETRY)
+    # eşik = max(0,5×ATR %0,4 ; taban %0,8) = %0,8 → 4,75→4,70 = %1,06 geçer
+    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=-0.30), ACETRY)
     assert r["decision"] == "CIK"
     assert "depth_imbalance" in r["reason"]
 
 
-def test_geri_cekilme_var_ama_surucu_saglam_kismi():
-    r = E.decide(snap(price=4.72, peak_price=4.74, depth_imbalance=+0.40), ACETRY)
-    assert r["decision"] == "KISMI"
-    assert "doğrulamadı" in r["reason"]
+def test_kucuk_geri_cekilme_artik_tetiklemez():
+    """Ölçüm: 0,5×ATR anında kural 18 karar değişimi üretiyordu → taban %0,8."""
+    r = E.decide(snap(price=4.72, peak_price=4.74, depth_imbalance=-0.90), ACETRY)
+    assert r["decision"] == "TUT"
+    assert "eşik" in r["reason"]
+
+
+def test_geri_cekilme_var_surucu_saglam_tut():
+    """KISMI kaldırıldı: onay yoksa CIK yok, TUT kalır."""
+    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=+0.40), ACETRY)
+    assert r["decision"] == "TUT"
+    assert "onay" in r["reason"]
 
 
 def test_chip_uc_surucuden_ikisi_yeterli():
-    # CVD −20k (bozuk), oran 0,60 (sağlam), big_net −50k (bozuk) → 2/2
     r = E.decide(snap(price=1.50, peak_price=1.53, atr_pct=1.0,
                       cvd=-20000, buy_ratio=0.60, big_net=-50000), CHIP)
     assert r["decision"] == "CIK"
     assert r["need"] == 2
 
 
-def test_chip_tek_surucu_yetmez():
+def test_chip_tek_surucu_gucle_tetikler():
+    """Güçlü geri çekilme (>= 1,5×eşik) + en az 1 sürücü bozuk → CIK."""
     r = E.decide(snap(price=1.50, peak_price=1.53, atr_pct=1.0,
                       cvd=-20000, buy_ratio=0.60, big_net=+5000), CHIP)
-    assert r["decision"] == "KISMI"  # fiyat tetikledi, sürücü doğrulamadı
+    assert r["decision"] == "CIK"
     assert r["score"] == 1
 
 
+def test_chip_tek_surucu_zayif_geri_cekilme_tut():
+    r = E.decide(snap(price=1.51, peak_price=1.52, atr_pct=1.0,
+                      cvd=-20000, buy_ratio=0.60, big_net=+5000), CHIP)
+    assert r["decision"] == "TUT"
+
+
 def test_surucusuz_profil_yalniz_fiyat():
-    """EULTRY/NILTRY: J≈0 → sürücü karara girmez, fiyat tek başına ÇIK der."""
+    """EULTRY/NILTRY: J≈0 → sürücü karara girmez, fiyat tek başına CIK der."""
     r = E.decide(snap(price=2.30, peak_price=2.35, atr_pct=1.0, depth_imbalance=-0.9), PRICE_ONLY)
     assert r["decision"] == "CIK"
     assert r["need"] == 0
-    assert "sürücü" not in r["reason"].split("+")[-1] or True
 
 
-def test_atr_yoksa_karar_uretilmez():
-    r = E.decide(snap(price=2.30, peak_price=2.40, atr_pct=0.0, depth_imbalance=-0.9), ACETRY)
+def test_atr_yoksa_taban_esik_korur():
+    """ATR okunamazsa taban %0,8 yürürlükte: %0,4'lük çekilme tetiklemez."""
+    r = E.decide(snap(price=4.70, peak_price=4.72, atr_pct=0.0, depth_imbalance=-0.9), ACETRY)
     assert r["decision"] == "TUT"
 
 
