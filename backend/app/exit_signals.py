@@ -26,6 +26,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.env_num import env_num
+
 logger = logging.getLogger("scalper.exit_signals")
 
 DDL = """
@@ -122,7 +124,7 @@ def _driver_values(s: Snapshot) -> dict[str, float | None]:
 #: puan (MFE'nin %128'i) → %5, "normal gürültü"nün belirgin üstünde.
 #: CANLI ÖRNEK (2026-12-01, TRUMP): fiyat 54,30 → 46,95 (**-%12,68**) iken kural
 #: "TUT (sürücü sağlam)" diyordu; sürücü onayı olmadığı için çıkış hiç tetiklenmedi.
-EXIT_SIGNAL_HARD_RETREAT_PCT = float(os.getenv("EXIT_SIGNAL_HARD_RETREAT_PCT", "5.0"))
+EXIT_SIGNAL_HARD_RETREAT_PCT = env_num("EXIT_SIGNAL_HARD_RETREAT_PCT", 5.0)
 
 
 def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> dict:

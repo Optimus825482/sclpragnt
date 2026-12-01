@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app import hft_inline  # noqa: E402
+from app.env_num import env_int  # noqa: E402
 import kline_backfill  # noqa: E402  (scripts/kline_backfill.py)
 
 logger = logging.getLogger("scalper.hft_worker")
@@ -104,7 +105,7 @@ def ensure_schema(conn) -> None:
 #: NEDEN (2026-12-01): konteyner yeniden başlayınca yarıda kalan iş 'running'
 #: kalıyordu; claim() yalnız 'queued' aldığı için sembol SONSUZA KADAR bloke
 #: oluyordu (canlı: id=2 BMTTRY running — hiç ilerlemedi).
-QUEUE_STALE_MIN = int(os.getenv("HFT_QUEUE_STALE_MIN", "30"))
+QUEUE_STALE_MIN = env_int("HFT_QUEUE_STALE_MIN", 30)
 
 
 def reset_stale(conn) -> int:
@@ -242,7 +243,8 @@ def _bekle_kapali(interval_sec: int = 300) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="HFT veri + kalibrasyon işçisi")
-    ap.add_argument("--interval", type=int, default=int(os.getenv("HFT_INLINE_INTERVAL_SEC", DEFAULT_INTERVAL)))
+    ap.add_argument("--interval", type=int,
+                    default=env_int("HFT_INLINE_INTERVAL_SEC", DEFAULT_INTERVAL))
     ap.add_argument("--once", action="store_true", help="tek tur çalış ve çık")
     ap.add_argument("--max-turns", type=int, default=0, help="0 = sonsuz")
     args = ap.parse_args()

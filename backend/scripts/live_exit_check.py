@@ -26,6 +26,9 @@ import time
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.env_num import env_num  # noqa: E402
+
 BASE = "https://api.binance.me"
 
 
@@ -243,7 +246,7 @@ MODE = "calibrated"
 # SERT düşüş: bu seviyede sürücü onayı ARANMAZ (2026-12-01 canlı: TRUMP -%12,68
 # iken 'TUT (sürücü sağlam)' diyordu).
 MIN_RETREAT_PCT = 0.8      # taban geri çekilme (ölçülmüş: gürültü filtresi)
-HARD_RETREAT_PCT = float(os.getenv("EXIT_SIGNAL_HARD_RETREAT_PCT", "5.0"))
+HARD_RETREAT_PCT = env_num("EXIT_SIGNAL_HARD_RETREAT_PCT", 5.0)
 PERSIST_TURNS = 2       # kaç tur üst üste tetiklenirse karar verilir
 _LATCH: dict[str, float] = {}   # CIK kilitliyken o anki tepe
 _STREAK: dict[str, int] = {}    # üst üste tetik sayacı

@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app import hft_labeling
+from app.env_num import env_int, env_num
 
 logger = logging.getLogger("scalper.hft_inline")
 
@@ -35,16 +36,16 @@ BASE = "https://api.cryptohftdata.com/v1"
 CACHE_DIR = Path(os.getenv("HFT_CACHE", "/tmp/hftcache"))
 MIN_TOPS = 12
 #: Anahtar yokken istekler arası bekleme (60 istek/dk sınırının altında kalmak için).
-FREE_TIER_GAP_SEC = float(os.getenv("HFT_FREE_TIER_GAP_SEC", "1.1"))
+FREE_TIER_GAP_SEC = env_num("HFT_FREE_TIER_GAP_SEC", 1.1)
 #: Veri yetersizliğinden profil üretilemeyen sembolü ne kadar süre atla (sn).
 #: 2026-12-01: BMTTRY için 45 sn'de bir aynı uyarı basılıyordu (log spam +
 #: gereksiz sorgu). Atlama, log gürültüsünü ve sorgu yükünü keser.
-HEAL_RETRY_SEC = float(os.getenv("HFT_HEAL_RETRY_SEC", "1800"))
+HEAL_RETRY_SEC = env_num("HFT_HEAL_RETRY_SEC", 1800.0)
 _HEAL_SKIP: dict[str, float] = {}
 #: Fiyatı (vwap) olmayan sembolleri yeniden indirmek için pencere (gün).
 #: 30 gün → 14 gün: etiketleme için fazlasıyla yeterli (olaylar 3 dakikada bir
 #: taranıyor), Binance TR kline isteği sayısı yarıya iner (~43 → ~21 istek).
-PRICE_BACKFILL_DAYS = int(os.getenv("HFT_PRICE_BACKFILL_DAYS", "14"))
+PRICE_BACKFILL_DAYS = env_int("HFT_PRICE_BACKFILL_DAYS", 14)
 TOPS_PLAN = [(4.0, 2.0), (3.0, 1.5), (2.0, 1.0)]
 DRIVERS = ["depth_imbalance", "cvd", "buy_ratio", "big_net"]
 GRID = {

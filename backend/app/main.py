@@ -25,6 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 logger = logging.getLogger("scalper.main")
 from app.config import config
+from app.env_num import env_int, env_num
 from app.market_intelligence import (estimate_local_regime, execution_quality,
                                      symbol_safety, trade_economics,
                                      microstructure_snapshot, symbol_outcome_profile,
@@ -3277,13 +3278,13 @@ _binance_day_trades_cache: dict[tuple[int, str], tuple[float, dict]] = {}
 # (ağırlık bütçesini yiyen tek uç). Sebep: "görülmüş varlık" havuzu hiç
 # kırpılmıyordu (229 sembol) ve gün işlemleri her istekte HEPSİ için geçmiş
 # çekiyordu. Sınırlar env ile ayarlanabilir; 0 = sınırsız (eski davranış).
-BINANCE_SEEN_ASSETS_MAX = int(os.getenv("BINANCE_SEEN_ASSETS_MAX", "45"))
-BINANCE_TRADES_SYMBOL_MAX = int(os.getenv("BINANCE_TRADES_SYMBOL_MAX", "40"))
-BINANCE_TRADES_TODAY_TTL = float(os.getenv("BINANCE_TRADES_TODAY_TTL", "180"))
+BINANCE_SEEN_ASSETS_MAX = env_int("BINANCE_SEEN_ASSETS_MAX", 45)
+BINANCE_TRADES_SYMBOL_MAX = env_int("BINANCE_TRADES_SYMBOL_MAX", 40)
+BINANCE_TRADES_TODAY_TTL = env_num("BINANCE_TRADES_TODAY_TTL", 180.0)
 # 2026-12-01: tek bir yavaş sembol tüm "GÜNLÜK NET K/Z" isteğini kilitliyordu
 # (panelde sonsuza kadar "yükleniyor…"). Sembol başına üst sınır konur; aşılırsa
 # o sembol boş döner, kalanlar işlenir ve yanıt `partial` işaretlenir.
-BINANCE_TRADES_SYMBOL_TIMEOUT = float(os.getenv("BINANCE_TRADES_SYMBOL_TIMEOUT", "5"))
+BINANCE_TRADES_SYMBOL_TIMEOUT = env_num("BINANCE_TRADES_SYMBOL_TIMEOUT", 5.0)
 _binance_day_trades_inflight: dict[tuple[int, str], asyncio.Task] = {}
 
 
@@ -3569,11 +3570,11 @@ _POSITIONS_TTL_SEC = 3.0
 # 2026-12-01 ÖLÇÜM: 60 sn çok kısaydı — toz (dust) varlıklar için her dakika
 # yeniden işlem geçmişi sorgulanıyordu (/open/v1/orders/trades 5 dk'da 260 çağrı,
 # önbellek isabet oranı %0). 300 sn, pozitif sonuç önbelleğiyle aynı seviye.
-_COST_NEGATIVE_TTL_SEC = float(os.getenv("BINANCE_COST_NEGATIVE_TTL_SEC", "300"))
+_COST_NEGATIVE_TTL_SEC = env_num("BINANCE_COST_NEGATIVE_TTL_SEC", 300.0)
 #: Bu TRY değerinin altındaki varlıklar için işlem geçmişi HİÇ sorgulanmaz.
 #: Panelde zaten "50 TL altını gizle" var; toz bakiyeler için geçmiş taraması
 #: ağırlık bütçesini boşa harcıyordu. 0 = kapalı (eski davranış).
-_COST_DUST_SKIP_TRY = float(os.getenv("BINANCE_COST_DUST_SKIP_TRY", "25"))
+_COST_DUST_SKIP_TRY = env_num("BINANCE_COST_DUST_SKIP_TRY", 25.0)
 # 2026-10-18 (Binance TR sayfası geç yükleniyor): TTL dolduktan sonra en çok bu kadar saniye "bayat" yanıt
 # HEMEN döner ve arka planda tek-uçuş tazeleme başlar (stale-while-revalidate). Emir/dolum sonrası
 # `_invalidate_positions_cache` kaydı düşürdüğü ve bakiye cache kimliği değiştiği için bayat yanıt

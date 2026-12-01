@@ -14,6 +14,8 @@ import hashlib
 import hmac
 import json
 import os
+
+from app.env_num import env_int, env_num
 import logging
 import math
 import random
@@ -38,12 +40,12 @@ REST_TIMEOUT_SEC = 15
 RECV_WINDOW_MS = 10000
 
 # Binance TR resmi dokümantasyonu: IP başına 1 dakikada 1200 request weight sınırı.
-REST_MAX_WEIGHT_1M = int(os.getenv("REST_MAX_WEIGHT_1M", "1200"))
-REST_WEIGHT_SOFT_LIMIT = int(os.getenv("REST_WEIGHT_SOFT_LIMIT", "950"))  # proaktif bekleme
+REST_MAX_WEIGHT_1M = env_int("REST_MAX_WEIGHT_1M", 1200)
+REST_WEIGHT_SOFT_LIMIT = env_int("REST_WEIGHT_SOFT_LIMIT", 950)  # proaktif bekleme
 #: KORUMA PAYI — 2026-12-01 canlı log: ağırlık 1101/1200'de takılıydı ve HER
 #: istek (stop/iptal dahil) 15 sn bekletiliyordu. Koruma dışı uçlar bu paya
 #: kadar erken yavaşlatılır ki emir iptali/stop emri beklemesin.
-REST_PROTECT_RESERVE = int(os.getenv("REST_PROTECT_RESERVE", "150"))
+REST_PROTECT_RESERVE = env_int("REST_PROTECT_RESERVE", 150)
 REST_REQUEST_GAP_SEC = 0.08  # İki private istek arası min 80ms (istek patlamasını önler)
 
 # B-14: imzalı istekler için sınırlı yeniden deneme + sunucu saati ofseti.
@@ -1716,7 +1718,7 @@ def get_open_orders_partial(api_key: str, api_secret: str) -> bool:
 #: pozisyon korumasını 15 sn bekletiyordu. Aynı sembol için saniyeler içinde
 #: tekrar tekrar aynı geçmiş isteniyordu (panel + maliyet hesabı + günlük K/Z).
 #: Kısa TTL ile tekrarlar birleşir; taze veri ihtiyacı bozulmaz.
-REST_TRADES_CACHE_SEC = float(os.getenv("REST_TRADES_CACHE_SEC", "20"))
+REST_TRADES_CACHE_SEC = env_num("REST_TRADES_CACHE_SEC", 20.0)
 _HISTORY_CACHE: dict[tuple, tuple[float, list[dict]]] = {}
 _HISTORY_LOCK = threading.Lock()
 _HISTORY_MAX_KEYS = 400

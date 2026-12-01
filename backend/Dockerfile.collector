@@ -24,6 +24,7 @@ COPY scripts/kline_backfill.py scripts/kline_backfill.py
 #   app/exit_signals.py   → should_replace_profile koruması
 COPY app/__init__.py app/__init__.py
 COPY app/hft_inline.py app/hft_inline.py
+COPY app/env_num.py app/env_num.py
 COPY app/hft_labeling.py app/hft_labeling.py
 COPY app/exit_signals.py app/exit_signals.py
 

@@ -3,6 +3,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from app.env_num import env_bool, env_int, env_num
+
 # Resolve the backend-local dotenv file from this module's location instead of
 # the process working directory. This keeps secrets such as
 # LLM_ENCRYPTION_KEY available when uvicorn is started from the repository
@@ -1550,9 +1552,10 @@ class Config:
     # Kapatmak için EXIT_SIGNAL_ENABLED=false.
     # --- HFT veri toplama / kalibrasyon işçisi (backend içinde) ---
     # Kapalıysa: hiçbir indirme/kalibrasyon yapılmaz (EXIT_SIGNAL_ENABLED'den bağımsız).
-    HFT_INLINE_WORKER = os.getenv("HFT_INLINE_WORKER", "true").strip().lower() in {"1", "true", "yes", "on"}
+    HFT_INLINE_WORKER = env_bool("HFT_INLINE_WORKER", True)
     # Kuyruk yoklama aralığı (sn).
-    HFT_INLINE_INTERVAL_SEC = int(os.getenv("HFT_INLINE_INTERVAL_SEC", "45"))
+    # Boş string gelebilir (Coolify) → env_int toleranslı (2026-12-01 kesintisi).
+    HFT_INLINE_INTERVAL_SEC = env_int("HFT_INLINE_INTERVAL_SEC", 45)
     EXIT_SIGNAL_ENABLED = os.getenv("EXIT_SIGNAL_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
     EXIT_SIGNAL_INTERVAL_SEC = float(os.getenv("EXIT_SIGNAL_INTERVAL_SEC", "20"))
     # Çok küçük bakiyeleri (toz) izleme: TRY değeri bu eşiğin altındaysa atlanır.
