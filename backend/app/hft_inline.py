@@ -34,6 +34,8 @@ logger = logging.getLogger("scalper.hft_inline")
 BASE = "https://api.cryptohftdata.com/v1"
 CACHE_DIR = Path(os.getenv("HFT_CACHE", "/tmp/hftcache"))
 MIN_TOPS = 12
+#: Anahtar yokken istekler arası bekleme (60 istek/dk sınırının altında kalmak için).
+FREE_TIER_GAP_SEC = float(os.getenv("HFT_FREE_TIER_GAP_SEC", "1.1"))
 TOPS_PLAN = [(4.0, 2.0), (3.0, 1.5), (2.0, 1.0)]
 DRIVERS = ["depth_imbalance", "cvd", "buy_ratio", "big_net"]
 GRID = {
@@ -241,6 +243,10 @@ def ingest_symbol(conn, symbol: str, t0: float, t1: float) -> tuple[int, int]:
         if int(have or 0) >= 30:
             cur += timedelta(hours=1)
             continue
+        # Ücretsiz katman (anahtar yok) IP başına 60 istek/dk ile sınırlı.
+        # Saatlik indirmeler sıralı olduğundan basit bir aralık yeterlidir.
+        if not api_key():
+            time.sleep(FREE_TIER_GAP_SEC)
         tp = fetch(date, hour, symbol, "trades")
         if tp is None:                     # parite yok → USDT'ye düş
             alt = symbol[:-3] + "USDT" if symbol.endswith("TRY") else None

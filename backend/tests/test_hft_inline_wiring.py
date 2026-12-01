@@ -84,3 +84,15 @@ def test_supervisor_isci_kapatilabilir(monkeypatch):
     spec.loader.exec_module(m)
     monkeypatch.setenv("HFT_WORKER_ENABLED", "false")
     assert m._worker_enabled() is False
+
+
+def test_ucretsiz_katman_destegi_var():
+    """2026-12-01: anahtar hiçbir serviste yoktu; cryptohftdata ücretsiz katmanı
+    (IP başına 60 istek/dk) anahtarsız çalışıyor. İşçi durmamalı, yavaşlamalı."""
+    kaynak = (KOK / "backend" / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
+    assert "UCRETSIZ KATMAN" in kaynak
+    assert "_bekle_kapali()" in kaynak  # pyarrow yoksa hâlâ bekler (o gerçek engel)
+
+    hl = (KOK / "backend" / "app" / "hft_inline.py").read_text(encoding="utf-8")
+    assert "FREE_TIER_GAP_SEC" in hl
+    assert "HFT_FREE_TIER_GAP_SEC" in hl

@@ -64,7 +64,9 @@ def test_yapilandirma_eksikse_cikmaz_bekler():
     assert "while True" in govde and "sleep" in govde
     # Eksik yapılandırma yolları artık `return` DEĞİL, bekleme çağırmalı.
     main_govde = src.split("def main", 1)[1]
-    assert main_govde.count("_bekle_kapali()") >= 3
+    # pyarrow yok / HFT_WORKER_ENABLED=false → bekle (2026-12-01: api_key artık
+    # engel değil, ücretsiz katmanla devam edilir)
+    assert main_govde.count("_bekle_kapali()") >= 2
 
 
 def test_bekle_kapali_fonksiyonu_var(mod):

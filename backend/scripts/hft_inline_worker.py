@@ -158,12 +158,17 @@ def main() -> None:
         _bekle_kapali()
         return
     if not hft_inline.api_key():
-        logger.error("hft_worker: CRYPTOHFTDATA_API_KEY bos -> calisamaz. compose ortam "
-                     "degiskenini kontrol edin. Beklemede kalinir.")
-        _bekle_kapali()
-        return
+        # 2026-12-01: anahtar hiçbir serviste tanımlı değil; AMA cryptohftdata
+        # ücretsiz katmanı anahtarsız çalışıyor (IP başına 60 istek/dk) ve
+        # cvd-collector zaten bu şekilde indiriyor. İşçiyi durdurmak yerine
+        # yavaş modda çalıştır: indirmeler sıralı, dakikada 60'ın çok altında.
+        logger.warning("hft_worker: CRYPTOHFTDATA_API_KEY yok -> UCRETSIZ KATMAN "
+                       "(IP basina 60 istek/dk). Indirmeler yavaslatildi.")
 
-    logger.info("hft_worker basladi · aralik=%ss · cache=%s", args.interval, hft_inline.CACHE_DIR)
+    logger.info("hft_worker basladi · aralik=%ss · cache=%s · anahtar=%s",
+                args.interval, hft_inline.CACHE_DIR, "var" if hft_inline.api_key() else "YOK (ucretsiz katman)")
+    if not hft_inline.api_key():
+        time.sleep(3)   # ücretsiz katmanda ilk tur öncesi kısa nefes
     turns = 0
     while True:
         try:
