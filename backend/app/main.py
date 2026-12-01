@@ -3278,8 +3278,12 @@ _binance_day_trades_cache: dict[tuple[int, str], tuple[float, dict]] = {}
 # kırpılmıyordu (229 sembol) ve gün işlemleri her istekte HEPSİ için geçmiş
 # çekiyordu. Sınırlar env ile ayarlanabilir; 0 = sınırsız (eski davranış).
 BINANCE_SEEN_ASSETS_MAX = int(os.getenv("BINANCE_SEEN_ASSETS_MAX", "45"))
-BINANCE_TRADES_SYMBOL_MAX = int(os.getenv("BINANCE_TRADES_SYMBOL_MAX", "90"))
+BINANCE_TRADES_SYMBOL_MAX = int(os.getenv("BINANCE_TRADES_SYMBOL_MAX", "40"))
 BINANCE_TRADES_TODAY_TTL = float(os.getenv("BINANCE_TRADES_TODAY_TTL", "180"))
+# 2026-12-01: tek bir yavaş sembol tüm "GÜNLÜK NET K/Z" isteğini kilitliyordu
+# (panelde sonsuza kadar "yükleniyor…"). Sembol başına üst sınır konur; aşılırsa
+# o sembol boş döner, kalanlar işlenir ve yanıt `partial` işaretlenir.
+BINANCE_TRADES_SYMBOL_TIMEOUT = float(os.getenv("BINANCE_TRADES_SYMBOL_TIMEOUT", "5"))
 _binance_day_trades_inflight: dict[tuple[int, str], asyncio.Task] = {}
 
 
@@ -5505,13 +5509,22 @@ async def _compute_binance_trades_day(
     # Rate limit dostu eşzamanlılık (Semaphore: 3) ve nazik istek aralığı
     sem: asyncio.Semaphore = asyncio.Semaphore(3)
 
+    slow_symbols: list[str] = []
+
     async def fetch_symbol(sym_concat: str) -> list[dict]:
         async with sem:
             await asyncio.sleep(0.06)
             try:
-                return await asyncio.to_thread(
-                    get_trade_history, api_key, api_secret, sym_concat,
-                    start_ms, end_ms, max(1, min(limit_per_symbol, 1000)), 0)
+                return await asyncio.wait_for(
+                    asyncio.to_thread(
+                        get_trade_history, api_key, api_secret, sym_concat,
+                        start_ms, end_ms, max(1, min(limit_per_symbol, 1000)), 0),
+                    timeout=BINANCE_TRADES_SYMBOL_TIMEOUT)
+            except (asyncio.TimeoutError, TimeoutError):
+                slow_symbols.append(sym_concat)
+                logger.warning("Binance TR gün işlemleri %s: zaman aşımı (%.1fs)",
+                               sym_concat, BINANCE_TRADES_SYMBOL_TIMEOUT)
+                return []
             except Exception as exc:
                 logger.debug("Binance TR gün işlemleri %s: %s", sym_concat, exc)
                 return []
@@ -5761,6 +5774,8 @@ async def _compute_binance_trades_day(
     rows.sort(key=lambda t: (float(t.get("time") or 0), str(t.get("symbol") or "")), reverse=True)
     payload = {"trades": rows, "count": len(rows),
                "symbols_scanned": len(tasks), "assets": len(assets),
+               # Panel "yükleniyor…" yerine kısmi sonucu gösterebilsin.
+               "partial": bool(slow_symbols), "slow_symbols": slow_symbols[:5],
                "symbol_summary": symbol_summary,
                "daily": {"realized_pnl_try": round(daily_net, 2),
                          "gross_pnl_try": round(daily_gross, 2),
