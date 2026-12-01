@@ -26,10 +26,16 @@ from fastapi.middleware.cors import CORSMiddleware
 logger = logging.getLogger("scalper.main")
 from app.config import config
 from app.env_num import env_int, env_num
-from app.market_intelligence import (estimate_local_regime, execution_quality,
-                                     symbol_safety, trade_economics,
-                                     microstructure_snapshot, symbol_outcome_profile,
-                                     symbol_behavior_profile, regime_transition_signal)
+from app.market_intelligence import (
+    estimate_local_regime,
+    execution_quality,
+    symbol_safety,
+    trade_economics,
+    microstructure_snapshot,
+    symbol_outcome_profile,
+    symbol_behavior_profile,
+    regime_transition_signal,
+)
 from app.self_learning import build_learning_context
 from app.market_data import MarketData
 from app.microflow import microflow
@@ -46,7 +52,14 @@ from app import database
 from app import order_requests
 from app import binance_tr_user_stream
 from app import runtime_deps
-from app.binance_tr_public import klines as fetch_klines, historical_klines, trading_symbols, ticker_24h, orderbook, top_gainers
+from app.binance_tr_public import (
+    klines as fetch_klines,
+    historical_klines,
+    trading_symbols,
+    ticker_24h,
+    orderbook,
+    top_gainers,
+)
 from app import binance_tr_public
 from app.technical_analysis import calculate_snapshot, _atr, _bollinger, _cci, _ema, _mfi, _sma
 from app.forecast_learning import normalize_direction, evaluate_forecast, derive_lessons
@@ -58,11 +71,24 @@ from app import chat_prediction_learning
 from app import chat_prediction_replay
 from app import llm_analysis
 from app.trade_plan import floor_to_step  # 2026-10-18: lot yuvarlamasının tek kaynağı (Decimal)
-from app.binance_tr_private import (get_account_balance, get_trade_history, get_symbol_filters,
-                                    place_market_sell, place_market_buy, place_oco_sell,
-                                    place_stop_loss_sell, place_limit_sell, cancel_order, get_open_orders,
-                                    place_spot_order, get_order_detail, BinanceTrAmbiguousOrderError,
-                                    BinanceTrApiError, BinanceTrPartialFillError, reconcile_sell_fill)
+from app.binance_tr_private import (
+    get_account_balance,
+    get_trade_history,
+    get_symbol_filters,
+    place_market_sell,
+    place_market_buy,
+    place_oco_sell,
+    place_stop_loss_sell,
+    place_limit_sell,
+    cancel_order,
+    get_open_orders,
+    place_spot_order,
+    get_order_detail,
+    BinanceTrAmbiguousOrderError,
+    BinanceTrApiError,
+    BinanceTrPartialFillError,
+    reconcile_sell_fill,
+)
 from app.embedding_worker import worker as embedding_worker, trade_document, signal_document
 from app.memory_service import build_document
 from app import memory_service
@@ -78,22 +104,44 @@ from app.real_exit_reminder import reminder_loop
 from app.daily_first_notification import daily_first_notification_loop
 from app.n7_scan_job import n7_hourly_loop
 from app import pattern_research
-from app.agent_learning import (new_trace_id, start_trace, append_event, finish_trace,
-                                 evaluate_output, save_evaluation, save_experience, upsert_instinct, set_runtime_pool,
-                                 promote_validated_instincts)
+from app.agent_learning import (
+    new_trace_id,
+    start_trace,
+    append_event,
+    finish_trace,
+    evaluate_output,
+    save_evaluation,
+    save_experience,
+    upsert_instinct,
+    set_runtime_pool,
+    promote_validated_instincts,
+)
 from app.ws_runtime import ws_manager
+
 try:
     import asyncpg
 except ImportError:
     asyncpg = None
 from app.state import market, analyzer, apply_symbol_universe  # noqa: F401  (shared singletons)
 from app.api_common import (  # noqa: F401
-    _start_background, _background_tasks,
-    _json_safe_positions, _fresh_public_price, _llm_guard_block_reason, correlation_monitor,
-    _radar_snapshot, _radar_response_cache, log_user_action, client_context,
-    rate_limit, loop_health,
+    _start_background,
+    _background_tasks,
+    _json_safe_positions,
+    _fresh_public_price,
+    _llm_guard_block_reason,
+    correlation_monitor,
+    _radar_snapshot,
+    _radar_response_cache,
+    log_user_action,
+    client_context,
+    rate_limit,
+    loop_health,
     # Denetim 3.4 #36: kapanış sırasında supervisor'ın yeniden görev üretmesini engelle.
-    begin_shutdown, end_shutdown, is_shutting_down, clear_background_registry)
+    begin_shutdown,
+    end_shutdown,
+    is_shutting_down,
+    clear_background_registry,
+)
 from app.routers import llm_chat as llm_chat_routes
 from app.routers import chart_forecast as chart_forecast_routes
 from app.routers import (
@@ -108,22 +156,46 @@ from app.routers import global_radar as global_radar_routes
 from app.routers import cmc as cmc_routes
 from app.routers.global_radar import global_radar_loop
 from app.routers.maintenance import (  # noqa: F401
-    backfill_symbol_history, backfill_missing_active_history, history_candle_loop, microstructure_snapshot_loop)
+    backfill_symbol_history,
+    backfill_missing_active_history,
+    history_candle_loop,
+    microstructure_snapshot_loop,
+)
 from app.routers.llm_chat import (  # noqa: F401
-    llm_forecast_evaluation_loop, chat_prediction_learning_loop, chat_prediction_auto_trade_loop,
-    llm_position_manager_loop, _price_watch_symbol, _llm_entry_quality_gate,
-    _parse_forecast_response, _complete_forecast_text, scan_market_snapshots,
-    deep_analyze_symbol, detect_15m_upside_candidates, detect_5m_upside_candidates)
+    llm_forecast_evaluation_loop,
+    chat_prediction_learning_loop,
+    chat_prediction_auto_trade_loop,
+    llm_position_manager_loop,
+    _price_watch_symbol,
+    _llm_entry_quality_gate,
+    _parse_forecast_response,
+    _complete_forecast_text,
+    scan_market_snapshots,
+    deep_analyze_symbol,
+    detect_15m_upside_candidates,
+    detect_5m_upside_candidates,
+)
 from app.routers.runtime import (  # noqa: F401
-    ws_broadcast_loop, alert_loop, strategy_loop, radar_loop,
-    refresh_top_gainer_symbols, top_gainers_refresh_loop, refresh_symbol_activity,
-    bootstrap_symbol_activity, symbol_activity_loop, llm_replenish_after_close, llm_idle_trigger_loop,
-    _radar_lock, _ws_snapshot_cache, correlation_refresh_loop, correlation_exposure_status,
-    derivatives_refresh_loop)
+    ws_broadcast_loop,
+    alert_loop,
+    strategy_loop,
+    radar_loop,
+    refresh_top_gainer_symbols,
+    top_gainers_refresh_loop,
+    refresh_symbol_activity,
+    bootstrap_symbol_activity,
+    symbol_activity_loop,
+    llm_replenish_after_close,
+    llm_idle_trigger_loop,
+    _radar_lock,
+    _ws_snapshot_cache,
+    correlation_refresh_loop,
+    correlation_exposure_status,
+    derivatives_refresh_loop,
+)
 from app.routers.velocity import velocity_learning_loop, autonomous_velocity_loop, load_velocity_atr_profiles  # noqa: F401
 from app.routers.chart_forecast import chart_forecast_evaluation_loop  # noqa: F401
-from app.routers.monitoring import (rising_evidence_loop, daily_momentum_loop,
-                                    daily_rising_combined_loop)  # noqa: F401
+from app.routers.monitoring import rising_evidence_loop, daily_momentum_loop, daily_rising_combined_loop  # noqa: F401
 from app.combined_paper import combined_paper_management_loop  # noqa: F401
 from app.routers import monitoring  # noqa: F401
 
@@ -148,7 +220,8 @@ def _cors_origins_from_env() -> list[str]:
     if "*" in origins:
         logger.critical(
             "CORS_ORIGINS '*' içeriyor ama allow_credentials=True; wildcard origin "
-            "REDDEDİLDİ (G-25). Açık origin listesi verin.")
+            "REDDEDİLDİ (G-25). Açık origin listesi verin."
+        )
         origins = [origin for origin in origins if origin != "*"]
     if not origins:
         logger.critical("CORS_ORIGINS geçerli origin bırakmadı; localhost varsayılanı kullanılıyor.")
@@ -197,9 +270,13 @@ cors_origins = _cors_origins_from_env()
 # Explicit method/header allowlist: wildcard methods+headers combined with
 # credentials is a known CORS misconfiguration risk if CORS_ORIGINS is ever
 # broadened. The API only needs the methods below. G-25: `*` reddedilir.
-app.add_middleware(CORSMiddleware, allow_origins=cors_origins, allow_credentials=True,
-                   allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-                   allow_headers=["Authorization", "Content-Type", "X-Real-IP", "X-Bridge-Secret"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Real-IP", "X-Bridge-Secret"],
+)
 app.add_middleware(SecurityHeadersMiddleware)
 # 2026-11-29 (gözlemlenebilirlik): /metrics + istek sayısı/süre metrikleri.
 # GÜVENLİK: /metrics erişimi `metrics.metrics_allowed` ile ayrıca kapılır
@@ -224,6 +301,7 @@ from app.routers import snapback as snapback_routes
 from app.routers import user_prefs as user_prefs_routes
 from app.routers import binance_trade as binance_trade_routes
 from app.routers import journal as journal_routes
+
 app.include_router(auto_paper_routes.router)
 app.include_router(auto_paper_diagnostic_routes.router)
 app.include_router(macd_monitor_routes.router)
@@ -234,20 +312,26 @@ app.include_router(cmc_routes.router)
 app.include_router(binance_trade_routes.router)
 app.include_router(journal_routes.router)
 from app.routers import portfolio_band as portfolio_band_routes
+
 app.include_router(portfolio_band_routes.router)
 from app.routers import ma_buy as ma_buy_routes
+
 app.include_router(ma_buy_routes.router)
 from app.routers import radar_log as radar_log_routes
+
 app.include_router(radar_log_routes.router)
 from app.routers import n7_scan as n7_scan_routes
+
 app.include_router(n7_scan_routes.router)
 from app.routers import ai_trading_suite_routes
+
 app.include_router(ai_trading_suite_routes.router)
 app.include_router(ai_trading_suite_routes.router_alias)
 
 
 _TTS_VOICE = "tr-TR-EmelNeural"
 _TTS_EMOJI = re.compile("[\\U00010000-\\U0010ffff]")
+
 
 def _speech_text(value: object) -> str:
     text = str(value or "")
@@ -256,10 +340,12 @@ def _speech_text(value: object) -> str:
     text = re.sub(r"!?\[([^]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"[#>*_~|]", " ", text)
     text = _TTS_EMOJI.sub(" ", text)
+
     # Give the Turkish neural voice unambiguous financial/market notation.
     def decimal(value):
         number = str(value).replace(",", ".")
         return number.replace("-", "eksi ").replace(".", " virgül ")
+
     text = re.sub(r"%\s*(-?\d+(?:[.,]\d+)?)", lambda m: "yüzde " + decimal(m.group(1)), text)
     text = re.sub(r"(-?\d+(?:[.,]\d+)?)\s*%", lambda m: "yüzde " + decimal(m.group(1)), text)
     text = re.sub(r"(?<![\w%])-\s*(\d+(?:[.,]\d+)?)", lambda m: "eksi " + decimal(m.group(1)), text)
@@ -269,6 +355,7 @@ def _speech_text(value: object) -> str:
     text = re.sub(r"(?<![\w-])(\d+)[.,](\d+)", lambda m: f"{m.group(1)} virgül {m.group(2)}", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text[:1200]
+
 
 @app.post("/api/tts/edge")
 async def edge_tts_audio(payload: dict, request: Request = None):
@@ -280,6 +367,7 @@ async def edge_tts_audio(payload: dict, request: Request = None):
     if edge_tts is None:
         try:
             import edge_tts as runtime_edge_tts
+
             edge_tts = runtime_edge_tts
         except ImportError:
             pass
@@ -293,18 +381,37 @@ async def edge_tts_audio(payload: dict, request: Request = None):
         pitch = max(-50, min(50, int(payload.get("pitch", 0))))
     except (TypeError, ValueError):
         raise HTTPException(400, "Ses hızı ve perde sayısal olmalı")
+
     async def audio():
         communicate = edge_tts.Communicate(text, _TTS_VOICE, rate=f"{rate:+d}%", pitch=f"{pitch:+d}Hz")
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 yield chunk["data"]
+
     return StreamingResponse(audio(), media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.middleware("http")
 async def require_admin_session(request: Request, call_next):
-    public_paths = {"/health", "/metrics", "/api/auth/status", "/api/auth/login", "/_diag/paper", "/api/diag/rest-weight", "/api/diag/hft", "/api/v1/ai-trading-suite/status", "/api/ai-trading-suite/status", "/api/v1/ai-trading-suite/chart-score", "/api/ai-trading-suite/chart-score"}
-    if request.method == "OPTIONS" or request.url.path in public_paths or request.url.path.startswith("/api/v1/ai-trading-suite/") or request.url.path.startswith("/api/ai-trading-suite/"):
+    public_paths = {
+        "/health",
+        "/metrics",
+        "/api/auth/status",
+        "/api/auth/login",
+        "/_diag/paper",
+        "/api/diag/rest-weight",
+        "/api/diag/hft",
+        "/api/v1/ai-trading-suite/status",
+        "/api/ai-trading-suite/status",
+        "/api/v1/ai-trading-suite/chart-score",
+        "/api/ai-trading-suite/chart-score",
+    }
+    if (
+        request.method == "OPTIONS"
+        or request.url.path in public_paths
+        or request.url.path.startswith("/api/v1/ai-trading-suite/")
+        or request.url.path.startswith("/api/ai-trading-suite/")
+    ):
         return await call_next(request)
     if not security.auth_configured():
         return JSONResponse({"detail": "Yönetici kimlik doğrulaması yapılandırılmamış"}, status_code=503)
@@ -312,16 +419,18 @@ async def require_admin_session(request: Request, call_next):
     # doğrulanır. Uyuşmazsa (çalınmış cookie / farklı tarayıcı) 401 → yeni giriş
     # gerekir. Aynı tarayıcıda sayfa yenileme / yeniden bağlanma UA değiştirmediği
     # için normal kullanım bozulmaz.
-    if not security.request_authenticated(request.headers, request.cookies,
-                                          client_fingerprint=security.client_fingerprint(request)):
+    if not security.request_authenticated(
+        request.headers, request.cookies, client_fingerprint=security.client_fingerprint(request)
+    ):
         return JSONResponse({"detail": "Kimlik doğrulama gerekli"}, status_code=401)
     return await call_next(request)
 
 
 def _session_user(request: Request):
     """Current principal from cookie/bearer, or None."""
-    return security.request_user(request.headers, request.cookies,
-                                 client_fingerprint=security.client_fingerprint(request))
+    return security.request_user(
+        request.headers, request.cookies, client_fingerprint=security.client_fingerprint(request)
+    )
 
 
 def _session_identity(request) -> tuple[str | None, str | None]:
@@ -333,8 +442,12 @@ def _session_identity(request) -> tuple[str | None, str | None]:
     if request is None:
         return None, None
     try:
-        user = security.request_user(request.headers, request.cookies,
-                                     client_fingerprint=security.client_fingerprint(request)) or {}
+        user = (
+            security.request_user(
+                request.headers, request.cookies, client_fingerprint=security.client_fingerprint(request)
+            )
+            or {}
+        )
     except Exception:
         return None, None
     return user.get("username"), user.get("role")
@@ -384,10 +497,12 @@ _verify_password = functools.partial(security.verify_password)
 @app.get("/api/auth/status")
 async def auth_status(request: Request):
     user = _session_user(request)
-    return {"configured": security.auth_configured(),
-            "authenticated": user is not None,
-            "username": (user or {}).get("username"),
-            "role": (user or {}).get("role")}
+    return {
+        "configured": security.auth_configured(),
+        "authenticated": user is not None,
+        "username": (user or {}).get("username"),
+        "role": (user or {}).get("role"),
+    }
 
 
 @app.get("/api/profile")
@@ -450,19 +565,29 @@ async def profile_update_password(payload: dict, request: Request):
     user = await database.get_user_by_username(principal.get("username") or "")
     if not user:
         # DB kaydı olmayan env-admin: profil şifresi değiştirilemez
-        raise HTTPException(status_code=409, detail="Bu kullanıcı için profil şifre değişikliği desteklenmiyor (env yöneticisi)")
+        raise HTTPException(
+            status_code=409, detail="Bu kullanıcı için profil şifre değişikliği desteklenmiyor (env yöneticisi)"
+        )
     if not await asyncio.to_thread(_verify_password, current_password, user.get("password_hash") or ""):
         raise HTTPException(status_code=403, detail="Mevcut şifre hatalı")
     updated = await database.update_user(
-        int(user["id"]), password_hash=await asyncio.to_thread(_hash_password, new_password))
+        int(user["id"]), password_hash=await asyncio.to_thread(_hash_password, new_password)
+    )
     if not updated:
         raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
     security.set_user_session_version(
         updated.get("username") or principal.get("username") or "",
         int(updated.get("session_version") or 0),
     )
-    await log_user_action(principal.get("username"), principal.get("role"), "user", "PASSWORD_CHANGE",
-                          target=principal.get("username"), details={"via": "profile"}, request=request)
+    await log_user_action(
+        principal.get("username"),
+        principal.get("role"),
+        "user",
+        "PASSWORD_CHANGE",
+        target=principal.get("username"),
+        details={"via": "profile"},
+        request=request,
+    )
     return {"ok": True, "message": "Şifre güncellendi", "paper_only": True}
 
 
@@ -477,6 +602,7 @@ async def dashboard_summary():
     summary = await database.get_dashboard_summary()
     try:
         from app.routers import runtime as _runtime
+
         summary = _runtime.dashboard_live_overlay(summary)
     except Exception as exc:  # noqa: BLE001 — canlı katman özeti düşürmez
         print(f"[Dashboard] canlı portföy katmanı atlandı: {exc}", flush=True)
@@ -499,9 +625,15 @@ async def auth_login(payload: dict, response: Response, request: Request):
     # olur; tek IP'den gelen saldırı tüm kullanıcıları kilitleyemez.
     client_key = security.login_lockout_key(username, request)
     if not security.login_allowed(client_key):
-        await log_user_action(None, None, "auth", "LOGIN_BLOCKED",
-                              target=username or None,
-                              details={"reason": "too_many_attempts"}, request=request)
+        await log_user_action(
+            None,
+            None,
+            "auth",
+            "LOGIN_BLOCKED",
+            target=username or None,
+            details={"reason": "too_many_attempts"},
+            request=request,
+        )
         raise HTTPException(status_code=429, detail="Çok fazla başarısız giriş; 5 dakika sonra tekrar deneyin")
     # Varsayılan admin (env şifresi) ile DB kullanıcısı aynı anda denenir:
     # env'de SCALPER_ADMIN_PASSWORD tanımlıysa o şifreyle "admin" girişine izin ver.
@@ -515,7 +647,8 @@ async def auth_login(payload: dict, response: Response, request: Request):
         # PBKDF2 (200k iterasyon) ~100 ms sürer; event loop'u bloke etmemek
         # için thread'e atılır (giriş denemesi başına tüm API'yi dondurmaz).
         matched = bool(user.get("is_active")) and await asyncio.to_thread(
-            _verify_password, password, user.get("password_hash") or "")
+            _verify_password, password, user.get("password_hash") or ""
+        )
         if user.get("is_active") and not matched:
             matched = False
     elif username == "admin":
@@ -524,8 +657,12 @@ async def auth_login(payload: dict, response: Response, request: Request):
         if matched:
             # 2026-10-15 (denetim düzeltmesi): env-admin'in bellekteki oturum
             # sürümü korunur (logout bump'ı sonraki login'de 0'a sıfırlanmasın).
-            user = {"username": "admin", "role": "admin", "is_active": True,
-                    "session_version": security.get_user_session_version("admin")}
+            user = {
+                "username": "admin",
+                "role": "admin",
+                "is_active": True,
+                "session_version": security.get_user_session_version("admin"),
+            }
     else:
         # 2026-10-15 (denetim düzeltmesi): Kullanıcı adı sayımı (timing).
         # Var olmayan kullanıcıda PBKDF2 hiç çalışmıyor ve yanıt ~100 ms erken
@@ -535,14 +672,27 @@ async def auth_login(payload: dict, response: Response, request: Request):
         matched = False
     security.record_login_result(client_key, matched)
     if not matched or user is None:
-        await log_user_action(username, None, "auth", "LOGIN_FAILED",
-                              target=username, details={"reason": "bad_credentials"}, request=request)
+        await log_user_action(
+            username,
+            None,
+            "auth",
+            "LOGIN_FAILED",
+            target=username,
+            details={"reason": "bad_credentials"},
+            request=request,
+        )
         raise HTTPException(status_code=401, detail="Kullanıcı adı veya şifre hatalı")
     role = str(user.get("role") or "user").lower()
     session_version = int(user.get("session_version") or 0)
     security.set_user_session_version(user.get("username") or username, session_version)
-    await log_user_action((user.get("username") or username).lower(), role, "auth", "LOGIN_SUCCESS",
-                          target=(user.get("username") or username).lower(), request=request)
+    await log_user_action(
+        (user.get("username") or username).lower(),
+        role,
+        "auth",
+        "LOGIN_SUCCESS",
+        target=(user.get("username") or username).lower(),
+        request=request,
+    )
     cookie_secure = os.getenv("SCALPER_COOKIE_SECURE", "1") == "1"
     # 2026-09-16: Uygulama TERS PROXY (Coolify/Traefik) arkasında çalışırken TLS
     # proxy'de sonlanır ve backend her isteği düz http olarak görür. Bu yüzden
@@ -558,22 +708,32 @@ async def auth_login(payload: dict, response: Response, request: Request):
         # kombinasyonunda tarayıcı oturum cookie'sini REDDEDER ve login
         # SESSİZCE döngüye girer. Ayarı değiştirmek yerine bir kez uyarı logla:
         # LAN için SCALPER_COOKIE_SECURE=0 (veya ters proxy ile https) gerekir.
-        username_log = (user.get("username") or username)
+        username_log = user.get("username") or username
         logger.warning(
             "auth login: SCALPER_COOKIE_SECURE=1 ama istemci şeması=%s — tarayıcı bu "
             "cookie'yi kaydetmeyecektir (secure flag). Düz http LAN erişiminde "
             "SCALPER_COOKIE_SECURE=0 kullanın veya https üzerinden erişin. "
-            "(kullanıcı=%s)", effective_scheme, username_log)
-    response.set_cookie(security.SESSION_COOKIE,
-                        security.create_session_token(username=user.get("username") or username, role=role,
-                                                      session_version=session_version,
-                                                      # P1-5: oturumu tarayıcı (User-Agent) parmak
-                                                      # izine bağla; çalınan cookie farklı istemcide
-                                                      # reddedilir (UA yoksa boş → bağlanmaz, fail-open).
-                                                      client_fingerprint=security.client_fingerprint(request)),
-                        httponly=True,
-                        secure=cookie_secure, samesite="strict",
-                        max_age=43200, path="/")
+            "(kullanıcı=%s)",
+            effective_scheme,
+            username_log,
+        )
+    response.set_cookie(
+        security.SESSION_COOKIE,
+        security.create_session_token(
+            username=user.get("username") or username,
+            role=role,
+            session_version=session_version,
+            # P1-5: oturumu tarayıcı (User-Agent) parmak
+            # izine bağla; çalınan cookie farklı istemcide
+            # reddedilir (UA yoksa boş → bağlanmaz, fail-open).
+            client_fingerprint=security.client_fingerprint(request),
+        ),
+        httponly=True,
+        secure=cookie_secure,
+        samesite="strict",
+        max_age=43200,
+        path="/",
+    )
     return {"ok": True, "authenticated": True, "username": (user.get("username") or username).lower(), "role": role}
 
 
@@ -595,8 +755,9 @@ async def auth_logout(request: Request, response: Response):
                 security.bump_env_admin_session_version()
         except Exception as exc:
             print(f"[Auth] oturum sürümü yükseltilemedi: {exc}", flush=True)
-    await log_user_action((principal or {}).get("username"), (principal or {}).get("role"),
-                          "auth", "LOGOUT", request=request)
+    await log_user_action(
+        (principal or {}).get("username"), (principal or {}).get("role"), "auth", "LOGOUT", request=request
+    )
     response.delete_cookie(security.SESSION_COOKIE, path="/")
     return {"ok": True}
 
@@ -608,7 +769,6 @@ def _public_user(user: dict) -> dict:
     return {k: v for k, v in (user or {}).items() if k != "password_hash"}
 
 
-
 # ---------------------------------------------------------------------------
 # Admin Veritabanı sayfası (2026-09-04): tablo listesi, satır verisi, CSV/SQL export.
 # Yalnızca admin rolü. PostgreSQL şeması public.
@@ -617,21 +777,30 @@ def _public_user(user: dict) -> dict:
 # decision_logs, agent_trace_events) tüm veriyi belleğe çekip isteği/sunucuyu
 # kilitleyebiliyordu.
 from app.routers.admin import router as _admin_router  # admin yüzeyi (main.py ayrıştırma)
+
 app.include_router(_admin_router)
 
 _pg_pool = None
-_trade_repair = {"status": "idle", "phase": "idle", "progress": 0, "message": None, "logs": [], "preview": None, "result": None}
-
-
+_trade_repair = {
+    "status": "idle",
+    "phase": "idle",
+    "progress": 0,
+    "message": None,
+    "logs": [],
+    "preview": None,
+    "result": None,
+}
 
 
 @app.get("/api/btc-5min-scan")
 async def btc_5min_scan():
     raise HTTPException(status_code=410, detail="BTC_5M_ODDS_SCALPER sistemden kaldırıldı")
 
+
 def _repair_log(level, message):
     _trade_repair["logs"].append({"time": time.time(), "level": level, "message": message})
     _trade_repair["logs"] = _trade_repair["logs"][-100:]
+
 
 async def learning_promotion_loop():
     """Promote only evidence-backed instincts; never changes system prompts directly."""
@@ -647,25 +816,29 @@ async def learning_promotion_loop():
         metrics.beat("learning_promotion_loop")
         await asyncio.sleep(15 * 60)
 
+
 async def retention_loop():
     """Periodic sweep of high-volume observability tables (paper records kept)."""
     await asyncio.sleep(120)  # let startup bursts finish before the first sweep
     while True:
         try:
-            deleted = await database.prune_retention(days=config.RETENTION_DAYS,
-                                                     microstructure_days=config.MICROSTRUCTURE_RETENTION_DAYS,
-                                                     memory_days=config.MEMORY_RETENTION_DAYS,
-                                                     history_days=config.HISTORY_RETENTION_DAYS,
-                                                     embedding_jobs_days=config.EMBEDDING_JOBS_RETENTION_DAYS,
-                                                     # DECISION-LOGS-01: `AUTO_PAPER` hariç
-                                                     # karar günlüğü budaması (bkz. config).
-                                                     decision_logs_days=config.DECISION_LOGS_RETENTION_DAYS)
+            deleted = await database.prune_retention(
+                days=config.RETENTION_DAYS,
+                microstructure_days=config.MICROSTRUCTURE_RETENTION_DAYS,
+                memory_days=config.MEMORY_RETENTION_DAYS,
+                history_days=config.HISTORY_RETENTION_DAYS,
+                embedding_jobs_days=config.EMBEDDING_JOBS_RETENTION_DAYS,
+                # DECISION-LOGS-01: `AUTO_PAPER` hariç
+                # karar günlüğü budaması (bkz. config).
+                decision_logs_days=config.DECISION_LOGS_RETENTION_DAYS,
+            )
             if any(deleted.values()):
                 print(f"[Retention] {deleted}", flush=True)
             # 2026-11-25 (kullanıcı isteği: "DB şişmesin"): zaman budaması tek
             # başına yetmiyor — tablo büyümesi dönemsel patlıyor. Boyut
             # `DB_MAX_SIZE_MB` sınırını aşarsa pencereler kademeli kısalır.
             from app import db_stats
+
             guard = await db_stats.size_guard(prune=database.prune_retention)
             if guard.get("pruned"):
                 print(f"[Retention] boyut koruması: {guard}", flush=True)
@@ -674,6 +847,7 @@ async def retention_loop():
             print(f"[Retention] sweep hatası: {exc}")
         metrics.beat("retention_loop")
         await asyncio.sleep(6 * 3600)
+
 
 _ml_train_lock = asyncio.Lock()
 
@@ -686,16 +860,18 @@ async def run_ml_training(trigger: str = "scheduled"):
     """
     async with _ml_train_lock:
         cutoff_ms = int((time.time() - config.ML_TRAIN_LOOKBACK_DAYS * 86400) * 1000)
-        candles = await database.get_ml_training_candles(
-            cutoff_ms, max_bars_per_symbol=config.ML_MAX_BARS_PER_SYMBOL)
+        candles = await database.get_ml_training_candles(cutoff_ms, max_bars_per_symbol=config.ML_MAX_BARS_PER_SYMBOL)
         journal = await database.get_llm_forecasts(status="evaluated", limit=5000)
         # ML-07: önceki artifact'ın sembol kodları devralınır (cache'li
         # `load_model()` çağrısı; diskte yenilenen model görülür).
         previous_codes = (ml_forecast.load_model() or {}).get("symbol_codes")
         meta = await asyncio.to_thread(ml_forecast.train, candles, journal, previous_codes)
         await database.save_ml_model_artifact(meta)
-        print(f"[ML] eğitim ({trigger}): {meta['sample_count']} örnek, "
-              f"{meta['symbol_count']} sembol, {meta['journal_sample_count']} journal örneği", flush=True)
+        print(
+            f"[ML] eğitim ({trigger}): {meta['sample_count']} örnek, "
+            f"{meta['symbol_count']} sembol, {meta['journal_sample_count']} journal örneği",
+            flush=True,
+        )
         return meta
 
 
@@ -750,10 +926,10 @@ async def calibration_refresh_loop():
             metrics.beat_error("calibration_refresh_loop")
             print(f"[Calibration] yenileme hatası: {exc}")
         if informative:
-            await asyncio.sleep(7 * 24 * 3600)      # veri var → haftalık kadans
+            await asyncio.sleep(7 * 24 * 3600)  # veri var → haftalık kadans
         else:
             metrics.beat("calibration_refresh_loop")
-            await asyncio.sleep(3600)               # veri yok → saatte bir dene
+            await asyncio.sleep(3600)  # veri yok → saatte bir dene
 
 
 async def _ensure_admin_user():
@@ -807,10 +983,14 @@ async def startup_market_warmup():
     # (grafik hiç canlı güncellenmiyordu) bir arıza artık görünür loglanır.
     try:
         from app.ws_live_candles import start_live_candle_broadcast
+
         start_live_candle_broadcast(market)
     except Exception as exc:
-        print(f"[MarketData] canlı mum akışı BAŞLATILAMADI ({type(exc).__name__}: {exc}) — "
-              f"grafik yalnızca HTTP yoklamasıyla güncellenecek", flush=True)
+        print(
+            f"[MarketData] canlı mum akışı BAŞLATILAMADI ({type(exc).__name__}: {exc}) — "
+            f"grafik yalnızca HTTP yoklamasıyla güncellenecek",
+            flush=True,
+        )
 
 
 #: Deploy sonrası TEK SEFERLİK temiz başlangıç işareti.
@@ -862,8 +1042,10 @@ async def _auto_portfolio_baseline_once() -> None:
     stamp = float((result or {}).get("reset_at") or time.time())
     await database.set_reports_baseline(stamp)
     await database.set_llm_setting(_AUTO_BASELINE_KEY, str(int(stamp)))
-    print(f"[Portfolio] otomatik başlangıç: {(result or {}).get('wallet')} TL · "
-          f"raporlar {int(stamp)} anından itibaren", flush=True)
+    print(
+        f"[Portfolio] otomatik başlangıç: {(result or {}).get('wallet')} TL · raporlar {int(stamp)} anından itibaren",
+        flush=True,
+    )
 
 
 async def startup_services():
@@ -910,9 +1092,13 @@ async def startup_services():
             # 2026-10-21: H4 MA kesişimi (sinyal + push + otonom paper) — kayıtlı TF listesine bir kez eklenir.
             if ma_buy_notify.enable_timeframe_once(persisted):
                 await database.set_llm_setting("runtime_config", json.dumps(persisted, ensure_ascii=False))
-                logger.info("[MA BUY] H4 kayıtlı bildirim/paper ayarlarına eklendi: %s", persisted.get("ma_buy_notify_timeframes"))
+                logger.info(
+                    "[MA BUY] H4 kayıtlı bildirim/paper ayarlarına eklendi: %s",
+                    persisted.get("ma_buy_notify_timeframes"),
+                )
             for key, attr in CONFIG_FIELDS.items():
-                if key in persisted: setattr(config, attr, persisted[key])
+                if key in persisted:
+                    setattr(config, attr, persisted[key])
             if persisted.get("symbols"):
                 config.SYMBOLS = list(persisted["symbols"])
         except Exception as exc:
@@ -953,9 +1139,13 @@ async def startup_services():
     try:
         await bootstrap_symbol_activity()
     except Exception as exc:
-        logger.error("startup: sembol aktivite ısınması atlandı (%s: %s) — "
-                     "evren KORUNDU, arka plan döngüleri ısıtmayı sürdürecek",
-                     type(exc).__name__, exc, exc_info=True)
+        logger.error(
+            "startup: sembol aktivite ısınması atlandı (%s: %s) — "
+            "evren KORUNDU, arka plan döngüleri ısıtmayı sürdürecek",
+            type(exc).__name__,
+            exc,
+            exc_info=True,
+        )
     if os.getenv("DB_BACKEND", "postgres").lower() == "postgres" and asyncpg and os.getenv("DATABASE_URL"):
         try:
             _pg_pool = await asyncpg.create_pool(os.environ["DATABASE_URL"], min_size=1, max_size=4)
@@ -1104,6 +1294,7 @@ async def startup_services():
     # 2026-11-25 (kullanıcı): TEK KANAL → SÜPER TARAMA. Bildirim + otonom paper
     # yalnız bu döngüden beslenir (SUPER_SCAN_ONLY=1 iken).
     from app.super_scan_notify import super_scan_loop
+
     if getattr(config, "SUPER_SCAN_ONLY", False):
         _start_background(super_scan_loop, "super-scan")
     if getattr(config, "COMBINED_PAPER_ENABLED", False):
@@ -1111,7 +1302,11 @@ async def startup_services():
     await asyncio.sleep(_yield)
     _start_background(auto_paper_start_loop, "auto-paper-start")
     from app.large_move_paper import run as run_large_move_paper
+
     _start_background(lambda: run_large_move_paper(market), "large-move-paper")
+    from app.a5_multi_factor_paper import run as run_a5_multi_factor_paper
+
+    _start_background(lambda: run_a5_multi_factor_paper(market), "a5-multi-factor-paper")
     await asyncio.sleep(_yield)
     _start_background(macd_monitor_start_loop, "macd-monitor")
     await asyncio.sleep(_yield)
@@ -1133,9 +1328,11 @@ async def global_radar_connect_loop():
     """Global veri motorunu bağla (tek seferlik; hata yutar)."""
     try:
         from app.routers.global_radar import connect_global_market
+
         await connect_global_market()
     except Exception as exc:
         print(f"[GlobalRadar] veri motoru bağlanamadı: {exc}", flush=True)
+
 
 async def monitoring_start_loop():
     """Monitoring tarama döngüsünü arka planda başlat (idempotent wrapper)."""
@@ -1144,12 +1341,14 @@ async def monitoring_start_loop():
     except Exception as exc:
         print(f"[Monitoring] döngü başlatılamadı: {exc}", flush=True)
 
+
 async def auto_paper_start_loop():
     """Otonom paper trade yönetim döngüsünü arka planda başlat."""
     try:
         auto_paper_routes.start_auto_paper_loop()
     except Exception as exc:
         print(f"[AutoPaper] döngü başlatılamadı: {exc}", flush=True)
+
 
 async def macd_monitor_start_loop():
     """MACD MONITOR hesaplama/yayın döngüsünü arka planda başlat."""
@@ -1162,6 +1361,7 @@ async def macd_monitor_start_loop():
 async def target_calibration_start_loop():
     """Radar hedef kalibrasyonu önbelleğini 10 dk'da bir tazeler (2026-10-15)."""
     from app import target_calibration
+
     await target_calibration.calibration_refresh_loop(600)
 
 
@@ -1188,15 +1388,21 @@ async def shutdown_services():
     try:
         auto_paper_routes.stop_auto_paper_loop()
     except Exception as exc:
-        logger.error("shutdown: auto_paper döngüsü durdurulamadı (%s: %s) — "
-                     "otonom paper trade döngüsü AÇIK kaldı", type(exc).__name__, exc,
-                     exc_info=True)
+        logger.error(
+            "shutdown: auto_paper döngüsü durdurulamadı (%s: %s) — otonom paper trade döngüsü AÇIK kaldı",
+            type(exc).__name__,
+            exc,
+            exc_info=True,
+        )
     try:
         macd_monitor_routes.stop_macd_monitor_loop()
     except Exception as exc:
-        logger.error("shutdown: MACD monitor döngüsü durdurulamadı (%s: %s) — "
-                     "hesaplama döngüsü AÇIK kaldı", type(exc).__name__, exc,
-                     exc_info=True)
+        logger.error(
+            "shutdown: MACD monitor döngüsü durdurulamadı (%s: %s) — hesaplama döngüsü AÇIK kaldı",
+            type(exc).__name__,
+            exc,
+            exc_info=True,
+        )
     tasks = list(_background_tasks)
     for task in tasks:
         task.cancel()
@@ -1223,6 +1429,7 @@ async def app_lifespan(_app):
 
 app.router.lifespan_context = app_lifespan
 
+
 def _ws_subprotocol_token(websocket) -> str | None:
     """``Sec-WebSocket-Protocol`` başlığından oturum token'ını çıkarır (G-20).
 
@@ -1238,7 +1445,7 @@ def _ws_subprotocol_token(websocket) -> str | None:
         lowered = candidate.lower()
         for prefix in ("session.", "bearer.", "token."):
             if lowered.startswith(prefix):
-                value = candidate[len(prefix):].strip()
+                value = candidate[len(prefix) :].strip()
                 if value:
                     return value
     return None
@@ -1253,8 +1460,7 @@ async def _ws_principal_user(principal: dict | None) -> dict | None:
     except Exception as exc:
         # DB erişilemiyorsa kimliksiz bağlantı: sızıntı yok, yalnız kişisel
         # panel verisi eksik kalır. Sessiz yutma YOK — teşhis görünür olsun.
-        logger.warning("WS kimlik çözümü başarısız (%s): %s",
-                       principal.get("username"), exc)
+        logger.warning("WS kimlik çözümü başarısız (%s): %s", principal.get("username"), exc)
         return None
 
 
@@ -1302,7 +1508,10 @@ async def _handle_ws_client_frame(websocket, user_id: int | None, user: dict | N
     snap = _account_snapshot.get(user_id)
     if snap is not None:
         await ws_manager.send_to(websocket, snap)
-    fresh = snap is not None and (time.time() - float((snap.get("data") or {}).get("time") or 0)) < _ACCOUNT_SNAPSHOT_FRESH_SEC
+    fresh = (
+        snap is not None
+        and (time.time() - float((snap.get("data") or {}).get("time") or 0)) < _ACCOUNT_SNAPSHOT_FRESH_SEC
+    )
     if not fresh:
         _schedule_account_push(user_id, delay=0.0, user=user)
 
@@ -1332,10 +1541,16 @@ async def websocket_endpoint(websocket: WebSocket):
     if not security.origin_allowed(websocket.headers.get("origin"), websocket.headers.get("host")):
         await websocket.close(code=4403)
         return
-    principal = (None if not security.auth_configured() else
-                 security.request_user(websocket.headers, websocket.cookies,
-                                       _ws_subprotocol_token(websocket),
-                                       client_fingerprint=security.client_fingerprint(websocket)))
+    principal = (
+        None
+        if not security.auth_configured()
+        else security.request_user(
+            websocket.headers,
+            websocket.cookies,
+            _ws_subprotocol_token(websocket),
+            client_fingerprint=security.client_fingerprint(websocket),
+        )
+    )
     if principal is None:
         await websocket.close(code=4401)
         return
@@ -1360,6 +1575,7 @@ async def websocket_endpoint(websocket: WebSocket):
     finally:
         await ws_manager.disconnect(websocket)
 
+
 @app.get("/api/alerts")
 async def get_alerts(active_only: bool = False):
     from app.large_move_paper import recent_notifications
@@ -1372,37 +1588,46 @@ async def get_alerts(active_only: bool = False):
     events = sorted([*alarms, *large_moves], key=lambda event: event["triggered_at"], reverse=True)
     return {"alerts": rules, "events": events[:100], "paper_only": True}
 
+
 @app.get("/api/strategy/breaker")
 async def strategy_breaker_status():
     """Circuit-breaker pause state per strategy (paper-only safety layer)."""
     return {"paused": strategy_breaker.status(), "paper_only": True}
+
 
 @app.get("/api/strategy/calibration")
 async def strategy_calibration():
     """S3 bucketed win-rate table (walk-forward-safe, past trades only)."""
     state = calibration_service.bucket_state()
     buckets = state.get("buckets") or {}
-    return {"buckets": calibration_service.summarize_for_ui(buckets),
-            "total_buckets": len(buckets),
-            "updated_at": state.get("updated_at"),
-            "min_samples": calibration_service.MIN_BUCKET_SAMPLES,
-            "paper_only": True}
+    return {
+        "buckets": calibration_service.summarize_for_ui(buckets),
+        "total_buckets": len(buckets),
+        "updated_at": state.get("updated_at"),
+        "min_samples": calibration_service.MIN_BUCKET_SAMPLES,
+        "paper_only": True,
+    }
+
 
 @app.get("/api/strategy/correlation")
 async def strategy_correlation():
     """S5 BTC/ETH rolling correlations and current cluster exposure."""
     exposure = await correlation_exposure_status()
-    return {"correlations": correlation_monitor.snapshot(),
-            "last_updated": correlation_monitor.last_updated,
-            "exposure": exposure,
-            "cap_pct": config.MAX_CLUSTER_EXPOSURE_PCT if config.CORRELATION_CAP_ENABLED else None,
-            "paper_only": True}
+    return {
+        "correlations": correlation_monitor.snapshot(),
+        "last_updated": correlation_monitor.last_updated,
+        "exposure": exposure,
+        "cap_pct": config.MAX_CLUSTER_EXPOSURE_PCT if config.CORRELATION_CAP_ENABLED else None,
+        "paper_only": True,
+    }
+
 
 @app.get("/api/strategy/pipeline")
 async def strategy_pipeline_status():
     """S7 candidate-strategy promotion pipeline state."""
     await promotion_pipeline._ensure()
     return {"strategies": promotion_pipeline.status(), "paper_only": True}
+
 
 @app.post("/api/strategy/pipeline/register")
 async def strategy_pipeline_register(payload: dict, request: Request = None):
@@ -1420,6 +1645,7 @@ async def strategy_pipeline_register(payload: dict, request: Request = None):
     entry = await promotion_pipeline.register(name)
     return {"ok": True, "name": name, **entry, "paper_only": True}
 
+
 @app.post("/api/strategy/pipeline/promote")
 async def strategy_pipeline_promote(payload: dict, request: Request = None):
     """Attempt one gated advance. active stage requires human_approved=true.
@@ -1436,14 +1662,17 @@ async def strategy_pipeline_promote(payload: dict, request: Request = None):
     def _num(key):
         value = body.get(key)
         return float(value) if value is not None else None
+
     result = await promotion_pipeline.promote(
         name,
         shadow_observations=int(body["shadow_observations"]) if body.get("shadow_observations") is not None else None,
         walk_forward_pass=bool(body.get("walk_forward_pass")),
         paper_trades=int(body["paper_trades"]) if body.get("paper_trades") is not None else None,
         paper_expectancy=_num("paper_expectancy"),
-        human_approved=bool(body.get("human_approved")))
+        human_approved=bool(body.get("human_approved")),
+    )
     return {"ok": True, "name": name, **result, "paper_only": True}
+
 
 @app.get("/api/strategy/universe-history")
 async def strategy_universe_history(limit: int = 48):
@@ -1455,6 +1684,7 @@ async def strategy_universe_history(limit: int = 48):
         history = []
     safe_limit = max(1, min(int(limit), 500))
     return {"history": history[-safe_limit:], "total": len(history), "paper_only": True}
+
 
 @app.post("/api/strategy/breaker/resume")
 async def strategy_breaker_resume(payload: dict = None, request: Request = None):
@@ -1469,10 +1699,17 @@ async def strategy_breaker_resume(payload: dict = None, request: Request = None)
         raise HTTPException(status_code=400, detail="strategy gerekli")
     if not await strategy_breaker.resume(strategy):
         raise HTTPException(status_code=404, detail=f"{strategy} duraklatılmamış")
-    await database.save_signal({"symbol": "*", "action": "STRATEGY_RESUMED",
-                                "reason": f"{strategy} manuel olarak devam ettirildi",
-                                "strategy": strategy, "timestamp": time.time()})
+    await database.save_signal(
+        {
+            "symbol": "*",
+            "action": "STRATEGY_RESUMED",
+            "reason": f"{strategy} manuel olarak devam ettirildi",
+            "strategy": strategy,
+            "timestamp": time.time(),
+        }
+    )
     return {"ok": True, "strategy": strategy, "resumed": True, "paper_only": True}
+
 
 @app.post("/api/alerts")
 async def create_alert(payload: dict, request: Request):
@@ -1481,13 +1718,17 @@ async def create_alert(payload: dict, request: Request):
     # açabilir). Auth ara katmanı YALNIZ kimlik doğrular, rol değil; bu yüzden
     # yönetici kapısı BURADA (mutasyon uçları için mevcut desen).
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     required = ["symbol", "operator", "threshold"]
-    if any(key not in payload for key in required): raise HTTPException(400, "symbol, operator ve threshold gerekli")
-    if str(payload.get("rule_type", "price")) not in {"price", "percent"}: raise HTTPException(400, "Desteklenmeyen alarm türü")
+    if any(key not in payload for key in required):
+        raise HTTPException(400, "symbol, operator ve threshold gerekli")
+    if str(payload.get("rule_type", "price")) not in {"price", "percent"}:
+        raise HTTPException(400, "Desteklenmeyen alarm türü")
     try:
         float(payload.get("threshold"))
-        if payload.get("rearm_threshold") is not None: float(payload.get("rearm_threshold"))
+        if payload.get("rearm_threshold") is not None:
+            float(payload.get("rearm_threshold"))
     except (TypeError, ValueError):
         raise HTTPException(400, "threshold ve rearm_threshold sayısal olmalıdır")
     if str(payload.get("operator", "")).lower() not in {"lt", "lte", "gt", "gte", "eq"}:
@@ -1497,32 +1738,53 @@ async def create_alert(payload: dict, request: Request):
         raise HTTPException(400, "cooldown_seconds negatif olmayan bir sayı olmalıdır")
     rule_id = await database.create_alert_rule({**payload, "created_by": payload.get("created_by", "user")})
     actor, actor_role = _session_identity(request)
-    await log_user_action(actor, actor_role, "alert", "ALERT_CREATE",
-                          target=str(payload.get("symbol") or "").upper() or None,
-                          details={"rule_id": rule_id, "operator": payload.get("operator"),
-                                   "threshold": payload.get("threshold"), "rule_type": payload.get("rule_type", "price")},
-                          request=request)
+    await log_user_action(
+        actor,
+        actor_role,
+        "alert",
+        "ALERT_CREATE",
+        target=str(payload.get("symbol") or "").upper() or None,
+        details={
+            "rule_id": rule_id,
+            "operator": payload.get("operator"),
+            "threshold": payload.get("threshold"),
+            "rule_type": payload.get("rule_type", "price"),
+        },
+        request=request,
+    )
     return {"ok": True, "id": rule_id, "paper_only": True}
+
 
 @app.patch("/api/alerts/{alert_id}")
 async def update_alert(alert_id: int, payload: dict, request: Request):
     # P1-4: alarm güncelleme mutasyondur (eşik/operatör/otomatik işlem
     # değiştirir) — yönetici kapısı (mevcut desen).
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     actor, actor_role = _session_identity(request)
-    await log_user_action(actor, actor_role, "alert", "ALERT_UPDATE",
-                          target=str(alert_id), details={"changed_keys": sorted(payload.keys())}, request=request)
+    await log_user_action(
+        actor,
+        actor_role,
+        "alert",
+        "ALERT_UPDATE",
+        target=str(alert_id),
+        details={"changed_keys": sorted(payload.keys())},
+        request=request,
+    )
     return {"ok": True, "alert": await database.update_alert_rule(alert_id, payload), "paper_only": True}
+
 
 @app.delete("/api/alerts/{alert_id}")
 async def delete_alert(alert_id: int, request: Request):
     # P1-4: alarm silme mutasyondur — yönetici kapısı (mevcut desen).
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     actor, actor_role = _session_identity(request)
     await log_user_action(actor, actor_role, "alert", "ALERT_DELETE", target=str(alert_id), request=request)
     return {"ok": await database.delete_alert_rule(alert_id), "paper_only": True}
+
 
 @app.post("/api/alerts/push-subscription")
 async def save_alert_push_subscription(payload: dict, request: Request = None):
@@ -1541,11 +1803,13 @@ async def save_alert_push_subscription(payload: dict, request: Request = None):
     username, _role = _session_identity(request)
     try:
         saved = await database.save_push_subscription(payload, username=username)
-        return {"ok": bool(saved), "paper_only": True,
-                # Mükerrer endpoint temizliği görünür olsun (aynı p256dh ile
-                # gelen ikinci kayıt eski satırı ezer — çift bildirim ölür).
-                "replaced_duplicates": int((saved or {}).get("replaced_duplicates", 0)
-                                           if isinstance(saved, dict) else 0)}
+        return {
+            "ok": bool(saved),
+            "paper_only": True,
+            # Mükerrer endpoint temizliği görünür olsun (aynı p256dh ile
+            # gelen ikinci kayıt eski satırı ezer — çift bildirim ölür).
+            "replaced_duplicates": int((saved or {}).get("replaced_duplicates", 0) if isinstance(saved, dict) else 0),
+        }
     except Exception as exc:
         logger.warning("push subscription kaydedilemedi %s: %s", endpoint, exc, exc_info=True)
         raise HTTPException(status_code=502, detail=f"push kayit hatasi: {type(exc).__name__}")
@@ -1583,7 +1847,8 @@ async def send_test_push_notification(request: Request):
         raise HTTPException(
             status_code=409,
             detail="VAPID_PRIVATE_KEY ayarlı değil — sunucu push gönderemiyor. "
-                   "Backend ortamına VAPID_PRIVATE_KEY ekleyin.")
+            "Backend ortamına VAPID_PRIVATE_KEY ekleyin.",
+        )
     if result.get("error"):
         raise HTTPException(status_code=502, detail=f"Push gönderilemedi: {result['error']}")
 
@@ -1593,17 +1858,16 @@ async def send_test_push_notification(request: Request):
         raise HTTPException(
             status_code=409,
             detail="Kayıtlı push aboneliği yok — önce bu tarayıcıda bildirim iznini verin "
-                   "(Ayarlar veya tarayıcı bildirim izni).")
+            "(Ayarlar veya tarayıcı bildirim izni).",
+        )
     if sent == 0:
         raise HTTPException(
             status_code=502,
-            detail="Hiçbir aboneye teslim edilemedi — abonelikler ölü olabilir "
-                   "(tarayıcı iznini kapatıp yeniden açın).")
+            detail="Hiçbir aboneye teslim edilemedi — abonelikler ölü olabilir (tarayıcı iznini kapatıp yeniden açın).",
+        )
 
-    await log_user_action(actor, actor_role, "alert", "PUSH_TEST",
-                          target="push-test", request=request)
-    return {"ok": True, "sent": sent, "total": total,
-            "dead": int(result.get("dead_count") or 0), "paper_only": True}
+    await log_user_action(actor, actor_role, "alert", "PUSH_TEST", target="push-test", request=request)
+    return {"ok": True, "sent": sent, "total": total, "dead": int(result.get("dead_count") or 0), "paper_only": True}
 
 
 # --- ADMIN İŞLEM BİLDİRİMİ: alıcı yönetimi ---------------------------------
@@ -1626,8 +1890,7 @@ def _parse_recipients(raw) -> list[str]:
 @app.get("/api/notifications/recipients")
 async def get_admin_trade_notify_recipients(request: Request):
     _require_admin(request)
-    recipients = _parse_recipients(
-        await database.get_llm_setting(ADMIN_TRADE_NOTIFY_RECIPIENTS_KEY, "[]"))
+    recipients = _parse_recipients(await database.get_llm_setting(ADMIN_TRADE_NOTIFY_RECIPIENTS_KEY, "[]"))
     return {"ok": True, "recipients": recipients, "paper_only": True}
 
 
@@ -1643,10 +1906,16 @@ async def set_admin_trade_notify_recipients(payload: dict, request: Request):
     if unknown:
         raise HTTPException(status_code=422, detail=f"Bilinmeyen kullanıcı(lar): {', '.join(unknown)}")
     await database.set_llm_setting(ADMIN_TRADE_NOTIFY_RECIPIENTS_KEY, json.dumps(recipients))
-    await log_user_action(admin.get("username"), admin.get("role"), "settings",
-                          "ADMIN_TRADE_NOTIFY_RECIPIENTS",
-                          details={"recipients": recipients}, request=request)
+    await log_user_action(
+        admin.get("username"),
+        admin.get("role"),
+        "settings",
+        "ADMIN_TRADE_NOTIFY_RECIPIENTS",
+        details={"recipients": recipients},
+        request=request,
+    )
     return {"ok": True, "recipients": recipients, "paper_only": True}
+
 
 CONFIG_FIELDS = {
     "top_gainers_auto_activate": "TOP_GAINERS_AUTO_ACTIVATE",
@@ -1675,10 +1944,22 @@ CONFIG_FIELDS = {
 }
 
 
-
-BOOL_FIELDS = {"top_gainers_auto_activate", "liquidity_filter_enabled", "symbol_activity_m1_flat_filter_enabled", *ma_buy_notify.SETTINGS_BOOL}
+BOOL_FIELDS = {
+    "top_gainers_auto_activate",
+    "liquidity_filter_enabled",
+    "symbol_activity_m1_flat_filter_enabled",
+    *ma_buy_notify.SETTINGS_BOOL,
+}
 DISABLED_LIVE_STRATEGY_FIELDS = set()
-INT_FIELDS = {"top_gainers_limit", "top_gainers_refresh_sec", "gainer_radar_min_score", "max_open_positions", "cooldown_bars", "symbol_activity_m1_flat_5m_max_count", "symbol_activity_m1_flat_30m_max_count"}
+INT_FIELDS = {
+    "top_gainers_limit",
+    "top_gainers_refresh_sec",
+    "gainer_radar_min_score",
+    "max_open_positions",
+    "cooldown_bars",
+    "symbol_activity_m1_flat_5m_max_count",
+    "symbol_activity_m1_flat_30m_max_count",
+}
 STR_FIELDS = set(ma_buy_notify.SETTINGS_STR)
 
 
@@ -1717,6 +1998,7 @@ async def get_config():
         "market_data": "public",
     }
 
+
 @app.get("/api/market-symbols")
 async def get_market_symbols():
     # G-12: hata yolu HTTP 200 + boş liste + str(exc) döndürüyordu. İstemci
@@ -1725,15 +2007,17 @@ async def get_market_symbols():
     try:
         return {"symbols": await trading_symbols("TRY"), "quote_asset": "TRY"}
     except Exception as exc:
-        logger.error("/api/market-symbols: sembol listesi alınamadı: %s:%s", type(exc).__name__, exc,
-                     exc_info=True)
-        return JSONResponse(status_code=502,
-                            content={"ok": False, "error_code": "market_symbols_unavailable",
-                                     "symbols": [], "quote_asset": "TRY"})
+        logger.error("/api/market-symbols: sembol listesi alınamadı: %s:%s", type(exc).__name__, exc, exc_info=True)
+        return JSONResponse(
+            status_code=502,
+            content={"ok": False, "error_code": "market_symbols_unavailable", "symbols": [], "quote_asset": "TRY"},
+        )
+
 
 _market_klines_cache: dict[tuple, tuple[float, list]] = {}
 _market_klines_inflight: dict[tuple, asyncio.Task] = {}
 _KLINES_CACHE_TTL_SEC = 4.0
+
 
 @app.get("/api/market-klines/{symbol}")
 async def get_market_klines(symbol: str, interval: str = "5m", limit: int = 200):
@@ -1767,21 +2051,21 @@ async def get_market_klines(symbol: str, interval: str = "5m", limit: int = 200)
     # CANLI AKIS (2026-09-16): grafik bu (sembol, ufuk) çiftini görüntülüyor → WS canlı yayınına al.
     try:
         from app.ws_live_candles import note_viewed
+
         note_viewed(sym, interval)
     except Exception as exc:
         logger.debug("canlı mum aboneliği kaydedilemedi: %s", exc)
-    return {"symbol": sym, "interval": interval,
-            "candles": rows, "source": "binance_tr_public"}
+    return {"symbol": sym, "interval": interval, "candles": rows, "source": "binance_tr_public"}
 
 
 @app.get("/api/market-tickers")
 async def get_market_tickers(symbols: str):
     """Toplu, salt-okunur public Binance TR anlık fiyat verisi."""
-    requested = list(dict.fromkeys(
-        re.sub(r"[^A-Z0-9]", "", value.upper())
-        for value in str(symbols or "").split(",")
-        if value.strip()
-    ))
+    requested = list(
+        dict.fromkeys(
+            re.sub(r"[^A-Z0-9]", "", value.upper()) for value in str(symbols or "").split(",") if value.strip()
+        )
+    )
     requested = [symbol for symbol in requested if 5 <= len(symbol) <= 20][:50]
     if not requested:
         return {"generated_at": time.time(), "source": "binance_tr_public_price", "tickers": []}
@@ -1796,17 +2080,23 @@ async def get_market_tickers(symbols: str):
         if not row:
             tickers.append({"symbol": symbol, "available": False})
             continue
+
         def number(key):
             try:
                 value = float(row.get(key))
                 return value if math.isfinite(value) else None
             except (TypeError, ValueError):
                 return None
-        tickers.append({
-            "symbol": symbol, "available": True, "last": number("price"),
-            "change_pct": None,
-            "updated_at": time.time(),
-        })
+
+        tickers.append(
+            {
+                "symbol": symbol,
+                "available": True,
+                "last": number("price"),
+                "change_pct": None,
+                "updated_at": time.time(),
+            }
+        )
     return {"generated_at": time.time(), "source": "binance_tr_public_price", "tickers": tickers}
 
 
@@ -1856,10 +2146,12 @@ async def get_market_depth(symbol: str, limit: int = 20):
     """Binance TR canlı tahta derinliğini frontend için güvenli ve CORS'suz proxy eder."""
     try:
         from app.binance_tr_public import depth as fetch_depth
+
         data = await fetch_depth(symbol, limit=max(5, min(int(limit), 100)))
         return data
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Tahta derinliği alınamadı: {exc}")
+
 
 @app.get("/api/radar/gainers")
 async def gainers_radar(execute: bool = False):
@@ -1917,8 +2209,9 @@ async def _gainers_radar_uncached(execute: bool = False):
         # Keşfedilen adaylar yalnız BİLGİ olarak döner; listeye ekleme operatör
         # onaylı `PUT /api/config` (UI'daki "Listeye Ekle") veya admin onaylı
         # `refresh_top_gainer_symbols` ile yapılır.
-        auto_added = [symbol for _, _, symbol in sorted(gainer_candidates, reverse=True)[:10]
-                      if symbol not in config.SYMBOLS]
+        auto_added = [
+            symbol for _, _, symbol in sorted(gainer_candidates, reverse=True)[:10] if symbol not in config.SYMBOLS
+        ]
     except Exception as exc:
         print(f"[Radar] gainer tarama hatası: {exc}")
     for symbol in config.SYMBOLS:
@@ -1950,10 +2243,29 @@ async def _gainers_radar_uncached(execute: bool = False):
         score += 20 if trend else 0
         score += min(max(ret_1h * 3, 0), 15)
         score += crsi_score
-        eligible = 3 <= ret_24h <= 18 and ret_1h > 0 and volume_ratio >= 2.0 and crsi is not None and 20 <= crsi <= 80 and score >= config.GAINER_RADAR_MIN_SCORE
-        rows.append({"symbol": symbol, "price": price, "score": round(score, 1), "eligible": eligible,
-                     "ret_5m": round(ret_5m, 2), "ret_1h": round(ret_1h, 2), "ret_24h": round(ret_24h, 2),
-                     "volume_ratio": round(volume_ratio, 2), "imbalance": round(imbalance, 2), "trend": trend, "crsi": round(crsi, 2) if crsi is not None else None})
+        eligible = (
+            3 <= ret_24h <= 18
+            and ret_1h > 0
+            and volume_ratio >= 2.0
+            and crsi is not None
+            and 20 <= crsi <= 80
+            and score >= config.GAINER_RADAR_MIN_SCORE
+        )
+        rows.append(
+            {
+                "symbol": symbol,
+                "price": price,
+                "score": round(score, 1),
+                "eligible": eligible,
+                "ret_5m": round(ret_5m, 2),
+                "ret_1h": round(ret_1h, 2),
+                "ret_24h": round(ret_24h, 2),
+                "volume_ratio": round(volume_ratio, 2),
+                "imbalance": round(imbalance, 2),
+                "trend": trend,
+                "crsi": round(crsi, 2) if crsi is not None else None,
+            }
+        )
     # Soft MTF priority: this is a ranking aid, not a BUY filter.  A gainer
     # must still pass the existing liquidity, momentum and cost-aware rules.
     # Use the hot cache here so the 30-second radar refresh does not fan out
@@ -1991,8 +2303,13 @@ async def _gainers_radar_uncached(execute: bool = False):
         row["mtf_alignment_score"] = bullish_count - bearish_count
         row["mtf_score"] = round(weighted_score, 1)
         row["mtf_bullish_rank"] = ">".join(tf for tf in mtf_timeframes if states[tf] == "bullish") or "—"
-        mtf_bonus = (config.GAINER_RADAR_MTF_PRIORITY_MAX_BONUS if bullish_count >= 3
-                     else config.GAINER_RADAR_MTF_PRIORITY_MAX_BONUS / 2 if bullish_count >= 2 else 0.0)
+        mtf_bonus = (
+            config.GAINER_RADAR_MTF_PRIORITY_MAX_BONUS
+            if bullish_count >= 3
+            else config.GAINER_RADAR_MTF_PRIORITY_MAX_BONUS / 2
+            if bullish_count >= 2
+            else 0.0
+        )
         row["mtf_priority_bonus"] = round(mtf_bonus, 1)
         row["priority_score"] = round(row["score"] * 0.70 + weighted_score * 0.30 + mtf_bonus, 1)
     rows.sort(key=lambda row: (row["priority_score"], row["score"]), reverse=True)
@@ -2005,8 +2322,17 @@ async def _gainers_radar_uncached(execute: bool = False):
                 bars = market.get_ut_kline(symbol, "5m")
                 closes = bars.get("closes", [])
                 rsi = radar_analyzer.calculate_rsi(closes, 14) if closes else None
-                macd, macd_signal, hist = radar_analyzer.calculate_macd(closes, 12, 26, 9) if closes else (None, None, None)
-                if macd is not None and hist is not None and macd > macd_signal and hist > 0 and rsi is not None and rsi < 70:
+                macd, macd_signal, hist = (
+                    radar_analyzer.calculate_macd(closes, 12, 26, 9) if closes else (None, None, None)
+                )
+                if (
+                    macd is not None
+                    and hist is not None
+                    and macd > macd_signal
+                    and hist > 0
+                    and rsi is not None
+                    and rsi < 70
+                ):
                     eligible, _ = await analyzer.entry_liquidity_preflight(symbol, "GAINER_RADAR")
                     if not eligible:
                         continue
@@ -2015,13 +2341,24 @@ async def _gainers_radar_uncached(execute: bool = False):
                         radar_trades.append(signal)
                         await ws_manager.broadcast({"type": "signal", "data": signal})
     _radar_snapshot.clear()
-    _radar_snapshot.update({
+    _radar_snapshot.update(
+        {
+            "generated_at": time.time(),
+            "items": {str(row.get("symbol", "")).upper(): dict(row) for row in rows},
+        }
+    )
+    return {
+        "items": rows[:20],
+        "auto_added": auto_added,
+        "symbols": config.SYMBOLS,
+        "paper_trades": radar_trades,
+        "auto_trade": False,
         "generated_at": time.time(),
-        "items": {str(row.get("symbol", "")).upper(): dict(row) for row in rows},
-    })
-    return {"items": rows[:20], "auto_added": auto_added, "symbols": config.SYMBOLS, "paper_trades": radar_trades,
-            "auto_trade": False, "generated_at": time.time(), "model": "public_data_continuation_2pct_mtf_priority",
-            "mtf_timeframes": mtf_timeframes, "mtf_policy": "M1/M5/M15/H1/H4 weighted score plus bullish-count soft bonus; ranking only, never a BUY blocker; unknown data is not treated as bullish"}
+        "model": "public_data_continuation_2pct_mtf_priority",
+        "mtf_timeframes": mtf_timeframes,
+        "mtf_policy": "M1/M5/M15/H1/H4 weighted score plus bullish-count soft bonus; ranking only, never a BUY blocker; unknown data is not treated as bullish",
+    }
+
 
 @app.get("/api/market/top-gainers")
 async def top_gainers_status(refresh: bool = False):
@@ -2036,11 +2373,17 @@ async def top_gainers_status(refresh: bool = False):
         runtime = json.loads(persisted or "{}")
     except json.JSONDecodeError:
         runtime = {}
-    return {"ok": True, "enabled": config.TOP_GAINERS_AUTO_ACTIVATE,
-            "limit": config.TOP_GAINERS_LIMIT, "refresh_seconds": config.TOP_GAINERS_REFRESH_SEC,
-            "refresh_minutes": config.TOP_GAINERS_REFRESH_SEC // 60,
-            "symbols": config.SYMBOLS, "refreshed_at": runtime.get("top_gainers_refreshed_at"),
-            "source": "binance_tr_public_price"}
+    return {
+        "ok": True,
+        "enabled": config.TOP_GAINERS_AUTO_ACTIVATE,
+        "limit": config.TOP_GAINERS_LIMIT,
+        "refresh_seconds": config.TOP_GAINERS_REFRESH_SEC,
+        "refresh_minutes": config.TOP_GAINERS_REFRESH_SEC // 60,
+        "symbols": config.SYMBOLS,
+        "refreshed_at": runtime.get("top_gainers_refreshed_at"),
+        "source": "binance_tr_public_price",
+    }
+
 
 @app.get("/api/symbol-activity")
 async def symbol_activity_status():
@@ -2049,16 +2392,22 @@ async def symbol_activity_status():
         statuses = json.loads(raw or "{}")
     except json.JSONDecodeError:
         statuses = {}
-    return {"ok": True, "statuses": statuses,
-            "active_count": sum(1 for item in statuses.values() if item.get("status") == "ACTIVE"),
-            "passive_count": sum(1 for item in statuses.values() if item.get("status") == "PASSIVE"),
-            "warming_count": sum(1 for item in statuses.values() if item.get("status") == "WARMING"),
-            "refresh_seconds": config.SYMBOL_ACTIVITY_REFRESH_SEC,
-            "thresholds": {"min_quote_volume_try": config.SYMBOL_ACTIVITY_MIN_QUOTE_VOLUME_TRY,
-                           "min_range_15m_pct": config.SYMBOL_ACTIVITY_MIN_RANGE_15M_PCT,
-                           "min_atr_pct": config.SYMBOL_ACTIVITY_MIN_ATR_PCT * 100,
-                           "min_volume_ratio": config.SYMBOL_ACTIVITY_MIN_VOLUME_RATIO,
-                           "volume_only": config.SYMBOL_ACTIVITY_VOLUME_ONLY}}
+    return {
+        "ok": True,
+        "statuses": statuses,
+        "active_count": sum(1 for item in statuses.values() if item.get("status") == "ACTIVE"),
+        "passive_count": sum(1 for item in statuses.values() if item.get("status") == "PASSIVE"),
+        "warming_count": sum(1 for item in statuses.values() if item.get("status") == "WARMING"),
+        "refresh_seconds": config.SYMBOL_ACTIVITY_REFRESH_SEC,
+        "thresholds": {
+            "min_quote_volume_try": config.SYMBOL_ACTIVITY_MIN_QUOTE_VOLUME_TRY,
+            "min_range_15m_pct": config.SYMBOL_ACTIVITY_MIN_RANGE_15M_PCT,
+            "min_atr_pct": config.SYMBOL_ACTIVITY_MIN_ATR_PCT * 100,
+            "min_volume_ratio": config.SYMBOL_ACTIVITY_MIN_VOLUME_RATIO,
+            "volume_only": config.SYMBOL_ACTIVITY_VOLUME_ONLY,
+        },
+    }
+
 
 @app.post("/api/symbol-activity/refresh")
 async def refresh_symbol_activity_manual(request: Request):
@@ -2067,6 +2416,7 @@ async def refresh_symbol_activity_manual(request: Request):
     # aktivasyon durumu) ve herkese WS yayını tetikler; normal kullanıcı
     # oturumu bunu tetikleyememeli → yönetici kapısı (mevcut desen).
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     try:
         result = await refresh_symbol_activity()
@@ -2075,11 +2425,13 @@ async def refresh_symbol_activity_manual(request: Request):
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Aktivasyon kontrolü başarısız: {exc}")
 
+
 @app.post("/api/radar/execute")
 async def execute_gainers_radar(request: Request):
     # P1-4 (2026-10-07): GERÇEK paper pozisyon açabilir (execute=True radar
     # girişi) — bu mutasyon yüzeyi yöneticiye kapatılır (mevcut desen).
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     return await gainers_radar(execute=True)
 
@@ -2138,7 +2490,8 @@ async def _apply_config_update(payload: dict, request: Request = None):
                 for symbol, raw in val.items():
                     name = str(symbol).replace("_", "").upper()
                     number = float(raw)
-                    if not 0 < number <= 1: raise ValueError(f"{name} işlem yüzdesi 0 ile 1 arasında olmalıdır")
+                    if not 0 < number <= 1:
+                        raise ValueError(f"{name} işlem yüzdesi 0 ile 1 arasında olmalıdır")
                     cleaned[name] = number
                 setattr(config, attr, cleaned)
                 continue
@@ -2169,7 +2522,18 @@ async def _apply_config_update(payload: dict, request: Request = None):
                 setattr(config, attr, str(ma_buy_notify.normalize_setting(key, val)))
             else:
                 number = float(ma_buy_notify.normalize_setting(key, val))
-                if key in {"min_notional", "default_order_usdt", "min_24h_quote_volume_try", "high_liquidity_bypass_volume_try", "min_volume_ratio", "min_orderbook_depth_multiplier"} and number <= 0:
+                if (
+                    key
+                    in {
+                        "min_notional",
+                        "default_order_usdt",
+                        "min_24h_quote_volume_try",
+                        "high_liquidity_bypass_volume_try",
+                        "min_volume_ratio",
+                        "min_orderbook_depth_multiplier",
+                    }
+                    and number <= 0
+                ):
                     raise ValueError(f"{key} pozitif olmalıdır")
                 if key == "order_pct" and not 0 < number <= 1:
                     raise ValueError("order_pct 0 ile 1 arasında olmalıdır")
@@ -2197,15 +2561,18 @@ async def _apply_config_update(payload: dict, request: Request = None):
         apply_symbol_universe(symbols, source="config_update")
         # Per-symbol overrides for delisted/BREAK pairs cannot affect a
         # future scan or a later save.
-        config.SYMBOL_ORDER_PCT = {symbol: value for symbol, value in config.SYMBOL_ORDER_PCT.items() if symbol in symbols}
+        config.SYMBOL_ORDER_PCT = {
+            symbol: value for symbol, value in config.SYMBOL_ORDER_PCT.items() if symbol in symbols
+        }
         for symbol in sorted(set(symbols) - previous_symbols):
             _start_background(backfill_symbol_history, f"history-backfill-{symbol}", single_pass=True)
     # Only a symbol/timeframe change requires a full WS reconnect + REST
     # re-warm; an unrelated toggle (e.g. a bool) must not halt trading with
     # hundreds of blocking fetches and a stale-ticker gap.
     universe_changed = bool(market.reconnect_requested) or (
-        "symbols" in payload and
-        {str(s).lower() for s in payload["symbols"]} != {str(s).lower() for s in previous_symbols})
+        "symbols" in payload
+        and {str(s).lower() for s in payload["symbols"]} != {str(s).lower() for s in previous_symbols}
+    )
     market.timeframes = list(config.PRIORITY_TIMEFRAMES)
     if universe_changed:
         # Apply symbol/timeframe changes immediately. Settings are runtime-only,
@@ -2219,8 +2586,10 @@ async def _apply_config_update(payload: dict, request: Request = None):
     else:
         await market.repair_history_gaps()
     existing = await database.get_llm_setting("runtime_config", "{}")
-    try: persisted = json.loads(existing or "{}")
-    except json.JSONDecodeError: persisted = {}
+    try:
+        persisted = json.loads(existing or "{}")
+    except json.JSONDecodeError:
+        persisted = {}
     # G-07: `payload` hiç birleştirilmiyordu; kayıt okunup değiştirilmeden geri
     # yazıldığı için kullanıcı ayarları restart'ta sessizce kayboluyordu
     # (startup DB'den geri yüklüyor -> satır 795). Kalıcılığa alma, uygulanmış
@@ -2243,12 +2612,20 @@ async def _apply_config_update(payload: dict, request: Request = None):
     if "symbols" in payload and invalid:
         updated["removed_invalid_symbols"] = invalid
     actor, actor_role = _session_identity(request)
-    await log_user_action(actor, actor_role, "config", "CONFIG_UPDATE",
-                          target=actor,
-                          details={"changed_keys": sorted(k for k in payload if k in CONFIG_FIELDS or k == "symbols"),
-                                   "universe_changed": universe_changed},
-                          request=request)
+    await log_user_action(
+        actor,
+        actor_role,
+        "config",
+        "CONFIG_UPDATE",
+        target=actor,
+        details={
+            "changed_keys": sorted(k for k in payload if k in CONFIG_FIELDS or k == "symbols"),
+            "universe_changed": universe_changed,
+        },
+        request=request,
+    )
     return updated
+
 
 @app.post("/api/portfolio/reconcile")
 async def reconcile_portfolio(payload: dict = None, request: Request = None):
@@ -2268,42 +2645,65 @@ async def reconcile_portfolio(payload: dict = None, request: Request = None):
 @app.post("/api/auto-paper/reset")
 async def reset_auto_paper_trading(payload: dict = None, request: Request = None):
     """Portföyü 10.000 TL'ye sıfırla, bir reset_at zaman damgası koy.
-    
+
     Eski işlem kayıtları SİLİNMEZ — yalnızca reset_at anından sonraki
     işlemler rapor/hesaplamalara katılır.
     Yalnız admin kullanıcısı.
     """
     _require_admin(request)
     from app.main import _session_username
+
     if not (payload or {}).get("confirm", False):
-        return {"status": "preview", "message": "10.000 TL bakiye ile sıfırlama; eski kayıtlar korunur ama raporlara katılmaz."}
+        return {
+            "status": "preview",
+            "message": "10.000 TL bakiye ile sıfırlama; eski kayıtlar korunur ama raporlara katılmaz.",
+        }
     result = await database.reset_trading_data()
     analyzer.positions.clear()
     # In-memory auto_paper sayaçlarını da sıfırla (restart beklemeden güncel görünüm)
     try:
         from app.routers.auto_paper import reset_state
+
         reset_state()
     except Exception:
         pass
     _actor, _actor_role = _session_identity(request)
-    await log_user_action(_actor, _actor_role, "auto_paper", "AUTO_PAPER_RESET",
-                          details={"reset_at": result.get("reset_at")}, request=request)
+    await log_user_action(
+        _actor,
+        _actor_role,
+        "auto_paper",
+        "AUTO_PAPER_RESET",
+        details={"reset_at": result.get("reset_at")},
+        request=request,
+    )
     return {"status": "ok", "reset_at": result.get("reset_at"), "wallet": result.get("wallet")}
+
 
 @app.get("/api/trade-repair/status")
 async def trade_repair_status():
     return dict(_trade_repair)
 
+
 @app.post("/api/trade-repair/preview")
 async def trade_repair_preview():
     if _trade_repair["status"] == "running":
         return {"ok": False, **_trade_repair}
-    _trade_repair.update({"status":"preview", "phase":"audit", "progress":10, "message":"Geçmiş işlem bağlantıları denetleniyor", "logs":[], "result":None})
+    _trade_repair.update(
+        {
+            "status": "preview",
+            "phase": "audit",
+            "progress": 10,
+            "message": "Geçmiş işlem bağlantıları denetleniyor",
+            "logs": [],
+            "result": None,
+        }
+    )
     _repair_log("info", "Salt-okunur onarım önizlemesi başlatıldı")
     preview = await database.preview_trade_repair()
-    _trade_repair.update({"progress":100, "message":"Önizleme tamamlandı", "preview":preview})
+    _trade_repair.update({"progress": 100, "message": "Önizleme tamamlandı", "preview": preview})
     _repair_log("info", f"Önizleme tamamlandı: {preview['actions']['assign_trade_ids']} bağlantı adayı")
-    return {"ok":True, **_trade_repair}
+    return {"ok": True, **_trade_repair}
+
 
 @app.post("/api/trade-repair/apply")
 async def trade_repair_apply(payload: dict = None, request: Request = None):
@@ -2312,22 +2712,45 @@ async def trade_repair_apply(payload: dict = None, request: Request = None):
     if body.get("confirm") is not True:
         raise HTTPException(status_code=400, detail="Onarım için confirm=true gerekli")
     preview = await database.preview_trade_repair()
-    _trade_repair.update({"status":"running", "phase":"apply", "progress":15, "message":"Onaylı deterministik onarım uygulanıyor", "preview":preview, "result":None, "logs":[]})
+    _trade_repair.update(
+        {
+            "status": "running",
+            "phase": "apply",
+            "progress": 15,
+            "message": "Onaylı deterministik onarım uygulanıyor",
+            "preview": preview,
+            "result": None,
+            "logs": [],
+        }
+    )
     _repair_log("warning", "Kullanıcı onayı alındı; yalnızca silme yapmayan onarım çalışıyor")
     try:
         result = await database.apply_trade_repair()
-        _trade_repair.update({"status":"complete", "phase":"complete", "progress":100, "message":"Onarım tamamlandı", "result":result})
-        _repair_log("info", f"Güncellenen trade: {result['updated_trades']}, pozisyon: {result['updated_positions']}, karar logu: {result['enriched_close_logs']}")
-        await ws_manager.broadcast({"type":"trade_repair_completed", "data":result})
-        return {"ok":True, **_trade_repair}
+        _trade_repair.update(
+            {
+                "status": "complete",
+                "phase": "complete",
+                "progress": 100,
+                "message": "Onarım tamamlandı",
+                "result": result,
+            }
+        )
+        _repair_log(
+            "info",
+            f"Güncellenen trade: {result['updated_trades']}, pozisyon: {result['updated_positions']}, karar logu: {result['enriched_close_logs']}",
+        )
+        await ws_manager.broadcast({"type": "trade_repair_completed", "data": result})
+        return {"ok": True, **_trade_repair}
     except Exception as exc:
-        _trade_repair.update({"status":"error", "phase":"error", "message":str(exc)})
+        _trade_repair.update({"status": "error", "phase": "error", "message": str(exc)})
         _repair_log("error", str(exc))
         raise HTTPException(status_code=500, detail=str(exc))
+
 
 @app.get("/api/trade-repair/legacy-cleanup")
 async def legacy_trade_cleanup_preview():
     return {"records": await database.preview_legacy_trade_cleanup(), "requires_confirmation": True}
+
 
 @app.post("/api/trade-repair/legacy-cleanup")
 async def legacy_trade_cleanup_apply(payload: dict = None, request: Request = None):
@@ -2337,17 +2760,34 @@ async def legacy_trade_cleanup_apply(payload: dict = None, request: Request = No
     if body.get("confirm") is not True:
         raise HTTPException(status_code=400, detail="Silme işlemi için confirm=true gerekli")
     try:
-        _trade_repair.update({"status":"running", "phase":"legacy_cleanup", "progress":20, "message":"Onaylı legacy kayıt temizliği çalışıyor", "result":None})
+        _trade_repair.update(
+            {
+                "status": "running",
+                "phase": "legacy_cleanup",
+                "progress": 20,
+                "message": "Onaylı legacy kayıt temizliği çalışıyor",
+                "result": None,
+            }
+        )
         _repair_log("warning", f"Onaylı legacy temizlik başlatıldı: {', '.join(map(str, ids))}")
         result = await database.purge_legacy_trade_records(ids)
-        _trade_repair.update({"status":"complete", "phase":"complete", "progress":100, "message":"Legacy kayıt temizliği tamamlandı", "result":result})
+        _trade_repair.update(
+            {
+                "status": "complete",
+                "phase": "complete",
+                "progress": 100,
+                "message": "Legacy kayıt temizliği tamamlandı",
+                "result": result,
+            }
+        )
         _repair_log("info", f"Legacy kayıt temizlendi: {result['deleted_count']}")
-        await ws_manager.broadcast({"type":"trade_repair_completed", "data":result})
-        return {"ok":True, **result, "monitor":dict(_trade_repair)}
+        await ws_manager.broadcast({"type": "trade_repair_completed", "data": result})
+        return {"ok": True, **result, "monitor": dict(_trade_repair)}
     except Exception as exc:
-        _trade_repair.update({"status":"error", "phase":"error", "progress":100, "message":str(exc)})
+        _trade_repair.update({"status": "error", "phase": "error", "progress": 100, "message": str(exc)})
         _repair_log("error", str(exc))
         raise HTTPException(status_code=400, detail=str(exc))
+
 
 @app.post("/api/chart/_clear-indicators")
 async def clear_all_chart_indicators():
@@ -2368,10 +2808,12 @@ async def get_chart_settings(symbol: str):
         return {"symbol": symbol, "settings": None}
     return {"symbol": symbol, "settings": data}
 
+
 @app.put("/api/chart/{symbol}")
 async def save_chart_settings(symbol: str, payload: dict):
     await database.save_chart_settings(symbol, payload)
     return {"symbol": symbol, "saved": True}
+
 
 @app.patch("/api/chart/{symbol}/display")
 async def patch_chart_display(symbol: str, payload: dict):
@@ -2392,6 +2834,7 @@ async def patch_chart_display(symbol: str, payload: dict):
     await database.save_chart_settings(symbol, existing)
     return {"symbol": symbol, "saved": True, "display": display}
 
+
 @app.get("/api/positions")
 async def get_positions():
     positions = []
@@ -2406,49 +2849,64 @@ async def get_positions():
             pnl_pct = (pnl_try / (entry * qty) * 100) if (entry and qty) else 0.0
             ectx = pos.get("entry_context")
             ectx = ectx if isinstance(ectx, dict) else {}
-            positions.append({
-                "symbol": sym,
-                "side": pos.get("side", "LONG"),
-                "strategy": pos.get("strategy", "UT"),
-                "entry": entry,
-                "current": current,
-                "pnl_pct": round(pnl_pct, 4),
-                "pnl_try": round(pnl_try, 4),
-                "quantity": qty,
-                "entry_time": pos.get("entry_time"),
-                "stop": pos.get("stop_price"),
-                "take_profit": pos.get("take_profit"),
-                "entry_context": ectx,
-                "llm_managed": pos.get("strategy") == "LLM_PAPER",
-                "llm_stop_price": pos.get("llm_stop_price"),
-                "llm_take_profit_price": pos.get("llm_take_profit_price"),
-                "llm_max_hold_sec": pos.get("llm_max_hold_sec"),
-                "plan_revision": ectx.get("plan_revision", 0),
-                "last_plan_reason": ectx.get("last_plan_reason"),
-                "last_plan_updated_at": ectx.get("plan_updated_at"),
-            })
+            positions.append(
+                {
+                    "symbol": sym,
+                    "side": pos.get("side", "LONG"),
+                    "strategy": pos.get("strategy", "UT"),
+                    "entry": entry,
+                    "current": current,
+                    "pnl_pct": round(pnl_pct, 4),
+                    "pnl_try": round(pnl_try, 4),
+                    "quantity": qty,
+                    "entry_time": pos.get("entry_time"),
+                    "stop": pos.get("stop_price"),
+                    "take_profit": pos.get("take_profit"),
+                    "entry_context": ectx,
+                    "llm_managed": pos.get("strategy") == "LLM_PAPER",
+                    "llm_stop_price": pos.get("llm_stop_price"),
+                    "llm_take_profit_price": pos.get("llm_take_profit_price"),
+                    "llm_max_hold_sec": pos.get("llm_max_hold_sec"),
+                    "plan_revision": ectx.get("plan_revision", 0),
+                    "last_plan_reason": ectx.get("last_plan_reason"),
+                    "last_plan_updated_at": ectx.get("plan_updated_at"),
+                }
+            )
         except Exception as exc:
             # Tek bir bozuk pozisyonun tüm listeyi 500'le düşürmesini engelle;
             # o pozisyonu boş/uzak değerlerle ekle ki panel en azından sembolü görsün.
             logger.warning("/api/positions: %s için serileştirme hatası (%s): %s", sym, type(exc).__name__, exc)
-            positions.append({
-                "symbol": sym, "side": pos.get("side", "LONG"), "strategy": pos.get("strategy", "UT"),
-                "entry": pos.get("entry_price"), "current": pos.get("entry_price"),
-                "pnl_pct": 0.0, "pnl_try": 0.0, "quantity": pos.get("quantity"),
-                "entry_time": pos.get("entry_time"), "stop": pos.get("stop_price"),
-                "take_profit": pos.get("take_profit"), "entry_context": {},
-                "llm_managed": False, "llm_stop_price": None, "llm_take_profit_price": None,
-                "llm_max_hold_sec": None, "plan_revision": 0, "last_plan_reason": None,
-                "last_plan_updated_at": None, "error": str(exc),
-            })
+            positions.append(
+                {
+                    "symbol": sym,
+                    "side": pos.get("side", "LONG"),
+                    "strategy": pos.get("strategy", "UT"),
+                    "entry": pos.get("entry_price"),
+                    "current": pos.get("entry_price"),
+                    "pnl_pct": 0.0,
+                    "pnl_try": 0.0,
+                    "quantity": pos.get("quantity"),
+                    "entry_time": pos.get("entry_time"),
+                    "stop": pos.get("stop_price"),
+                    "take_profit": pos.get("take_profit"),
+                    "entry_context": {},
+                    "llm_managed": False,
+                    "llm_stop_price": None,
+                    "llm_take_profit_price": None,
+                    "llm_max_hold_sec": None,
+                    "plan_revision": 0,
+                    "last_plan_reason": None,
+                    "last_plan_updated_at": None,
+                    "error": str(exc),
+                }
+            )
     positions.sort(key=lambda item: float(item.get("entry_time") or 0), reverse=True)
     # Otonom paper pozisyonlarını da ekle
     auto_paper_error = None
     try:
         # P0-3 (2026-10-07): /api/positions AÇIK pozisyonları birleştirir —
         # rapor görünüm sınırına takılan pozisyon panelde görünmezdi.
-        auto_trades = await database.list_auto_paper_trades(
-            status="open", apply_reports_baseline=False)
+        auto_trades = await database.list_auto_paper_trades(status="open", apply_reports_baseline=False)
         for t in auto_trades:
             sym = str(t.get("symbol") or "").upper()
             entry = float(t.get("entry_price") or 0)
@@ -2463,17 +2921,25 @@ async def get_positions():
             entry_c = entry * qty * config.COMMISSION_PCT
             pnl_try = gross - entry_c
             pnl_pct = (pnl_try / (entry * qty) * 100) if (entry and qty) else 0.0
-            positions.append({
-                "symbol": sym, "side": "LONG", "strategy": "AUTO_PAPER",
-                "entry": entry, "current": current,
-                "pnl_pct": round(pnl_pct, 4), "pnl_try": round(pnl_try, 4),
-                "quantity": qty, "entry_time": t.get("entry_time"),
-                "stop": t.get("stop_loss"), "take_profit": t.get("take_profit"),
-                "breakeven_activated": bool(t.get("breakeven_activated")),
-                "auto_paper_id": t.get("id"),
-                "notification_score": t.get("notification_score"),
-                "notification_target_pct": t.get("notification_target_pct"),
-            })
+            positions.append(
+                {
+                    "symbol": sym,
+                    "side": "LONG",
+                    "strategy": "AUTO_PAPER",
+                    "entry": entry,
+                    "current": current,
+                    "pnl_pct": round(pnl_pct, 4),
+                    "pnl_try": round(pnl_try, 4),
+                    "quantity": qty,
+                    "entry_time": t.get("entry_time"),
+                    "stop": t.get("stop_loss"),
+                    "take_profit": t.get("take_profit"),
+                    "breakeven_activated": bool(t.get("breakeven_activated")),
+                    "auto_paper_id": t.get("id"),
+                    "notification_score": t.get("notification_score"),
+                    "notification_target_pct": t.get("notification_target_pct"),
+                }
+            )
     except Exception as exc:
         # G-08: hata yutulup HTTP 200 dönüyordu; UI "hiç pozisyon yok" ile
         # "pozisyonlar okunamadı"yı ayırt edemiyordu. Hatayı logla ve alanda döndür.
@@ -2487,6 +2953,7 @@ async def get_positions():
     positions = _json_safe_positions(positions)
     return {"positions": positions, "auto_paper_error": auto_paper_error}
 
+
 def _snapshot_with_profiles(sym, price, klines, flow, ticker_24h, tf):
     """`calculate_snapshot` + davranış/geçiş profilleri — saf CPU, THREAD'de koşar.
 
@@ -2496,8 +2963,7 @@ def _snapshot_with_profiles(sym, price, klines, flow, ticker_24h, tf):
     (gather senkron gövdeyi paralelleştiremez, sırayla koşar). `to_thread` ile
     hem loop serbest kalır hem 7 çağrı gerçekten paralel olur.
     """
-    snapshot = calculate_snapshot(sym, price, klines, flow, ticker_24h,
-                                  config.DEFAULT_ORDER_USDT, tf)
+    snapshot = calculate_snapshot(sym, price, klines, flow, ticker_24h, config.DEFAULT_ORDER_USDT, tf)
     try:
         snapshot["symbol_behavior"] = symbol_behavior_profile(snapshot, (klines or {}).get(tf, {}))
         snapshot["regime_transition"] = regime_transition_signal(snapshot)
@@ -2521,7 +2987,12 @@ async def symbol_analysis(symbol: str, timeframe: str = ""):
         try:
             available = set(await trading_symbols("TRY"))
             if sym not in available:
-                return {"symbol": sym, "analysis_build": "rest-fallback-v4", "data_ready": False, "error": "Sembol Binance TR'de işlem görmüyor"}
+                return {
+                    "symbol": sym,
+                    "analysis_build": "rest-fallback-v4",
+                    "data_ready": False,
+                    "error": "Sembol Binance TR'de işlem görmüyor",
+                }
             rows = await fetch_klines(sym, tf, limit=300)
             if rows and len(rows) >= 55:
                 # B-02: REST klines yanıtının SON satırı HÂLÂ OLUŞMAKTA olan
@@ -2540,27 +3011,51 @@ async def symbol_analysis(symbol: str, timeframe: str = ""):
                     "1d": market.klines.get("1d", {}).get(sym, {}),
                 }
                 last_price = float(hydrated["closes"][-1]) if hydrated["closes"] else float(rows[-1][4])
-                ticker = {"symbol": sym, "last_price": last_price, "timestamp": int(time.time() * 1000),
-                          "source": "symbol_analysis_rest_kline", "candle_timeframe": tf,
-                          "candle_close_time_ms": hydrated.get("last_closed_at_ms") if hydrated["closes"] else None,
-                          "candle_is_closed": bool(hydrated["closes"])}
+                ticker = {
+                    "symbol": sym,
+                    "last_price": last_price,
+                    "timestamp": int(time.time() * 1000),
+                    "source": "symbol_analysis_rest_kline",
+                    "candle_timeframe": tf,
+                    "candle_close_time_ms": hydrated.get("last_closed_at_ms") if hydrated["closes"] else None,
+                    "candle_is_closed": bool(hydrated["closes"]),
+                }
                 market.tickers[sym] = ticker
             else:
                 count = len(rows) if rows else 0
-                return {"symbol": sym, "analysis_build": "rest-fallback-v4", "timeframes": {tf: {"candles": count, "required": 55}}, "data_ready": False, "error": "Teknik analiz için yeterli mum verisi alınamadı"}
+                return {
+                    "symbol": sym,
+                    "analysis_build": "rest-fallback-v4",
+                    "timeframes": {tf: {"candles": count, "required": 55}},
+                    "data_ready": False,
+                    "error": "Teknik analiz için yeterli mum verisi alınamadı",
+                }
         except Exception as exc:
             # G-12: hata yolu HTTP 200 + `str(exc)` (iç yol/DB mesajı) sızdırıyordu.
             # Artık 502 + sabit error_code döner; detay yalnız sunucu logunda kalır.
-            logger.error("/api/symbol-analysis/%s: sembol verisi alınamadı: %s:%s",
-                         sym, type(exc).__name__, exc, exc_info=True)
+            logger.error(
+                "/api/symbol-analysis/%s: sembol verisi alınamadı: %s:%s", sym, type(exc).__name__, exc, exc_info=True
+            )
             return JSONResponse(
                 status_code=502,
-                content={"ok": False, "error_code": "symbol_data_unavailable", "symbol": sym,
-                         "analysis_build": "rest-fallback-v4", "data_ready": False})
+                content={
+                    "ok": False,
+                    "error_code": "symbol_data_unavailable",
+                    "symbol": sym,
+                    "analysis_build": "rest-fallback-v4",
+                    "data_ready": False,
+                },
+            )
     if not ticker:
         # İş kuralı durumu (hata değil): veri yok. Sabit mesaj, iç detay yok.
-        return {"symbol": sym, "analysis_build": "rest-fallback-v4", "data_ready": False,
-                "ok": False, "error_code": "symbol_not_found", "error": "Sembol verisi bulunamadı"}
+        return {
+            "symbol": sym,
+            "analysis_build": "rest-fallback-v4",
+            "data_ready": False,
+            "ok": False,
+            "error_code": "symbol_not_found",
+            "error": "Sembol verisi bulunamadı",
+        }
     flow = market.get_orderflow(sym)
     if not flow.get("spread_pct") or not (flow.get("bid_qty") or flow.get("ask_qty")):
         try:
@@ -2570,9 +3065,17 @@ async def symbol_analysis(symbol: str, timeframe: str = ""):
                 bid_qty = sum(float(row[1]) for row in bids[:5])
                 ask_qty = sum(float(row[1]) for row in asks[:5])
                 bid, ask = float(bids[0][0]), float(asks[0][0])
-                flow.update({"bid_price": bid, "ask_price": ask, "bid_qty": bid_qty, "ask_qty": ask_qty,
-                             "spread_pct": ((ask - bid) / bid * 100) if bid else None,
-                             "source": "binance_tr_public_rest", "updated_at": time.time()})
+                flow.update(
+                    {
+                        "bid_price": bid,
+                        "ask_price": ask,
+                        "bid_qty": bid_qty,
+                        "ask_qty": ask_qty,
+                        "spread_pct": ((ask - bid) / bid * 100) if bid else None,
+                        "source": "binance_tr_public_rest",
+                        "updated_at": time.time(),
+                    }
+                )
                 market.orderflow[sym] = flow
         except Exception as exc:
             # G-12: iç hata metni sızdırılmaz; sabit işaret + sunucu logu.
@@ -2580,17 +3083,25 @@ async def symbol_analysis(symbol: str, timeframe: str = ""):
             flow["rest_error"] = "orderbook_unavailable"
     # CPU thread'e alınır (event loop bloklanmasın) — gerekçe: `_snapshot_with_profiles`.
     snapshot = await asyncio.to_thread(
-        _snapshot_with_profiles, sym, ticker["last_price"], analysis_klines, flow,
-        market.ticker_24h.get(sym, 0), tf)
+        _snapshot_with_profiles, sym, ticker["last_price"], analysis_klines, flow, market.ticker_24h.get(sym, 0), tf
+    )
     snapshot["analysis_build"] = "rest-fallback-v4"
     return snapshot
+
 
 @app.get("/api/llm/config")
 async def llm_config():
     data = await llm_analysis.list_config()
     paper_enabled = (await database.get_llm_setting("llm_paper_trade_enabled", "0")) == "1"
     auto_enabled = (await database.get_llm_setting("llm_auto_paper_enabled", "0")) == "1"
-    return {**data, "encryption_configured": bool(os.getenv("LLM_ENCRYPTION_KEY", "").strip()), "paper_trade_enabled": paper_enabled, "auto_paper_enabled": auto_enabled, "auto_paper_interval_minutes": 15}
+    return {
+        **data,
+        "encryption_configured": bool(os.getenv("LLM_ENCRYPTION_KEY", "").strip()),
+        "paper_trade_enabled": paper_enabled,
+        "auto_paper_enabled": auto_enabled,
+        "auto_paper_interval_minutes": 15,
+    }
+
 
 # TTS (Edge TTS) kalıcılık sözleşmesi (denetim #50 / görev 1)
 # ---------------------------------------------------------------
@@ -2632,25 +3143,24 @@ def _coerce_tts_int(value, *, lo: int, hi: int, current: int) -> int:
 
 def _read_tts_settings(stored: dict) -> tuple[int, int]:
     """Kayıtlı sözlükten doğrulanmış `(rate, pitch)` çifti döndürür."""
-    rate = _coerce_tts_int(
-        stored.get("tts_rate"), lo=TTS_RATE_MIN, hi=TTS_RATE_MAX,
-        current=TTS_RATE_DEFAULT)
-    pitch = _coerce_tts_int(
-        stored.get("tts_pitch"), lo=TTS_PITCH_MIN, hi=TTS_PITCH_MAX,
-        current=TTS_PITCH_DEFAULT)
+    rate = _coerce_tts_int(stored.get("tts_rate"), lo=TTS_RATE_MIN, hi=TTS_RATE_MAX, current=TTS_RATE_DEFAULT)
+    pitch = _coerce_tts_int(stored.get("tts_pitch"), lo=TTS_PITCH_MIN, hi=TTS_PITCH_MAX, current=TTS_PITCH_DEFAULT)
     return rate, pitch
 
 
 @app.get("/api/llm/chat-settings")
 async def get_llm_chat_settings():
     raw = await database.get_llm_setting("chat_settings", "{}")
-    try: stored = json.loads(raw or "{}")
-    except json.JSONDecodeError: stored = {}
+    try:
+        stored = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        stored = {}
     if not isinstance(stored, dict):
         stored = {}
     # TTS anahtarları HER ZAMAN döner (frontend desteği bu imzadan anlıyor).
     rate, pitch = _read_tts_settings(stored)
     return {**stored, "tts_rate": rate, "tts_pitch": pitch}
+
 
 @app.put("/api/llm/chat-settings")
 async def save_llm_chat_settings(payload: dict):
@@ -2662,13 +3172,17 @@ async def save_llm_chat_settings(payload: dict):
     if not isinstance(stored, dict):
         stored = {}
     current_rate, current_pitch = _read_tts_settings(stored)
-    rate = _coerce_tts_int(payload.get("tts_rate"), lo=TTS_RATE_MIN, hi=TTS_RATE_MAX,
-                           current=current_rate)
-    pitch = _coerce_tts_int(payload.get("tts_pitch"), lo=TTS_PITCH_MIN, hi=TTS_PITCH_MAX,
-                            current=current_pitch)
-    settings = {"active_tools": [str(value) for value in (payload.get("active_tools") or [])], "active_skills": [str(value) for value in (payload.get("active_skills") or [])], "tts_rate": rate, "tts_pitch": pitch}
+    rate = _coerce_tts_int(payload.get("tts_rate"), lo=TTS_RATE_MIN, hi=TTS_RATE_MAX, current=current_rate)
+    pitch = _coerce_tts_int(payload.get("tts_pitch"), lo=TTS_PITCH_MIN, hi=TTS_PITCH_MAX, current=current_pitch)
+    settings = {
+        "active_tools": [str(value) for value in (payload.get("active_tools") or [])],
+        "active_skills": [str(value) for value in (payload.get("active_skills") or [])],
+        "tts_rate": rate,
+        "tts_pitch": pitch,
+    }
     await database.set_llm_setting("chat_settings", json.dumps(settings, ensure_ascii=False))
     return {"ok": True, **settings}
+
 
 @app.get("/api/llm/chat/last-response")
 async def get_chat_last_response(session_id: str = "default"):
@@ -2786,8 +3300,7 @@ def _memory_price_rows() -> dict[str, dict]:
     """{SYM: {"price", "quote_volume", "ts_ms"}} — bellekteki tüm WS fiyatları (yaş süzmesiz)."""
     out: dict[str, dict] = {}
     qv24 = getattr(market, "ticker_24h", None) or {}
-    sources = ((getattr(market, "mini_tickers", None) or {}, True),
-               (getattr(market, "tickers", None) or {}, False))
+    sources = ((getattr(market, "mini_tickers", None) or {}, True), (getattr(market, "tickers", None) or {}, False))
     for rows, has_qv in sources:
         for key, row in list(rows.items()):
             if not isinstance(row, dict):
@@ -2814,8 +3327,9 @@ def _memory_price_rows() -> dict[str, dict]:
     return out
 
 
-def _fresh_memory_prices(symbols, max_age_sec: float = _LIVE_PRICE_MAX_AGE_SEC,
-                         rows: dict | None = None) -> dict[str, float]:
+def _fresh_memory_prices(
+    symbols, max_age_sec: float = _LIVE_PRICE_MAX_AGE_SEC, rows: dict | None = None
+) -> dict[str, float]:
     """İstenen sembollerden bellekte TAZE fiyatı olanlar ({SYM: fiyat})."""
     rows = _memory_price_rows() if rows is None else rows
     now_ms = time.time() * 1000.0
@@ -2834,10 +3348,12 @@ async def _prices_for_symbols(candidates: list[str], *, warn: bool = False) -> d
     missing = [c for c in candidates if c not in price_by_symbol]
     for i in range(0, len(missing), 50):
         try:
-            rows = await binance_tr_public.ticker_price(missing[i:i + 50])
+            rows = await binance_tr_public.ticker_price(missing[i : i + 50])
             for row in rows if isinstance(rows, list) else []:
                 try:
-                    price_by_symbol[str(row.get("symbol") or "").upper().replace("_", "")] = float(row.get("price") or 0)
+                    price_by_symbol[str(row.get("symbol") or "").upper().replace("_", "")] = float(
+                        row.get("price") or 0
+                    )
                 except (TypeError, ValueError):
                     continue
         except Exception as exc:
@@ -2865,7 +3381,9 @@ async def _user_binance_creds_quiet(user: dict) -> tuple[str, str] | None:
         return None
     # Şifrelenmiş anahtarları çöz (gerçek yardımcı: llm_analysis).
     api_key = llm_analysis.decrypt_key(enc, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY")
-    api_secret = llm_analysis.decrypt_key(enc_sec, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY")
+    api_secret = llm_analysis.decrypt_key(
+        enc_sec, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY"
+    )
     if not api_key:
         return None
     return api_key, api_secret
@@ -2919,10 +3437,13 @@ async def _push_account_for_user(user: dict) -> None:
     for h in held:
         asset = h["asset"]
         if asset == "TRY":
-            holdings_ws.append({**h, "price_try": 1.0, "value_try": h["total"], "avg_cost_try": 1.0, "pnl_try": None, "pnl_pct": None})
+            holdings_ws.append(
+                {**h, "price_try": 1.0, "value_try": h["total"], "avg_cost_try": 1.0, "pnl_try": None, "pnl_pct": None}
+            )
             continue
         price = price_by_symbol.get(f"{asset}TRY") or (
-            (price_by_symbol.get(f"{asset}USDT", 0) * usdt_try) if usdt_try else 0)
+            (price_by_symbol.get(f"{asset}USDT", 0) * usdt_try) if usdt_try else 0
+        )
         value_try = round(price * h["total"], 4) if price else None
         cached_cost = _binance_cost_cache.get((user_id, asset))
         avg_cost = None
@@ -2930,7 +3451,16 @@ async def _push_account_for_user(user: dict) -> None:
             avg_cost = cached_cost[1]["avg_price"]
         pnl_try = round((price - avg_cost) * h["total"], 2) if (price and avg_cost) else None
         pnl_pct = round((price - avg_cost) / avg_cost * 100, 2) if (price and avg_cost) else None
-        holdings_ws.append({**h, "price_try": price or None, "value_try": value_try, "avg_cost_try": avg_cost, "pnl_try": pnl_try, "pnl_pct": pnl_pct})
+        holdings_ws.append(
+            {
+                **h,
+                "price_try": price or None,
+                "value_try": value_try,
+                "avg_cost_try": avg_cost,
+                "pnl_try": pnl_try,
+                "pnl_pct": pnl_pct,
+            }
+        )
     message = {
         "type": "binance_account_update",
         "data": {
@@ -2938,7 +3468,7 @@ async def _push_account_for_user(user: dict) -> None:
             "balances": non_zero,
             "holdings": holdings_ws,
             "time": time.time(),
-        }
+        },
     }
     _account_snapshot[user_id] = message
     # WS broadcast — KULLANICI KAPSAMLI (güvenlik): mesaj yalnız bu kullanıcının
@@ -3076,8 +3606,7 @@ def _order_tick_assets(seen_assets: set, extra: list, cap: int = PRICE_TICK_MAX_
     seen_sorted = sorted(a for a in seen_assets if a and a != "TRY" and a not in extra_set)
     ordered = extra_first + seen_sorted
     if len(ordered) > cap:
-        logger.debug("Canlı tick evreni kırpıldı | assets=%d cap=%d (PRICE_TICK_MAX_ASSETS)",
-                     len(ordered), cap)
+        logger.debug("Canlı tick evreni kırpıldı | assets=%d cap=%d (PRICE_TICK_MAX_ASSETS)", len(ordered), cap)
         ordered = ordered[:cap]
     return ordered
 
@@ -3114,6 +3643,7 @@ async def _valid_concat_symbols() -> set[str] | None:
         return set(_valid_symbols_cache[1]) if _valid_symbols_cache[1] else None
     try:
         from app.binance_tr_private import get_all_valid_symbols
+
         valid = await asyncio.to_thread(get_all_valid_symbols)
         out = frozenset(str(s).upper().replace("_", "") for s in valid) or None
     except Exception:
@@ -3238,8 +3768,9 @@ async def binance_price_tick_loop():
                 ticks["USDTTRY"] = usdt_tick
             if ticks:
                 ticks["TRY"] = {"price": 1.0, "symbol": "TRY", "quote_volume_try": None}
-                await ws_manager.broadcast({"type": "binance_price", "data": {
-                    "ticks": ticks, "time": int(time.time() * 1000)}})
+                await ws_manager.broadcast(
+                    {"type": "binance_price", "data": {"ticks": ticks, "time": int(time.time() * 1000)}}
+                )
         except asyncio.CancelledError:
             metrics.beat_error("binance_price_tick_loop")
             raise
@@ -3248,6 +3779,8 @@ async def binance_price_tick_loop():
             logger.debug("Canlı Hesap fiyat tick'i atlandı: %s", type(exc).__name__)
         metrics.beat("binance_price_tick_loop")
         await asyncio.sleep(2)
+
+
 # Varlık -> (cache bitiş zamanı, {"avg_price": float, "quote": "TRY"|"USDT"})
 # ÇOK KULLANICILI (2026-09-19): anahtar (user_id, asset) — kullanıcıların FIFO
 # alım maliyetleri birbirine karışmasın (eski anahtar yalnız asset'ti ve tek
@@ -3268,6 +3801,7 @@ def _invalidate_binance_cost_cache(user_id: int, asset: str | None = None) -> No
         return
     for key in [k for k in _binance_cost_cache if k[0] == uid]:
         _binance_cost_cache.pop(key, None)
+
 
 # Gün -> (cache bitiş zamanı, günün işlem listesi yanıtı)
 # ÇOK KULLANICILI: anahtar (user_id, date) — A kullanıcısının gün işlemleri
@@ -3318,6 +3852,7 @@ async def _save_seen_binance_assets(username: str, assets: set[str]) -> None:
     except Exception:
         pass
 
+
 @app.get("/api/binance/settings")
 async def get_binance_settings(request: Request):
     """Oturumdaki kullanıcının Binance key durumu (key'in kendisi asla dönmez)."""
@@ -3332,10 +3867,16 @@ async def get_binance_settings(request: Request):
         elif principal.get("role") == "admin":
             enc_key = await database.get_llm_setting(BINANCE_API_KEY_SETTING, "")
             configured = bool(enc_key)
-    sell_ok, sell_source = (await _real_sell_state_for(int(user["id"]), principal.get("role"))
-                            if user else (False, "panel"))
-    return {"configured": configured, "sell_enabled": sell_ok, "sell_source": sell_source,
-            "is_admin": principal.get("role") == "admin"}
+    sell_ok, sell_source = (
+        await _real_sell_state_for(int(user["id"]), principal.get("role")) if user else (False, "panel")
+    )
+    return {
+        "configured": configured,
+        "sell_enabled": sell_ok,
+        "sell_source": sell_source,
+        "is_admin": principal.get("role") == "admin",
+    }
+
 
 @app.post("/api/binance/settings")
 async def save_binance_settings(payload: dict, request: Request):
@@ -3367,8 +3908,12 @@ async def save_binance_settings(payload: dict, request: Request):
         if not api_key or not api_secret:
             raise HTTPException(status_code=422, detail="API key ve secret gerekli")
         await _verify_binance_keys(api_key, api_secret)
-        enc_key = llm_analysis.encrypt_key(api_key, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY")
-        enc_secret = llm_analysis.encrypt_key(api_secret, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY")
+        enc_key = llm_analysis.encrypt_key(
+            api_key, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY"
+        )
+        enc_secret = llm_analysis.encrypt_key(
+            api_secret, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY"
+        )
         await database.save_user_binance_keys(user_id, enc_key, enc_secret, real_val)
         # 2026-10-18: pozisyon cache'i kullanıcı anahtarıyla (çözmeden) okunur → anahtar değişince düşür.
         _invalidate_positions_cache(user_id)
@@ -3389,8 +3934,10 @@ async def save_binance_settings(payload: dict, request: Request):
             if principal.get("role") == "admin" and await database.get_llm_setting(BINANCE_API_KEY_SETTING, ""):
                 await database.set_llm_setting(BINANCE_REAL_SELL_SETTING, "1" if real_val else "0")
             else:
-                raise HTTPException(status_code=404,
-                                    detail="Önce Binance TR API anahtarınızı kaydedin; canlı işlem anahtarı ondan sonra açılır")
+                raise HTTPException(
+                    status_code=404,
+                    detail="Önce Binance TR API anahtarınızı kaydedin; canlı işlem anahtarı ondan sonra açılır",
+                )
 
     sell_ok, sell_source = await _real_sell_state_for(user_id, principal.get("role"))
     await log_user_action(
@@ -3399,11 +3946,15 @@ async def save_binance_settings(payload: dict, request: Request):
         "binance",
         "BINANCE_SETTINGS_SAVED",
         target="binance_tr",
-        details={"api_key_updated": has_key_fields and bool(api_key and api_secret),
-                 "real_sell_enabled": sell_ok, "real_sell_source": sell_source},
+        details={
+            "api_key_updated": has_key_fields and bool(api_key and api_secret),
+            "real_sell_enabled": sell_ok,
+            "real_sell_source": sell_source,
+        },
         request=request,
     )
     return {"ok": True, "configured": True, "sell_enabled": sell_ok, "sell_source": sell_source}
+
 
 async def _verify_binance_keys(api_key: str, api_secret: str) -> None:
     """Kaydetmeden önce anahtarı borsada dener (hesap bakiyesi okuma). Başarısızsa 422; anahtar loga/yanıta yazılmaz."""
@@ -3413,7 +3964,8 @@ async def _verify_binance_keys(api_key: str, api_secret: str) -> None:
         logger.info("Binance TR anahtar doğrulaması başarısız: %s", type(exc).__name__)
         raise HTTPException(
             status_code=422,
-            detail="API anahtarı doğrulanamadı. Anahtarı, gizli anahtarı ve 'okuma' iznini kontrol edin") from None
+            detail="API anahtarı doğrulanamadı. Anahtarı, gizli anahtarı ve 'okuma' iznini kontrol edin",
+        ) from None
 
 
 async def _require_live_user(request, panel_msg: str, env_msg: str) -> tuple[dict, dict]:
@@ -3452,12 +4004,19 @@ async def _decrypt_binance_creds(request, user: dict | None = None) -> tuple[str
     keys = await database.get_user_binance_keys(int(user["id"]))
     if keys and keys.get("api_key_encrypted") and keys.get("api_secret_encrypted"):
         try:
-            api_key = llm_analysis.decrypt_key(keys["api_key_encrypted"], primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY")
-            api_secret = llm_analysis.decrypt_key(keys["api_secret_encrypted"], primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY")
+            api_key = llm_analysis.decrypt_key(
+                keys["api_key_encrypted"], primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY"
+            )
+            api_secret = llm_analysis.decrypt_key(
+                keys["api_secret_encrypted"], primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY"
+            )
             return api_key, api_secret
         except Exception as exc:
             logger.error("Kullanıcı Binance API key çözülemedi (user=%s): %s", username, exc)
-            raise HTTPException(status_code=502, detail=f"Binance API anahtarları çözülemedi. LLM_ENCRYPTION_KEY uyumsuz olabilir: {type(exc).__name__}")
+            raise HTTPException(
+                status_code=502,
+                detail=f"Binance API anahtarları çözülemedi. LLM_ENCRYPTION_KEY uyumsuz olabilir: {type(exc).__name__}",
+            )
 
     # Admin fallback: eski global anahtarlar (yalnız admin'e açıktı, onun
     # mevcut kurulumı bozulmasın). Normal kullanıcı buraya düşerse 404.
@@ -3466,27 +4025,37 @@ async def _decrypt_binance_creds(request, user: dict | None = None) -> tuple[str
         enc_secret = await database.get_llm_setting(BINANCE_SECRET_SETTING, "")
         if enc_key and enc_secret:
             try:
-                api_key = llm_analysis.decrypt_key(enc_key, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY")
-                api_secret = llm_analysis.decrypt_key(enc_secret, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY")
+                api_key = llm_analysis.decrypt_key(
+                    enc_key, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY"
+                )
+                api_secret = llm_analysis.decrypt_key(
+                    enc_secret, primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY"
+                )
                 return api_key, api_secret
             except Exception as exc:
                 logger.error("Binance API key çözülemedi: %s — LLM_ENCRYPTION_KEY ortam değişkenini kontrol et", exc)
-                raise HTTPException(status_code=502, detail=f"Binance API anahtarları çözülemedi. LLM_ENCRYPTION_KEY uyumsuz olabilir: {type(exc).__name__}")
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Binance API anahtarları çözülemedi. LLM_ENCRYPTION_KEY uyumsuz olabilir: {type(exc).__name__}",
+                )
 
-    raise HTTPException(status_code=404, detail="Binance API anahtarları yapılandırılmamış — Ayarlar'dan kendi API anahtarlarınızı girin")
+    raise HTTPException(
+        status_code=404,
+        detail="Binance API anahtarları yapılandırılmamış — Ayarlar'dan kendi API anahtarlarınızı girin",
+    )
 
 
 _FILL_STATUSES = {"FILLED", "PARTIALLY_FILLED", "1", "2"}  # Binance TR sayısal: 1=kısmi, 2=dolu
 
 
 def _event_base_asset(symbol) -> str:
-    """"BTC_TRY" / "BTCTRY" / "BTCUSDT" → "BTC" (tanınmazsa boş)."""
+    """ "BTC_TRY" / "BTCTRY" / "BTCUSDT" → "BTC" (tanınmazsa boş)."""
     sym = str(symbol or "").upper().strip()
     if "_" in sym:
         return sym.split("_", 1)[0]
     for quote in ("USDT", "TRY"):
         if sym.endswith(quote) and len(sym) > len(quote):
-            return sym[:-len(quote)]
+            return sym[: -len(quote)]
     return ""
 
 
@@ -3507,6 +4076,7 @@ def _invalidate_after_user_event(user_id: int, event: dict, api_key: str = "") -
     if api_key:
         try:
             from app.binance_tr_private import invalidate_account_balance_cache
+
             invalidate_account_balance_cache(api_key)
         except Exception:  # noqa: BLE001
             pass
@@ -3538,14 +4108,14 @@ async def _ensure_binance_user_stream(user_id: int, api_key: str, api_secret: st
     """Binance TR kullanıcı akışını başlat veya durumunu döndür."""
     try:
         return await binance_tr_user_stream.start_user_stream(
-            user_id, api_key, api_secret,
+            user_id,
+            api_key,
+            api_secret,
             publish_callback=lambda event: _publish_binance_user_event(user_id, event, api_key),
         )
     except Exception as exc:
-        logger.warning("Binance TR özel kullanıcı akışı başlatılamadı user_id=%s (%s)",
-                       user_id, type(exc).__name__)
-        return {"state": "unavailable", "connected": False,
-                "last_error": type(exc).__name__}
+        logger.warning("Binance TR özel kullanıcı akışı başlatılamadı user_id=%s (%s)", user_id, type(exc).__name__)
+        return {"state": "unavailable", "connected": False, "last_error": type(exc).__name__}
 
 
 @app.get("/api/binance/account")
@@ -3558,6 +4128,7 @@ async def binance_account(request: Request):
         return {"balances": non_zero}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Binance TR hesap bilgisi alınamadı: {exc}")
+
 
 # 2026-10-17 (basit arayüz): /api/binance/positions yanıtı kullanıcı başına 3 sn
 # cache'lenir (sayfa + üst bant + WS tetikli yenilemeler aynı anda gelince
@@ -3593,6 +4164,7 @@ def _balance_cache_token(api_key: str):
     ile kaydı düşürünce kimlik değişir → pozisyon cache'i otomatik geçersiz olur."""
     try:
         from app import binance_tr_private as _btr
+
         return _btr._balance_cache.get((api_key or "")[:16])
     except Exception:
         return None
@@ -3635,6 +4207,7 @@ async def binance_positions(request: Request):
     süre DEBUG'a yazılır.
     """
     import copy as _copy
+
     t0 = time.perf_counter()
     principal = _require_user(request)
     user = await database.get_user_by_username(str(principal.get("username") or ""))
@@ -3656,17 +4229,26 @@ async def binance_positions(request: Request):
     # 2026-10-18 stale-while-revalidate: zaman aşımı ≤ _POSITIONS_STALE_MAX_SEC ise bayat yanıt hemen döner.
     if cached and token_ok and cached[0] + _POSITIONS_STALE_MAX_SEC > time.monotonic():
         _schedule_positions_refresh(principal, user_id, api_key, api_secret, cache_key)
-        logger.debug("binance_positions stale-hit user=%s (%.0f sn bayat) %.1f ms", user_id,
-                     time.monotonic() - cached[0] + _POSITIONS_TTL_SEC, (time.perf_counter() - t0) * 1000)
+        logger.debug(
+            "binance_positions stale-hit user=%s (%.0f sn bayat) %.1f ms",
+            user_id,
+            time.monotonic() - cached[0] + _POSITIONS_TTL_SEC,
+            (time.perf_counter() - t0) * 1000,
+        )
         return _copy.deepcopy(cached[1])
     payload = await _refresh_positions_cache(principal, user_id, api_key, api_secret, cache_key)
-    logger.debug("binance_positions cache-miss user=%s holdings=%d %.1f ms",
-                 user_id, len(payload.get("holdings") or []), (time.perf_counter() - t0) * 1000)
+    logger.debug(
+        "binance_positions cache-miss user=%s holdings=%d %.1f ms",
+        user_id,
+        len(payload.get("holdings") or []),
+        (time.perf_counter() - t0) * 1000,
+    )
     return _copy.deepcopy(payload)
 
 
-async def _refresh_positions_cache(principal: dict, user_id: int, api_key: str, api_secret: str,
-                                   cache_key: tuple) -> dict:
+async def _refresh_positions_cache(
+    principal: dict, user_id: int, api_key: str, api_secret: str, cache_key: tuple
+) -> dict:
     """Tek-uçuş kilit altında taze pozisyon yanıtı; kuşak değişmediyse cache'e yazar."""
     lock = _positions_locks.setdefault(user_id, asyncio.Lock())
     async with lock:
@@ -3676,12 +4258,15 @@ async def _refresh_positions_cache(principal: dict, user_id: int, api_key: str, 
         gen = _positions_gen.get(user_id, 0)
         payload = await _binance_positions_uncached(principal, user_id, api_key, api_secret)
         if _positions_gen.get(user_id, 0) == gen:
-            _positions_cache[cache_key] = (time.monotonic() + _POSITIONS_TTL_SEC, payload, _balance_cache_token(api_key))
+            _positions_cache[cache_key] = (
+                time.monotonic() + _POSITIONS_TTL_SEC,
+                payload,
+                _balance_cache_token(api_key),
+            )
         return payload
 
 
-def _schedule_positions_refresh(principal: dict, user_id: int, api_key: str, api_secret: str,
-                                cache_key: tuple) -> None:
+def _schedule_positions_refresh(principal: dict, user_id: int, api_key: str, api_secret: str, cache_key: tuple) -> None:
     """Arka planda tek-uçuş tazeleme (bayat yanıt verildikten sonra). Hata yalnız loglanır."""
     task = _positions_refresh_tasks.get(user_id)
     if task is not None and not task.done():
@@ -3720,8 +4305,7 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
     if isinstance(balances, BaseException):
         raise HTTPException(status_code=502, detail=f"Binance TR hesap bilgisi alınamadı: {balances}")
     if isinstance(stream_status, BaseException):
-        stream_status = {"state": "unavailable", "connected": False,
-                         "last_error": type(stream_status).__name__}
+        stream_status = {"state": "unavailable", "connected": False, "last_error": type(stream_status).__name__}
     holdings: list[dict] = []
     held = []
     for b in balances:
@@ -3737,8 +4321,7 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
     # Görülen varlıkları kalıcı havuza ekle (gün işlemleri sorgusu bunları tarar).
     # 2026-10-18: kritik yoldan çıkarıldı (arka plan; yalnız küme değiştiyse yazar).
     if held:
-        _spawn_background(_remember_seen_assets(str(principal.get("username") or ""),
-                                                {h["asset"] for h in held}))
+        _spawn_background(_remember_seen_assets(str(principal.get("username") or ""), {h["asset"] for h in held}))
 
     # Fiyat tablosu: her varlık için önce TRY, sonra USDT çifti (önce WS belleği, eksikler REST ≤50/istek).
     candidates: list[str] = []
@@ -3779,8 +4362,16 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
         async with _cost_sem:
             try:
                 info = await asyncio.to_thread(
-                    _avg_buy_cost, user_id, api_key, api_secret, h["asset"], sym, now_ts, h["total"],
-                    usdt_box["usdt_try"])
+                    _avg_buy_cost,
+                    user_id,
+                    api_key,
+                    api_secret,
+                    h["asset"],
+                    sym,
+                    now_ts,
+                    h["total"],
+                    usdt_box["usdt_try"],
+                )
                 # 2026-10-17 (basit arayüz): maliyet bulunamadıysa (geçici hata / geçmiş yok)
                 # 300 sn değil kısa süre cache'le → "Giriş: —" uzun süre takılı kalmaz.
                 if not (info and info.get("avg_price")):
@@ -3789,13 +4380,17 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
                     # bilinemiyor; hangi varlık/sembolde geçmiş gelmedi görünsün.
                     logger.warning(
                         "maliyet yok | varlık=%s adet=%s değer_try=%.2f semboller=%s",
-                        h["asset"], h.get("total"), float(h.get("total") or 0) * float(
-                            price_map.get(f"{h['asset']}TRY") or price_map.get(f"{h['asset']}USDT") or 0.0),
-                        sym)
+                        h["asset"],
+                        h.get("total"),
+                        float(h.get("total") or 0)
+                        * float(price_map.get(f"{h['asset']}TRY") or price_map.get(f"{h['asset']}USDT") or 0.0),
+                        sym,
+                    )
                 return info
             except Exception as exc:  # noqa: BLE001
-                logger.warning("maliyet hatası | varlık=%s sembol=%s hata=%s: %s",
-                               h["asset"], sym, type(exc).__name__, exc)
+                logger.warning(
+                    "maliyet hatası | varlık=%s sembol=%s hata=%s: %s", h["asset"], sym, type(exc).__name__, exc
+                )
                 return None
 
     async def _prices_then_costs():
@@ -3824,8 +4419,7 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
             # 2026-12-01 (Erkan): 50 TRY altı bakiyeler TOZ sayılır — maliyet ve
             # K/Z hesaplanmaz, toplamlara sokulmaz. Eskiden yalnız maliyet
             # sorgusu atlanıyordu; fiyat/değer/K-Z yine hesaplanıyordu.
-            toz = (_COST_DUST_SKIP_TRY > 0 and deger is not None
-                   and deger < _COST_DUST_SKIP_TRY and asset != "TRY")
+            toz = _COST_DUST_SKIP_TRY > 0 and deger is not None and deger < _COST_DUST_SKIP_TRY and asset != "TRY"
             h["dust"] = toz
             if toz:
                 h["value_try"] = None
@@ -3888,7 +4482,16 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
         h["active_orders"] = asset_orders
         h["has_active_order"] = len(asset_orders) > 0
         sl_order = next((o for o in asset_orders if float(o.get("stopPrice") or 0) > 0), None)
-        tp_order = next((o for o in asset_orders if (o.get("side") in ("SELL", 1, "1")) and float(o.get("price") or 0) > 0 and float(o.get("stopPrice") or 0) == 0), None)
+        tp_order = next(
+            (
+                o
+                for o in asset_orders
+                if (o.get("side") in ("SELL", 1, "1"))
+                and float(o.get("price") or 0) > 0
+                and float(o.get("stopPrice") or 0) == 0
+            ),
+            None,
+        )
         h["active_sl_price"] = float(sl_order.get("stopPrice")) if sl_order else None
         h["active_tp_price"] = float(tp_order.get("price")) if tp_order else None
 
@@ -3945,8 +4548,7 @@ def _avg_buy_cost(
                         t["_query_symbol"] = sym
                     raw_trades.extend(part)
             except Exception as e:
-                logger.warning("Binance TR %s trade geçmişi okunamadı: %s: %s",
-                            sym, type(e).__name__, e)
+                logger.warning("Binance TR %s trade geçmişi okunamadı: %s: %s", sym, type(e).__name__, e)
             if raw_trades:
                 break
 
@@ -4034,6 +4636,7 @@ def _avg_buy_cost(
     _binance_cost_cache[(user_id, asset)] = (now + 300.0, info)
     return info
 
+
 @app.post("/api/binance/sell")
 async def binance_sell(payload: dict, request: Request):
     """Kullanıcı onaylı MARKET SELL (oturum açmış kullanıcı, gerçek emir).
@@ -4046,7 +4649,8 @@ async def binance_sell(payload: dict, request: Request):
     principal, user = await _require_live_user(
         request,
         "Gerçek satış kapalı — Ayarlar > Binance TR API > 'GERÇEK SATIŞ' anahtarını aç veya sunucuda ENABLE_REAL_BINANCE_SELL=1 tanımla",
-        "Gerçek Binance satışı sunucu tarafında ENABLE_REAL_BINANCE_SELL=1 ile kapatılmış (env override)")
+        "Gerçek Binance satışı sunucu tarafında ENABLE_REAL_BINANCE_SELL=1 ile kapatılmış (env override)",
+    )
     if str(payload.get("confirmation") or "").strip().upper() != "REAL_SELL":
         raise HTTPException(status_code=422, detail="REAL_SELL onayı gerekli")
     api_key, api_secret = await _decrypt_binance_creds(request, user=user)
@@ -4090,15 +4694,15 @@ async def binance_sell(payload: dict, request: Request):
         raise HTTPException(status_code=422, detail=f"Miktar minimum lotun altında (min {min_qty or 'bilinmiyor'})")
 
     try:
-        cid = await order_requests.begin(int(user["id"]), payload.get("client_order_id"), symbol_u,
-                                         {"kind": "sell", "asset": asset, "quantity": qty})
+        cid = await order_requests.begin(
+            int(user["id"]), payload.get("client_order_id"), symbol_u, {"kind": "sell", "asset": asset, "quantity": qty}
+        )
     except order_requests.Replay as rp:
         return _order_replay_response(rp)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     try:
-        result = await asyncio.to_thread(place_market_sell, api_key, api_secret, symbol_u, qty,
-                                         None, cid)
+        result = await asyncio.to_thread(place_market_sell, api_key, api_secret, symbol_u, qty, None, cid)
     except BinanceTrPartialFillError as exc:
         # P1-8 (2026-10-07): kısmi dolum BİR HATA DEĞİLDİR — emir borsada kabul
         # edilmiş ve `executed_qty` kadar dolmuştur. Eskiden bu istisna genel
@@ -4109,10 +4713,16 @@ async def binance_sell(payload: dict, request: Request):
         result = dict(exc.result or {})
         try:
             reco = await asyncio.to_thread(
-                reconcile_sell_fill, result, symbol_u, float(qty),
-                None, (filters or {}).get("step_size"),
+                reconcile_sell_fill,
+                result,
+                symbol_u,
+                float(qty),
+                None,
+                (filters or {}).get("step_size"),
                 exc.result.get("client_order_id") if isinstance(exc.result, dict) else None,
-                api_key, api_secret)
+                api_key,
+                api_secret,
+            )
             result["reconcile"] = reco
             result["remaining_qty"] = reco.get("remaining_qty", exc.remaining_qty)
             result["dust_remaining"] = bool(reco.get("dust_remaining"))
@@ -4122,7 +4732,11 @@ async def binance_sell(payload: dict, request: Request):
         result["partial"] = True
         logger.warning(
             "Binance TR SATIŞ kısmi doldu: %s istenen=%s dolan=%s kalan=%s",
-            symbol_u, exc.requested_qty, exc.executed_qty, result.get("remaining_qty"))
+            symbol_u,
+            exc.requested_qty,
+            exc.executed_qty,
+            result.get("remaining_qty"),
+        )
     except Exception as exc:
         await order_requests.fail(int(user["id"]), cid, str(exc), isinstance(exc, BinanceTrAmbiguousOrderError))
         # 2026-10-17: borsanın KESİN reddi (API hata zarfı, ör. 3703 Invalid client ID) 400 döner;
@@ -4133,8 +4747,15 @@ async def binance_sell(payload: dict, request: Request):
     # tazele — satış FIFO kuyruğunu değiştirir, eski maliyet yanlış PnL üretir.
     _invalidate_positions_cache(int(user["id"]))
     _actor, _actor_role = _session_identity(request)
-    await log_user_action(_actor, _actor_role, "trade", "BINANCE_TR_SELL",
-                          target=asset, details={"asset": asset, **result}, request=request)
+    await log_user_action(
+        _actor,
+        _actor_role,
+        "trade",
+        "BINANCE_TR_SELL",
+        target=asset,
+        details={"asset": asset, **result},
+        request=request,
+    )
     return {"ok": True, **result}
 
 
@@ -4174,7 +4795,8 @@ async def binance_buy(payload: dict, request: Request):
     principal, user = await _require_live_user(
         request,
         "Gerçek işlem kapalı — Ayarlar > Binance TR API > 'GERÇEK SATIŞ' anahtarını aç veya sunucuda ENABLE_REAL_BINANCE_SELL=1 tanımla",
-        "Gerçek Binance işlemleri sunucu tarafında ENABLE_REAL_BINANCE_SELL=1 ile kapatılmış (env override)")
+        "Gerçek Binance işlemleri sunucu tarafında ENABLE_REAL_BINANCE_SELL=1 ile kapatılmış (env override)",
+    )
     if str(payload.get("confirmation") or "").strip().upper() != "REAL_BUY":
         raise HTTPException(status_code=422, detail="REAL_BUY onayı gerekli")
     api_key, api_secret = await _decrypt_binance_creds(request, user=user)
@@ -4215,16 +4837,26 @@ async def binance_buy(payload: dict, request: Request):
             raise HTTPException(status_code=422, detail=f"USDT bakiyesi yetersiz (boşta {usdt_free:.2f} USDT)")
 
     try:
-        cid = await order_requests.begin(int(user["id"]), payload.get("client_order_id"), symbol_u,
-                                         {"kind": "buy", "asset": asset, "amount_try": quote_qty})
+        cid = await order_requests.begin(
+            int(user["id"]),
+            payload.get("client_order_id"),
+            symbol_u,
+            {"kind": "buy", "asset": asset, "amount_try": quote_qty},
+        )
     except order_requests.Replay as rp:
         return _order_replay_response(rp)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     try:
         result = await asyncio.to_thread(
-            place_market_buy, api_key, api_secret, symbol_u, quote_qty,
-            min_notional if quote_asset != "USDT" else None, cid)
+            place_market_buy,
+            api_key,
+            api_secret,
+            symbol_u,
+            quote_qty,
+            min_notional if quote_asset != "USDT" else None,
+            cid,
+        )
     except Exception as exc:
         await order_requests.fail(int(user["id"]), cid, str(exc), isinstance(exc, BinanceTrAmbiguousOrderError))
         raise HTTPException(status_code=_order_reject_status(exc), detail=f"Alım emri gönderilemedi: {exc}")
@@ -4232,8 +4864,15 @@ async def binance_buy(payload: dict, request: Request):
     # PERFORMANS (2026-09-27): alım yeni FIFO lotu ekler → maliyet cache'i tazele.
     _invalidate_positions_cache(int(user["id"]))
     _actor, _actor_role = _session_identity(request)
-    await log_user_action(_actor, _actor_role, "trade", "BINANCE_TR_BUY",
-                          target=asset, details={"asset": asset, **result}, request=request)
+    await log_user_action(
+        _actor,
+        _actor_role,
+        "trade",
+        "BINANCE_TR_BUY",
+        target=asset,
+        details={"asset": asset, **result},
+        request=request,
+    )
     notify_requested = bool(payload.get("notify"))
     if notify_requested:
         # Push emir yanıtını GECİKTİRMEZ: arka planda gönderilir (hata yalnız loglanır).
@@ -4252,8 +4891,7 @@ def _spawn_background(coro) -> None:
 
 async def _send_admin_trade_push(username: str, symbol_u: str, result: dict) -> None:
     try:
-        recipients = _parse_recipients(await database.get_llm_setting(
-            ADMIN_TRADE_NOTIFY_RECIPIENTS_KEY, "[]"))
+        recipients = _parse_recipients(await database.get_llm_setting(ADMIN_TRADE_NOTIFY_RECIPIENTS_KEY, "[]"))
         if not recipients:
             return
         try:
@@ -4264,9 +4902,11 @@ async def _send_admin_trade_push(username: str, symbol_u: str, result: dict) -> 
         await alerting.deliver_web_push(
             f"{username} kullanıcısı {str(symbol_u).replace('_', '')} sembolünde {price_txt} fiyatla pozisyon açtı",
             title="Scalper Agent · İşlem Bildirimi",
-            url="/binance-tr", tag="admin-trade",
+            url="/binance-tr",
+            tag="admin-trade",
             extra={"source": "admin_real_buy", "symbol": symbol_u},
-            usernames=recipients)
+            usernames=recipients,
+        )
     except Exception as notify_exc:
         # Bildirim arızası başarılı emri BOZMAMALI; yalnız loglanır.
         logger.warning("Admin işlem bildirimi gönderilemedi: %s", notify_exc)
@@ -4275,7 +4915,11 @@ async def _send_admin_trade_push(username: str, symbol_u: str, result: dict) -> 
 def _order_reject_status(exc: Exception) -> int:
     """Emir POST istisnası → HTTP durumu. Borsanın kesin reddi (API hata zarfı, geçici değil) 400:
     istemci kimliği sıfırlayıp yeni istek olarak gönderebilir. Belirsiz (zaman aşımı/5xx/bozuk yanıt) 502."""
-    if isinstance(exc, BinanceTrApiError) and not isinstance(exc, BinanceTrAmbiguousOrderError) and not exc.is_transient:
+    if (
+        isinstance(exc, BinanceTrApiError)
+        and not isinstance(exc, BinanceTrAmbiguousOrderError)
+        and not exc.is_transient
+    ):
         return 400
     return 502
 
@@ -4285,11 +4929,14 @@ def _order_replay_response(rp):
     if rp.stored:
         return {"ok": True, **rp.stored, "idempotent_replay": True}
     from fastapi.responses import JSONResponse
+
     if rp.status == order_requests.FAILED:
         detail = "Bu emir borsa tarafından reddedilmişti. Bilgileri düzeltip yeni bir istek olarak gönderebilirsiniz."
     else:
-        detail = ("Bu emir daha önce gönderildi ve sonucu henüz belli değil. Tekrar göndermeyin; "
-                  "açık emirler ve işlem geçmişinden kontrol edin.")
+        detail = (
+            "Bu emir daha önce gönderildi ve sonucu henüz belli değil. Tekrar göndermeyin; "
+            "açık emirler ve işlem geçmişinden kontrol edin."
+        )
     return JSONResponse(status_code=202, content={"ok": False, "status": rp.status, "detail": detail})
 
 
@@ -4305,7 +4952,8 @@ async def binance_order(payload: dict, request: Request):
     principal, user = await _require_live_user(
         request,
         "Gerçek Binance emirleri kapalı — Ayarlar > Binance TR API bölümünden açın",
-        "Gerçek Binance emirleri sunucu yapılandırmasında kapalı")
+        "Gerçek Binance emirleri sunucu yapılandırmasında kapalı",
+    )
     if str(payload.get("confirmation") or "") != "REAL_ORDER":
         raise HTTPException(status_code=422, detail="REAL_ORDER onayı gerekli")
     api_key, api_secret = await _decrypt_binance_creds(request, user=user)
@@ -4316,20 +4964,18 @@ async def binance_order(payload: dict, request: Request):
         raise HTTPException(status_code=422, detail="Geçerli symbol ve BUY/SELL side gerekli")
     # Emir öncesi kullanılabilir spot bakiyeyi taze oku; exchange yine nihai
     # doğrulamayı yapar. Kilitli varlıklar harcanabilir bakiye sayılmaz.
-    filters = await asyncio.to_thread(get_symbol_filters, api_key, api_secret,
-                                      symbol.replace("/", "").replace("_", ""))
+    filters = await asyncio.to_thread(get_symbol_filters, api_key, api_secret, symbol.replace("/", "").replace("_", ""))
     if not filters:
         raise HTTPException(status_code=422, detail="Binance TR sembolü bulunamadı")
     quote_asset = str(filters.get("quote_asset") or "").upper()
     base_asset = symbol.replace("_", "").replace("/", "")
     if quote_asset and base_asset.endswith(quote_asset):
-        base_asset = base_asset[:-len(quote_asset)]
+        base_asset = base_asset[: -len(quote_asset)]
     else:
         base_asset = ""
     try:
         balances = await asyncio.to_thread(get_account_balance, api_key, api_secret, True)
-        balance_map = {str(row.get("asset") or "").upper(): float(row.get("free") or 0)
-                       for row in balances}
+        balance_map = {str(row.get("asset") or "").upper(): float(row.get("free") or 0) for row in balances}
         if side == "SELL":
             needed = float(payload.get("quantity") or 0)
             if not base_asset or needed <= 0 or needed > balance_map.get(base_asset, 0) + 1e-12:
@@ -4355,22 +5001,48 @@ async def binance_order(payload: dict, request: Request):
         raise HTTPException(status_code=502, detail=f"Emir öncesi bakiye doğrulanamadı: {exc}")
     try:
         result = await asyncio.to_thread(
-            place_spot_order, api_key, api_secret, symbol, side, order_type,
-            quantity=payload.get("quantity"), quote_order_qty=payload.get("quote_order_qty"),
-            price=payload.get("price"), stop_price=payload.get("stop_price"),
+            place_spot_order,
+            api_key,
+            api_secret,
+            symbol,
+            side,
+            order_type,
+            quantity=payload.get("quantity"),
+            quote_order_qty=payload.get("quote_order_qty"),
+            price=payload.get("price"),
+            stop_price=payload.get("stop_price"),
             stop_limit_price=payload.get("stop_limit_price"),
             # UI'nin onay penceresinde ürettiği idempotency anahtarı; aynı kimlikle
             # 10 dk içinde tekrar gelen istek borsaya ikinci kez gitmez.
-            client_order_id=payload.get("client_order_id"))
+            client_order_id=payload.get("client_order_id"),
+        )
     except BinanceTrAmbiguousOrderError as exc:
         _actor, _actor_role = _session_identity(request)
-        await log_user_action(_actor, _actor_role, "trade", "BINANCE_TR_ORDER_UNKNOWN",
-                              target=exc.symbol, details={"symbol": exc.symbol, "side": side,
-                              "type": order_type, "client_id": exc.client_order_id,
-                              "outcome": "unknown; no retry"}, request=request)
-        return JSONResponse(status_code=202, content={"ok": False, "status": "UNKNOWN",
-            "message": "Emir sonucu belirsiz. Çift emir riskini önlemek için tekrar gönderilmedi; durumu client_id ile sorgulayın.",
-            "symbol": exc.symbol, "client_id": exc.client_order_id})
+        await log_user_action(
+            _actor,
+            _actor_role,
+            "trade",
+            "BINANCE_TR_ORDER_UNKNOWN",
+            target=exc.symbol,
+            details={
+                "symbol": exc.symbol,
+                "side": side,
+                "type": order_type,
+                "client_id": exc.client_order_id,
+                "outcome": "unknown; no retry",
+            },
+            request=request,
+        )
+        return JSONResponse(
+            status_code=202,
+            content={
+                "ok": False,
+                "status": "UNKNOWN",
+                "message": "Emir sonucu belirsiz. Çift emir riskini önlemek için tekrar gönderilmedi; durumu client_id ile sorgulayın.",
+                "symbol": exc.symbol,
+                "client_id": exc.client_order_id,
+            },
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     except Exception as exc:
@@ -4378,10 +5050,22 @@ async def binance_order(payload: dict, request: Request):
     _invalidate_positions_cache(int(user["id"]))  # 2026-10-17 (basit arayüz)
     _actor, _actor_role = _session_identity(request)
     # Emir yanıtında olabilecek hassas olmayan, sınırlı alanları audit'e yaz.
-    await log_user_action(_actor, _actor_role, "trade", "BINANCE_TR_ORDER_SUBMITTED",
-                          target=result.get("symbol"), details={"symbol": result.get("symbol"),
-                          "side": side, "type": order_type, "order_id": result.get("order_id"),
-                          "client_id": result.get("client_id"), "status": result.get("status")}, request=request)
+    await log_user_action(
+        _actor,
+        _actor_role,
+        "trade",
+        "BINANCE_TR_ORDER_SUBMITTED",
+        target=result.get("symbol"),
+        details={
+            "symbol": result.get("symbol"),
+            "side": side,
+            "type": order_type,
+            "order_id": result.get("order_id"),
+            "client_id": result.get("client_id"),
+            "status": result.get("status"),
+        },
+        request=request,
+    )
     return {"ok": True, "status": result.get("status") or "SUBMITTED", **result}
 
 
@@ -4393,8 +5077,9 @@ async def binance_order_status(request: Request, symbol: str, client_id: str = "
         raise HTTPException(status_code=422, detail="client_id veya order_id alanlarından yalnız biri gerekli")
     api_key, api_secret = await _decrypt_binance_creds(request)
     try:
-        order = await asyncio.to_thread(get_order_detail, api_key, api_secret, symbol,
-                                        client_id=client_id or None, order_id=order_id or None)
+        order = await asyncio.to_thread(
+            get_order_detail, api_key, api_secret, symbol, client_id=client_id or None, order_id=order_id or None
+        )
         return {"ok": True, "order": order}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -4433,10 +5118,12 @@ async def _binance_creds_for_user_id(user_id: int) -> tuple[str, str]:
     keys = await database.get_user_binance_keys(int(user_id))
     if not (keys and keys.get("api_key_encrypted") and keys.get("api_secret_encrypted")):
         raise RuntimeError("Binance API anahtarları yapılandırılmamış")
-    api_key = llm_analysis.decrypt_key(keys["api_key_encrypted"], primary_env="BINANCE_ENCRYPTION_KEY",
-                                       fallback_env="LLM_ENCRYPTION_KEY")
-    api_secret = llm_analysis.decrypt_key(keys["api_secret_encrypted"], primary_env="BINANCE_ENCRYPTION_KEY",
-                                          fallback_env="LLM_ENCRYPTION_KEY")
+    api_key = llm_analysis.decrypt_key(
+        keys["api_key_encrypted"], primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY"
+    )
+    api_secret = llm_analysis.decrypt_key(
+        keys["api_secret_encrypted"], primary_env="BINANCE_ENCRYPTION_KEY", fallback_env="LLM_ENCRYPTION_KEY"
+    )
     return api_key, api_secret
 
 
@@ -4460,7 +5147,9 @@ async def _trailing_atr_pct(symbol_u: str, timeframe: str = "15m") -> float | No
     trs = []
     for i in range(1, len(rows)):
         try:
-            high = float(rows[i][2]); low = float(rows[i][3]); prev_close = float(rows[i - 1][4])
+            high = float(rows[i][2])
+            low = float(rows[i][3])
+            prev_close = float(rows[i - 1][4])
         except (TypeError, ValueError, IndexError):
             continue
         trs.append(max(high - low, abs(high - prev_close), abs(low - prev_close)))
@@ -4552,19 +5241,35 @@ async def _execute_trailing_sell(state, price: float) -> dict:
         # OCO iptal edildi ama satış gitmedi → pozisyonu KORUMASIZ bırakma.
         if fallback_tp > 0 and fallback_sl > 0:
             try:
-                await asyncio.to_thread(place_oco_sell, api_key, api_secret, symbol_u, qty,
-                                        fallback_tp, fallback_sl)
-                logger.error("trailing %s: satış başarısız (%s) — OCO GERİ KURULDU (TP=%.8f SL=%.8f)",
-                             symbol_u, exc, fallback_tp, fallback_sl)
+                await asyncio.to_thread(place_oco_sell, api_key, api_secret, symbol_u, qty, fallback_tp, fallback_sl)
+                logger.error(
+                    "trailing %s: satış başarısız (%s) — OCO GERİ KURULDU (TP=%.8f SL=%.8f)",
+                    symbol_u,
+                    exc,
+                    fallback_tp,
+                    fallback_sl,
+                )
             except Exception as oco_exc:
-                logger.critical("trailing %s: satış başarısız VE OCO geri kurulamadı — "
-                                "pozisyon korumasız! (%s / %s)", symbol_u, exc, oco_exc)
+                logger.critical(
+                    "trailing %s: satış başarısız VE OCO geri kurulamadı — pozisyon korumasız! (%s / %s)",
+                    symbol_u,
+                    exc,
+                    oco_exc,
+                )
         else:
-            logger.critical("trailing %s: satış başarısız ve geri kurulacak OCO yok "
-                            "(pozisyon zaten korumasızdı): %s", symbol_u, exc)
+            logger.critical(
+                "trailing %s: satış başarısız ve geri kurulacak OCO yok (pozisyon zaten korumasızdı): %s", symbol_u, exc
+            )
         raise
-    logger.warning("TRAILING TETIK %s: tepe=%.8f fiyat=%.8f giveback=%.1f%% qty=%.8f iptal=%s",
-                   symbol_u, state.peak_price, price, state.giveback_pct, qty, cancelled)
+    logger.warning(
+        "TRAILING TETIK %s: tepe=%.8f fiyat=%.8f giveback=%.1f%% qty=%.8f iptal=%s",
+        symbol_u,
+        state.peak_price,
+        price,
+        state.giveback_pct,
+        qty,
+        cancelled,
+    )
     return {"symbol": symbol_u, "qty": qty, "cancelled": cancelled, "result": result}
 
 
@@ -4585,7 +5290,7 @@ async def binance_trailing_guard_loop():
                         await _execute_trailing_sell(state, price)
                     except Exception as exc:
                         logger.error("trailing satis basarisiz (%s): %s", state.symbol, exc)
-                        state.triggered_at = None   # sonraki turda yeniden denenir
+                        state.triggered_at = None  # sonraki turda yeniden denenir
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("trailing turu (%s): %s", state.symbol, exc)
         except Exception as exc:  # noqa: BLE001
@@ -4623,12 +5328,21 @@ _EXIT_SIGNAL_POS_CACHE: dict[int, tuple[float, dict]] = {}
 _EXIT_SIGNAL_PRUNE_TS: dict[str, float] = {"t": 0.0}
 
 _EXIT_SIGNAL_HEALTH: dict = {
-    "tick": 0, "last_tick": None, "users": 0, "with_keys": 0,
-    "holdings": 0, "candidates": 0, "logged": 0, "skip": "başlamadı",
+    "tick": 0,
+    "last_tick": None,
+    "users": 0,
+    "with_keys": 0,
+    "holdings": 0,
+    "candidates": 0,
+    "logged": 0,
+    "skip": "başlamadı",
     # 2026-12-01 (canlı diag kusuru): tek "skip" alanı SON kullanıcının nedenini
     # yazıyordu → "holdings 84" varken "binance anahtarı yok" görünüyordu.
     # Artık nedenler TOPLANIR; en büyük pozisyon değeri ve toz sayısı da yazılır.
-    "reasons": [], "max_value_try": 0.0, "dust": 0}
+    "reasons": [],
+    "max_value_try": 0.0,
+    "dust": 0,
+}
 
 
 def exit_signal_health() -> dict:
@@ -4649,8 +5363,7 @@ def exit_position_fields(poz: dict) -> tuple[str, float, float, float | None]:
     symbol = str(poz.get("symbol") or (f"{asset}TRY" if asset else "")).upper()
     price = float(poz.get("price_try") or poz.get("price") or 0.0)
     value = float(poz.get("value_try") or poz.get("value") or 0.0)
-    entry = (poz.get("avg_cost_try") or poz.get("avg_cost")
-             or poz.get("cost_price") or poz.get("entry_price"))
+    entry = poz.get("avg_cost_try") or poz.get("avg_cost") or poz.get("cost_price") or poz.get("entry_price")
     try:
         entry = float(entry) if entry else None
     except (TypeError, ValueError):
@@ -4672,8 +5385,7 @@ async def _exit_signal_drivers(symbol: str, price: float) -> dict:
     (`whale_buys/whale_sells`); kalibrasyon eşikleri ₺ cinsinden olduğu için
     birim uyuşmazlığı yaratmamak adına `None` bırakılır ve karara sokulmaz.
     """
-    out = {"depth_imbalance": None, "cvd": None, "buy_ratio": None,
-           "big_net": None, "atr_pct": 0.0, "stall": False}
+    out = {"depth_imbalance": None, "cvd": None, "buy_ratio": None, "big_net": None, "atr_pct": 0.0, "stall": False}
     try:
         st = market.liquidity_status(symbol, 0, allow_warmup=True, ignore_ws_freshness=True)
         if isinstance(st, dict) and st.get("data_ready"):
@@ -4692,8 +5404,10 @@ async def _exit_signal_drivers(symbol: str, price: float) -> dict:
         lows = list((kline or {}).get("lows") or [])
         closes = list((kline or {}).get("closes") or [])
         if len(highs) >= 16 and len(lows) == len(highs) == len(closes):
-            trs = [max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
-                   for i in range(1, len(highs))]
+            trs = [
+                max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+                for i in range(1, len(highs))
+            ]
             atr_abs = sum(trs[-14:]) / min(14, len(trs)) if trs else 0.0
             if price > 0:
                 out["atr_pct"] = atr_abs / price * 100.0
@@ -4717,8 +5431,9 @@ async def _exit_signal_drivers(symbol: str, price: float) -> dict:
 def _exit_signal_profile_row(symbol: str):
     def op(conn):
         return conn.execute(
-            'select drivers, n_tops, "window", note, behavior from exit_calibration_profiles where symbol=%s',
-            (symbol,)).fetchone()
+            'select drivers, n_tops, "window", note, behavior from exit_calibration_profiles where symbol=%s', (symbol,)
+        ).fetchone()
+
     return op
 
 
@@ -4731,10 +5446,11 @@ async def _exit_signal_queue(symbol: str, entry_ts: float, now_ts: float) -> Non
     def op(conn):
         cov = conn.execute(
             "select count(*) from hft_minute_features where symbol=%s and minute_ts between %s and %s",
-            (symbol, m_from, m_to)).fetchone()[0]
+            (symbol, m_from, m_to),
+        ).fetchone()[0]
         active = conn.execute(
-            "select 1 from hft_backfill_queue where symbol=%s and status in ('queued','running')",
-            (symbol,)).fetchone()
+            "select 1 from hft_backfill_queue where symbol=%s and status in ('queued','running')", (symbol,)
+        ).fetchone()
         return int(cov or 0), bool(active)
 
     try:
@@ -4749,19 +5465,20 @@ async def _exit_signal_queue(symbol: str, entry_ts: float, now_ts: float) -> Non
         conn.execute(
             """insert into hft_backfill_queue (symbol, hours_from, hours_to, status, detail)
                values (%s, to_timestamp(%s), to_timestamp(%s), 'queued', 'exit-signal')""",
-            (symbol, start, end))
+            (symbol, start, end),
+        )
         conn.commit()
 
     try:
         await database._run_db(ins)
-        logger.info("exit_signal %s: HFT verisi eksik (%s/%s dk) -> kuyruga eklendi",
-                    symbol, cov, window_minutes)
+        logger.info("exit_signal %s: HFT verisi eksik (%s/%s dk) -> kuyruga eklendi", symbol, cov, window_minutes)
     except Exception as exc:  # noqa: BLE001
         logger.warning("exit_signal %s: kuyruga eklenemedi: %s", symbol, exc)
 
 
-async def _exit_signal_log(user_id: int, symbol: str, price: float, entry: float | None,
-                           peak: float, drivers: dict, res: dict, profile: dict) -> None:
+async def _exit_signal_log(
+    user_id: int, symbol: str, price: float, entry: float | None, peak: float, drivers: dict, res: dict, profile: dict
+) -> None:
     def op(conn):
         conn.execute(
             """insert into exit_signal_log
@@ -4769,12 +5486,28 @@ async def _exit_signal_log(user_id: int, symbol: str, price: float, entry: float
                 depth_imbalance, cvd, buy_ratio, big_net, score, need, drivers_detail,
                 decision, reason, mode, profile_source)
                values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (user_id, symbol, price, entry, peak,
-             ((price / entry - 1) * 100) if entry else None, res.get("dd_pct"),
-             drivers.get("atr_pct"), drivers.get("depth_imbalance"), drivers.get("cvd"),
-             drivers.get("buy_ratio"), drivers.get("big_net"), res.get("score"),
-             res.get("need"), ", ".join(res.get("drivers") or []), res.get("decision"),
-             res.get("reason"), "live", profile.get("source") or "default"))
+            (
+                user_id,
+                symbol,
+                price,
+                entry,
+                peak,
+                ((price / entry - 1) * 100) if entry else None,
+                res.get("dd_pct"),
+                drivers.get("atr_pct"),
+                drivers.get("depth_imbalance"),
+                drivers.get("cvd"),
+                drivers.get("buy_ratio"),
+                drivers.get("big_net"),
+                res.get("score"),
+                res.get("need"),
+                ", ".join(res.get("drivers") or []),
+                res.get("decision"),
+                res.get("reason"),
+                "live",
+                profile.get("source") or "default",
+            ),
+        )
         conn.commit()
 
     try:
@@ -4793,7 +5526,9 @@ async def _exit_signal_followup() -> None:
                from exit_signal_log
                where followup_price is null and decision <> 'TUT'
                  and ts < now() - make_interval(mins => %s)
-               order by id desc limit 40""", (minutes,)).fetchall()
+               order by id desc limit 40""",
+            (minutes,),
+        ).fetchall()
 
     try:
         rows = await database._run_db(sel)
@@ -4806,7 +5541,8 @@ async def _exit_signal_followup() -> None:
             r = conn.execute(
                 """select close from historical_candles
                    where symbol=%s and timeframe='1m' and open_time/60000=%s""",
-                (sym, m)).fetchone()
+                (sym, m),
+            ).fetchone()
             return float(r[0]) if r else None
 
         try:
@@ -4821,7 +5557,8 @@ async def _exit_signal_followup() -> None:
             conn.execute(
                 """update exit_signal_log set followup_price=%s, followup_pct=%s, outcome=%s
                    where id=%s""",
-                (f, ((f / p - 1) * 100) if p else None, o, i))
+                (f, ((f / p - 1) * 100) if p else None, o, i),
+            )
             conn.commit()
 
         try:
@@ -4832,9 +5569,11 @@ async def _exit_signal_followup() -> None:
 
 async def exit_signals_ensure_schema() -> None:
     """exit_calibration_profiles / hft_backfill_queue / exit_signal_log tablolari."""
+
     def op(conn):
         conn.execute(exit_signals.DDL)
         conn.commit()
+
     try:
         await database._run_db(op)
         logger.info("exit_signals: sema hazir")
@@ -4877,12 +5616,16 @@ async def exit_signal_loop():
                     continue
                 _hlt["with_keys"] = int(_hlt.get("with_keys") or 0) + 1
                 try:
-                    api_key = llm_analysis.decrypt_key(keys["api_key_encrypted"],
-                                                       primary_env="BINANCE_ENCRYPTION_KEY",
-                                                       fallback_env="LLM_ENCRYPTION_KEY")
-                    api_secret = llm_analysis.decrypt_key(keys["api_secret_encrypted"],
-                                                          primary_env="BINANCE_ENCRYPTION_KEY",
-                                                          fallback_env="LLM_ENCRYPTION_KEY")
+                    api_key = llm_analysis.decrypt_key(
+                        keys["api_key_encrypted"],
+                        primary_env="BINANCE_ENCRYPTION_KEY",
+                        fallback_env="LLM_ENCRYPTION_KEY",
+                    )
+                    api_secret = llm_analysis.decrypt_key(
+                        keys["api_secret_encrypted"],
+                        primary_env="BINANCE_ENCRYPTION_KEY",
+                        fallback_env="LLM_ENCRYPTION_KEY",
+                    )
                 except Exception as exc:  # noqa: BLE001
                     # 2026-12-01: "0 sinyal"in sebebi okunamayan anahtar olabilir;
                     # eskiden burada sessizce `continue` ediliyordu ve panel
@@ -4894,11 +5637,10 @@ async def exit_signal_loop():
                 pos_ttl = float(getattr(config, "EXIT_SIGNAL_POS_TTL_SEC", 5.0))
                 onbellek = _EXIT_SIGNAL_POS_CACHE.get(uid)
                 if onbellek and (time.time() - onbellek[0]) < pos_ttl:
-                    pos = onbellek[1]          # taze: borsaya gitme
+                    pos = onbellek[1]  # taze: borsaya gitme
                 else:
                     try:
-                        pos = await _binance_positions_uncached(principal, uid,
-                                                                api_key, api_secret)
+                        pos = await _binance_positions_uncached(principal, uid, api_key, api_secret)
                         _EXIT_SIGNAL_POS_CACHE[uid] = (time.time(), pos)
                     except Exception as exc:  # noqa: BLE001
                         _hlt["reasons"].append(f"pozisyon okunamadı ({type(exc).__name__})")
@@ -4912,8 +5654,7 @@ async def exit_signal_loop():
                         _hlt["reasons"].append("gerçek hesapta açık pozisyon yok")
                 for _poz in holdings:
                     symbol, price, value, entry_poz = exit_position_fields(_poz)
-                    _hlt["max_value_try"] = max(float(_hlt.get("max_value_try") or 0.0),
-                                                value)
+                    _hlt["max_value_try"] = max(float(_hlt.get("max_value_try") or 0.0), value)
                     if value < min_value or price <= 0:
                         _hlt["dust"] = int(_hlt.get("dust") or 0) + 1
                         continue
@@ -4923,8 +5664,9 @@ async def exit_signal_loop():
                     _hlt["candidates"] = int(_hlt.get("candidates") or 0) + 1
                     _hlt["skip"] = ""
                     entry = entry_poz
-                    guard = next((g for g in trailing_guard.all_states()
-                                  if g.user_id == uid and g.symbol == symbol), None)
+                    guard = next(
+                        (g for g in trailing_guard.all_states() if g.user_id == uid and g.symbol == symbol), None
+                    )
                     if entry is None and guard is not None:
                         entry = float(guard.entry_price or 0) or None
                     # 2026-12-01 (canlı: fiyat 2.914 → 2.80 düşerken dd_pct 0.00):
@@ -4934,12 +5676,15 @@ async def exit_signal_loop():
                     # Artık ilk görülüşte tepe, son 12 saatteki en yüksek
                     # kaydedilmiş fiyattan tohumlanır (DB'den).
                     if key not in _EXIT_SIGNAL_PEAK:
+
                         def _gecmis_tepe(conn):
                             return conn.execute(
                                 """select max(price) from exit_signal_log
                                    where user_id=%s and symbol=%s
                                      and ts > now() - interval '12 hours'""",
-                                (uid, symbol)).fetchone()[0]
+                                (uid, symbol),
+                            ).fetchone()[0]
+
                         try:
                             gecmis = await database._run_db(_gecmis_tepe)
                         except Exception:  # noqa: BLE001
@@ -4949,28 +5694,30 @@ async def exit_signal_loop():
                     peak = max(_EXIT_SIGNAL_PEAK.get(key, 0.0), price)
                     _EXIT_SIGNAL_PEAK[key] = peak
                     drivers = await _exit_signal_drivers(symbol, price)
-                    profile = await exit_signals.load_profile(
-                        symbol, conn_factory=_exit_signal_profile_row(symbol))
+                    profile = await exit_signals.load_profile(symbol, conn_factory=_exit_signal_profile_row(symbol))
                     snap = exit_signals.Snapshot(
-                        price=price, entry_price=entry, peak_price=peak,
+                        price=price,
+                        entry_price=entry,
+                        peak_price=peak,
                         atr_pct=float(drivers.get("atr_pct") or 0),
                         depth_imbalance=drivers.get("depth_imbalance"),
-                        cvd=drivers.get("cvd"), buy_ratio=drivers.get("buy_ratio"),
-                        big_net=drivers.get("big_net"), stall=bool(drivers.get("stall")))
+                        cvd=drivers.get("cvd"),
+                        buy_ratio=drivers.get("buy_ratio"),
+                        big_net=drivers.get("big_net"),
+                        stall=bool(drivers.get("stall")),
+                    )
                     res = exit_signals.decide(
-                        snap, profile,
-                        min_retreat_pct=float(getattr(config, "EXIT_SIGNAL_MIN_RETREAT_PCT", 0.8)))
+                        snap, profile, min_retreat_pct=float(getattr(config, "EXIT_SIGNAL_MIN_RETREAT_PCT", 0.8))
+                    )
                     persist = max(1, int(getattr(config, "EXIT_SIGNAL_PERSIST", 2)))
                     latch_peak = _EXIT_SIGNAL_LATCH.get(key)
                     if latch_peak is not None:
-                        if peak > latch_peak:      # yeni tepe → kilit açılır
+                        if peak > latch_peak:  # yeni tepe → kilit açılır
                             _EXIT_SIGNAL_LATCH.pop(key, None)
                             _EXIT_SIGNAL_STREAK[key] = 0
-                            res = dict(res, decision="TUT",
-                                       reason="yeni tepe geldi, kilit açıldı")
+                            res = dict(res, decision="TUT", reason="yeni tepe geldi, kilit açıldı")
                         else:
-                            res = dict(res, decision="CIK",
-                                       reason=f"kilitli: {res.get('reason')}")
+                            res = dict(res, decision="CIK", reason=f"kilitli: {res.get('reason')}")
                     elif res["decision"] == "CIK":
                         streak = _EXIT_SIGNAL_STREAK.get(key, 0) + 1
                         _EXIT_SIGNAL_STREAK[key] = streak
@@ -4978,8 +5725,7 @@ async def exit_signal_loop():
                             _EXIT_SIGNAL_LATCH[key] = peak
                             res = dict(res, reason=f"kilit açıldı: {res.get('reason')}")
                         else:
-                            res = dict(res, decision="TUT",
-                                       reason=f"ısrar bekleniyor ({streak}/{persist})")
+                            res = dict(res, decision="TUT", reason=f"ısrar bekleniyor ({streak}/{persist})")
                     else:
                         _EXIT_SIGNAL_STREAK[key] = 0
                     last_dec, last_ts = _EXIT_SIGNAL_LAST.get(key, ("", 0.0))
@@ -4988,15 +5734,23 @@ async def exit_signal_loop():
                         await _exit_signal_log(uid, symbol, price, entry, peak, drivers, res, profile)
                         _EXIT_SIGNAL_LAST[key] = (res["decision"], now_ts)
                         _hlt["logged"] = int(_hlt.get("logged") or 0) + 1
-                        logger.info("exit_signal %s: %s (skor %s/%s - %s)",
-                                    symbol, res["decision"], res["score"], res["need"], res["reason"])
+                        logger.info(
+                            "exit_signal %s: %s (skor %s/%s - %s)",
+                            symbol,
+                            res["decision"],
+                            res["score"],
+                            res["need"],
+                            res["reason"],
+                        )
                     await _exit_signal_queue(symbol, _EXIT_SIGNAL_FIRST_SEEN[key], now_ts)
             # 0 aday varsa "neden"i topluca yaz (tek alan son kullanıcıyı yansıtıyordu).
             if int(_hlt.get("candidates") or 0) == 0:
                 nedenler = list(_hlt.get("reasons") or [])
                 if int(_hlt.get("dust") or 0) > 0:
-                    nedenler.append(f"{int(_hlt['dust'])} pozisyon toz/fiyatsız "
-                                    f"(en büyüğü {float(_hlt.get('max_value_try') or 0):.0f} TRY)")
+                    nedenler.append(
+                        f"{int(_hlt['dust'])} pozisyon toz/fiyatsız "
+                        f"(en büyüğü {float(_hlt.get('max_value_try') or 0):.0f} TRY)"
+                    )
                 _hlt["skip"] = " · ".join(nedenler) if nedenler else "pozisyon yok"
             else:
                 _hlt["skip"] = ""
@@ -5005,19 +5759,19 @@ async def exit_signal_loop():
                 _EXIT_SIGNAL_PRUNE_TS["t"] = time.time()
                 gun = int(getattr(config, "EXIT_SIGNAL_LOG_RETENTION_DAYS", 14))
                 if gun > 0:
+
                     def _budama(conn):
                         return conn.execute(
-                            "delete from exit_signal_log "
-                            "where ts < now() - (%s * interval '1 day')",
-                            (gun,)).rowcount
+                            "delete from exit_signal_log where ts < now() - (%s * interval '1 day')", (gun,)
+                        ).rowcount
+
                     try:
                         silinen = await database._run_db(_budama)
                         if silinen:
-                            logger.warning("exit_signal_log budama: %s satır silindi "
-                                           "(>%s gün)", silinen, gun)
+                            logger.warning("exit_signal_log budama: %s satır silindi (>%s gün)", silinen, gun)
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("exit_signal_log budama atlandi: %s", exc)
-            _EXIT_SIGNAL_HEALTH.update(_hlt)   # atomik yayın (tur bitti)
+            _EXIT_SIGNAL_HEALTH.update(_hlt)  # atomik yayın (tur bitti)
             await _exit_signal_followup()
         except Exception as exc:  # noqa: BLE001
             logger.warning("exit_signal_loop hata: %s", exc)
@@ -5040,22 +5794,38 @@ async def binance_exit_signals(request: Request, symbol: str | None = None, limi
                 """select id, symbol, ts, price, pnl_pct, dd_pct, decision, reason, score, need,
                           depth_imbalance, cvd, buy_ratio, outcome, followup_pct, profile_source
                    from exit_signal_log where symbol=%s order by id desc limit %s""",
-                (symbol.upper(), limit)).fetchall()
+                (symbol.upper(), limit),
+            ).fetchall()
         return conn.execute(
             """select id, symbol, ts, price, pnl_pct, dd_pct, decision, reason, score, need,
                       depth_imbalance, cvd, buy_ratio, outcome, followup_pct, profile_source
-               from exit_signal_log order by id desc limit %s""", (limit,)).fetchall()
+               from exit_signal_log order by id desc limit %s""",
+            (limit,),
+        ).fetchall()
 
     rows = await database._run_db(op)
     out = []
     for r in rows:
-        out.append({
-            "id": r[0], "symbol": r[1],
-            "ts": r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2]),
-            "price": r[3], "pnl_pct": r[4], "dd_pct": r[5], "decision": r[6], "reason": r[7],
-            "score": r[8], "need": r[9], "depth_imbalance": r[10], "cvd": r[11],
-            "buy_ratio": r[12], "outcome": r[13], "followup_pct": r[14], "profile_source": r[15],
-        })
+        out.append(
+            {
+                "id": r[0],
+                "symbol": r[1],
+                "ts": r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2]),
+                "price": r[3],
+                "pnl_pct": r[4],
+                "dd_pct": r[5],
+                "decision": r[6],
+                "reason": r[7],
+                "score": r[8],
+                "need": r[9],
+                "depth_imbalance": r[10],
+                "cvd": r[11],
+                "buy_ratio": r[12],
+                "outcome": r[13],
+                "followup_pct": r[14],
+                "profile_source": r[15],
+            }
+        )
     return {"ok": True, "signals": out}
 
 
@@ -5068,14 +5838,27 @@ async def hft_backfill_status(request: Request, limit: int = 30):
     def op(conn):
         return conn.execute(
             """select id, symbol, hours_from, hours_to, status, attempts, detail, updated_at
-               from hft_backfill_queue order by id desc limit %s""", (limit,)).fetchall()
+               from hft_backfill_queue order by id desc limit %s""",
+            (limit,),
+        ).fetchall()
 
     rows = await database._run_db(op)
-    return {"ok": True, "queue": [
-        {"id": r[0], "symbol": r[1], "from": str(r[2]), "to": str(r[3]), "status": r[4],
-         "attempts": r[5], "detail": r[6],
-         "updated_at": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7])}
-        for r in rows]}
+    return {
+        "ok": True,
+        "queue": [
+            {
+                "id": r[0],
+                "symbol": r[1],
+                "from": str(r[2]),
+                "to": str(r[3]),
+                "status": r[4],
+                "attempts": r[5],
+                "detail": r[6],
+                "updated_at": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7]),
+            }
+            for r in rows
+        ],
+    }
 
 
 @app.get("/api/binance/rest-weight")
@@ -5114,12 +5897,13 @@ async def hft_pipeline_status(request: Request):
                       (behavior->>'exit_edge')::boolean as kenar,
                       updated_at as guncel
                from exit_calibration_profiles
-               order by updated_at desc limit 12""").fetchall()
-        q = conn.execute(
-            """select status, count(*) from hft_backfill_queue group by status""").fetchall()
+               order by updated_at desc limit 12"""
+        ).fetchall()
+        q = conn.execute("""select status, count(*) from hft_backfill_queue group by status""").fetchall()
         qrows = conn.execute(
             """select symbol, status, detail, updated_at from hft_backfill_queue
-               order by id desc limit 6""").fetchall()
+               order by id desc limit 6"""
+        ).fetchall()
         # 2026-12-01: SÜTUN ALIAS ZORUNLU. `_HybridRow` sütun ADIYLA saklar;
         # iki `count(*)` ifadesi de "count" adını aldığı için sözlükte
         # birleşiyordu → r[4] IndexError (canlı 500). Ayrıca vwap kolonu yoksa
@@ -5130,41 +5914,66 @@ async def hft_pipeline_status(request: Request):
                           max(minute_ts) as son,
                           count(*) filter (where vwap is not null) as fiyatli
                    from hft_minute_features group by symbol
-                   order by toplam desc limit 12""").fetchall()
+                   order by toplam desc limit 12"""
+            ).fetchall()
         except Exception:  # noqa: BLE001
             conn.rollback()
             cov = conn.execute(
                 """select symbol, count(*) as toplam, min(minute_ts) as ilk,
                           max(minute_ts) as son
                    from hft_minute_features group by symbol
-                   order by toplam desc limit 12""").fetchall()
-        last = conn.execute(
-            "select max(ts), count(*) from exit_signal_log").fetchone()
+                   order by toplam desc limit 12"""
+            ).fetchall()
+        last = conn.execute("select max(ts), count(*) from exit_signal_log").fetchone()
         return prof, q, qrows, cov, last
 
     prof, q, qrows, cov, last = await database._run_db(op)
-    return {"ok": True,
-            "profiles": [{"symbol": r.get("symbol"), "n_tops": r.get("n_tops"),
-                          "window": r.get("pencere"),
-                          "retreat_pct": r.get("esik"), "tepe_orani": r.get("tepe"),
-                          "exit_edge": r.get("kenar"),
-                          "updated_at": (r.get("guncel").isoformat()
-                                         if hasattr(r.get("guncel"), "isoformat")
-                                         else str(r.get("guncel")))}
-                         for r in prof],
-            "queue_counts": {str(r[0]): int(r[1]) for r in q},
-            "queue": [{"symbol": r[0], "status": r[1], "detail": r[2],
-                       "updated_at": r[3].isoformat() if hasattr(r[3], "isoformat") else str(r[3])}
-                      for r in qrows],
-            "coverage": [{"symbol": r.get("symbol"), "minutes": int(r.get("toplam") or 0),
-                          "from": str(r.get("ilk")), "to": str(r.get("son")),
-                          # fiyat (vwap) dolan dakika — backfill ilerlemesi
-                          "with_price": int(r.get("fiyatli") or 0)} for r in cov],
-            "last_signal_at": (last[0].isoformat() if last and hasattr(last[0], "isoformat")
-                               else (str(last[0]) if last and last[0] else None)),
-            "signal_count": int(last[1]) if last else 0,
-            # 2026-12-01: "0 sinyal" SESSİZ kalmasın — döngü neden yazmadığını söyler.
-            "signal_loop": exit_signal_health()}
+    return {
+        "ok": True,
+        "profiles": [
+            {
+                "symbol": r.get("symbol"),
+                "n_tops": r.get("n_tops"),
+                "window": r.get("pencere"),
+                "retreat_pct": r.get("esik"),
+                "tepe_orani": r.get("tepe"),
+                "exit_edge": r.get("kenar"),
+                "updated_at": (
+                    r.get("guncel").isoformat() if hasattr(r.get("guncel"), "isoformat") else str(r.get("guncel"))
+                ),
+            }
+            for r in prof
+        ],
+        "queue_counts": {str(r[0]): int(r[1]) for r in q},
+        "queue": [
+            {
+                "symbol": r[0],
+                "status": r[1],
+                "detail": r[2],
+                "updated_at": r[3].isoformat() if hasattr(r[3], "isoformat") else str(r[3]),
+            }
+            for r in qrows
+        ],
+        "coverage": [
+            {
+                "symbol": r.get("symbol"),
+                "minutes": int(r.get("toplam") or 0),
+                "from": str(r.get("ilk")),
+                "to": str(r.get("son")),
+                # fiyat (vwap) dolan dakika — backfill ilerlemesi
+                "with_price": int(r.get("fiyatli") or 0),
+            }
+            for r in cov
+        ],
+        "last_signal_at": (
+            last[0].isoformat()
+            if last and hasattr(last[0], "isoformat")
+            else (str(last[0]) if last and last[0] else None)
+        ),
+        "signal_count": int(last[1]) if last else 0,
+        # 2026-12-01: "0 sinyal" SESSİZ kalmasın — döngü neden yazmadığını söyler.
+        "signal_loop": exit_signal_health(),
+    }
 
 
 @app.post("/api/hft/backfill/{symbol}")
@@ -5176,14 +5985,15 @@ async def hft_backfill_enqueue(symbol: str, request: Request):
 
     def op(conn):
         active = conn.execute(
-            "select 1 from hft_backfill_queue where symbol=%s and status in ('queued','running')",
-            (sym,)).fetchone()
+            "select 1 from hft_backfill_queue where symbol=%s and status in ('queued','running')", (sym,)
+        ).fetchone()
         if active:
             return False
         conn.execute(
             """insert into hft_backfill_queue (symbol, hours_from, hours_to, status, detail)
                values (%s, to_timestamp(%s), to_timestamp(%s), 'queued', 'manual')""",
-            (sym, now_ts - 60 * 86400, now_ts))
+            (sym, now_ts - 60 * 86400, now_ts),
+        )
         conn.commit()
         return True
 
@@ -5198,12 +6008,15 @@ async def binance_trailing_list(request: Request):
     user = await database.get_user_by_username(str(principal.get("username") or ""))
     if not user:
         raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
-    return {"ok": True, "guards": trailing_guard.snapshot(int(user["id"])),
-            "arm_profit_pct": trailing_guard.ARM_PROFIT_PCT_DEFAULT,
-            # Otomatik modda eşik ATR'den seçilir; burada yalnız ATR okunamazsa
-            # kullanılacak güvenli varsayılan raporlanır (eskiden sabit 35 dönüyordu).
-            "giveback_pct": trailing_guard.AUTO_GIVEBACK_FALLBACK_PCT,
-            "giveback_mode": "atr"}
+    return {
+        "ok": True,
+        "guards": trailing_guard.snapshot(int(user["id"])),
+        "arm_profit_pct": trailing_guard.ARM_PROFIT_PCT_DEFAULT,
+        # Otomatik modda eşik ATR'den seçilir; burada yalnız ATR okunamazsa
+        # kullanılacak güvenli varsayılan raporlanır (eskiden sabit 35 dönüyordu).
+        "giveback_pct": trailing_guard.AUTO_GIVEBACK_FALLBACK_PCT,
+        "giveback_mode": "atr",
+    }
 
 
 @app.post("/api/binance/trailing/enable")
@@ -5223,9 +6036,13 @@ async def binance_trailing_enable(payload: dict, request: Request):
     if entry <= 0:
         raise HTTPException(status_code=422, detail="entry_price pozitif olmalı")
     try:
-        state = trailing_guard.enable(int(user["id"]), symbol, entry,
-                                      giveback_pct=payload.get("giveback_pct"),
-                                      arm_profit_pct=payload.get("arm_profit_pct"))
+        state = trailing_guard.enable(
+            int(user["id"]),
+            symbol,
+            entry,
+            giveback_pct=payload.get("giveback_pct"),
+            arm_profit_pct=payload.get("arm_profit_pct"),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -5282,13 +6099,23 @@ async def binance_trailing_enable(payload: dict, request: Request):
             _atr = None
         state.giveback_pct = trailing_guard.auto_giveback_pct(_atr)
         state.giveback_source = "atr" if _atr else "default"
-        logger.info("trailing %s: geri çekilme ATR'den secildi ATR%%=%s -> %%%.1f",
-                    state.symbol, f"{_atr:.2f}" if _atr else "yok", state.giveback_pct)
+        logger.info(
+            "trailing %s: geri çekilme ATR'den secildi ATR%%=%s -> %%%.1f",
+            state.symbol,
+            f"{_atr:.2f}" if _atr else "yok",
+            state.giveback_pct,
+        )
     else:
         state.giveback_source = "manual"
 
-    logger.info("trailing koruma ACILDI user=%s %s giris=%.8f giveback=%.1f%% iptal_edilen=%s",
-                user["username"], state.symbol, state.entry_price, state.giveback_pct, cancelled)
+    logger.info(
+        "trailing koruma ACILDI user=%s %s giris=%.8f giveback=%.1f%% iptal_edilen=%s",
+        user["username"],
+        state.symbol,
+        state.entry_price,
+        state.giveback_pct,
+        cancelled,
+    )
     out = state.as_dict()
     out["cancelled"] = cancelled
     return {"ok": True, "guard": out}
@@ -5318,8 +6145,15 @@ async def binance_cancel_order(payload: dict, request: Request):
     try:
         res = await asyncio.to_thread(cancel_order, api_key, api_secret, order_id, symbol)
         _actor, _actor_role = _session_identity(request)
-        await log_user_action(_actor, _actor_role, "trade", "BINANCE_TR_CANCEL_ORDER",
-                              target=str(order_id), details={"order_id": order_id, "symbol": symbol}, request=request)
+        await log_user_action(
+            _actor,
+            _actor_role,
+            "trade",
+            "BINANCE_TR_CANCEL_ORDER",
+            target=str(order_id),
+            details={"order_id": order_id, "symbol": symbol},
+            request=request,
+        )
         return {"ok": True, "result": res}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Emir iptal edilemedi: {exc}")
@@ -5333,8 +6167,16 @@ _SL_TP_SETTLE_TRIES = 6
 _SL_TP_SETTLE_SLEEP_SEC = 0.5
 
 
-async def _restore_cancelled_stops(api_key: str, api_secret: str, symbol_u: str, asset: str,
-                                   cancelled: list[dict], fallback_qty: float, step: float, tick: float) -> list[dict]:
+async def _restore_cancelled_stops(
+    api_key: str,
+    api_secret: str,
+    symbol_u: str,
+    asset: str,
+    cancelled: list[dict],
+    fallback_qty: float,
+    step: float,
+    tick: float,
+) -> list[dict]:
     """set-sl-tp: iptal edilen eski emirlerden ZARAR KES (stop) olanları aynı parametrelerle geri kurar (en iyi çaba)."""
     restored: list[dict] = []
     for ex in cancelled:
@@ -5349,11 +6191,13 @@ async def _restore_cancelled_stops(api_key: str, api_secret: str, symbol_u: str,
                 continue
             limit_px = float(ex.get("price") or 0) or None
             await asyncio.to_thread(
-                place_stop_loss_sell, api_key, api_secret, symbol_u, re_qty, sp, limit_px or None, step, tick)
+                place_stop_loss_sell, api_key, api_secret, symbol_u, re_qty, sp, limit_px or None, step, tick
+            )
             restored.append({"orderId": ex.get("orderId"), "stopPrice": sp, "qty": re_qty})
         except Exception as rexc:
-            logger.error("İptal edilen stop emri geri kurulamadı | asset=%s stop=%s | %s",
-                         asset, ex.get("stopPrice"), rexc)
+            logger.error(
+                "İptal edilen stop emri geri kurulamadı | asset=%s stop=%s | %s", asset, ex.get("stopPrice"), rexc
+            )
     return restored
 
 
@@ -5363,7 +6207,8 @@ async def binance_set_sl_tp(payload: dict, request: Request):
     principal, user = await _require_live_user(
         request,
         "Gerçek emir gönderimi kapalı — Ayarlar > 'GERÇEK SATIŞ' anahtarını açın",
-        "Gerçek Binance işlemleri sunucu tarafında ENABLE_REAL_BINANCE_SELL=1 ile kapatılmış")
+        "Gerçek Binance işlemleri sunucu tarafında ENABLE_REAL_BINANCE_SELL=1 ile kapatılmış",
+    )
 
     api_key, api_secret = await _decrypt_binance_creds(request, user=user)
     asset = str(payload.get("asset") or "").upper().strip()
@@ -5389,6 +6234,7 @@ async def binance_set_sl_tp(payload: dict, request: Request):
     # Binance TR (OCO, SELL): TP > son fiyat > SL. Son fiyat bilinmiyorsa yalnız TP/SL ilişkisi denetlenir.
     from app import sl_tp_rules
     from app.routers.binance_trade import BinanceExchange
+
     try:
         _last_px = await BinanceExchange(api_key, api_secret).price(symbol_u)
     except Exception:
@@ -5412,7 +6258,7 @@ async def binance_set_sl_tp(payload: dict, request: Request):
     if mode == "OCO" and filters and filters.get("oco_enable") is False:
         raise HTTPException(
             status_code=422,
-            detail=f"{symbol_u} paritesinde Binance TR OCO emri desteklenmiyor (ocoEnable=0). Lütfen 'Zarar Kes (SL)' veya 'Kâr Al (TP)' modunu tekil olarak kullanın."
+            detail=f"{symbol_u} paritesinde Binance TR OCO emri desteklenmiyor (ocoEnable=0). Lütfen 'Zarar Kes (SL)' veya 'Kâr Al (TP)' modunu tekil olarak kullanın.",
         )
     step = float((filters or {}).get("step_size") or 0)
     min_qty = float((filters or {}).get("min_qty") or 0)
@@ -5430,7 +6276,10 @@ async def binance_set_sl_tp(payload: dict, request: Request):
     if qty_req is None and reachable <= 0:
         raise HTTPException(status_code=422, detail="Miktar 0'dan büyük olmalı")
     if qty_req is not None and qty_req > reachable + 1e-9:
-        raise HTTPException(status_code=422, detail=f"Boşta bakiye yetersiz ({free:.6f} {asset} boşta). Mevcut açık emir varsa 'Önceki emirleri iptal et' seçeneğini işaretleyin.")
+        raise HTTPException(
+            status_code=422,
+            detail=f"Boşta bakiye yetersiz ({free:.6f} {asset} boşta). Mevcut açık emir varsa 'Önceki emirleri iptal et' seçeneğini işaretleyin.",
+        )
 
     # Mevcut açık satış emirlerini iptal etme (cancel_existing=True)
     #
@@ -5478,7 +6327,10 @@ async def binance_set_sl_tp(payload: dict, request: Request):
         if qty <= 0:
             raise HTTPException(status_code=422, detail="Miktar 0'dan büyük olmalı")
         if qty > free + 1e-9:
-            raise HTTPException(status_code=422, detail=f"Boşta bakiye yetersiz ({free:.6f} {asset} boşta). Mevcut açık emir varsa 'Önceki emirleri iptal et' seçeneğini işaretleyin.")
+            raise HTTPException(
+                status_code=422,
+                detail=f"Boşta bakiye yetersiz ({free:.6f} {asset} boşta). Mevcut açık emir varsa 'Önceki emirleri iptal et' seçeneğini işaretleyin.",
+            )
 
         # Miktar step_size'a göre küçüğe yuvarlanmalı (ör. F_TRY stepSize=1 → 64972.395 → 64972)
         if step and step > 0:
@@ -5491,9 +6343,13 @@ async def binance_set_sl_tp(payload: dict, request: Request):
 
         if mode == "OCO":
             if tp_price <= 0 or sl_price <= 0:
-                raise HTTPException(status_code=422, detail="OCO için hem Kâr Al (TP) hem Zarar Kes (SL) fiyatı girilmelidir")
+                raise HTTPException(
+                    status_code=422, detail="OCO için hem Kâr Al (TP) hem Zarar Kes (SL) fiyatı girilmelidir"
+                )
             if tp_price <= sl_price:
-                raise HTTPException(status_code=422, detail="Kâr Al (TP) fiyatı Zarar Kes (SL) fiyatından büyük olmalıdır")
+                raise HTTPException(
+                    status_code=422, detail="Kâr Al (TP) fiyatı Zarar Kes (SL) fiyatından büyük olmalıdır"
+                )
             res = await asyncio.to_thread(
                 place_oco_sell, api_key, api_secret, symbol_u, qty, tp_price, sl_price, sl_limit_price, step, tick
             )
@@ -5503,21 +6359,24 @@ async def binance_set_sl_tp(payload: dict, request: Request):
             res = await asyncio.to_thread(
                 place_stop_loss_sell, api_key, api_secret, symbol_u, qty, sl_price, sl_limit_price, step, tick
             )
-        else: # TP_ONLY
+        else:  # TP_ONLY
             if tp_price <= 0:
                 raise HTTPException(status_code=422, detail="Kâr Al (TP) fiyatı girilmelidir")
-            res = await asyncio.to_thread(
-                place_limit_sell, api_key, api_secret, symbol_u, qty, tp_price, step, tick
-            )
+            res = await asyncio.to_thread(place_limit_sell, api_key, api_secret, symbol_u, qty, tp_price, step, tick)
     except Exception as exc:
         is_http = isinstance(exc, HTTPException)
         if not is_http:
             import traceback
+
             logger.error(
                 "BINANCE_SET_SL_TP HATA | asset=%s mode=%s qty=%s tp=%s sl=%s | %s\n%s",
-                asset, mode, qty,
-                payload.get("tp_price"), payload.get("sl_price"),
-                exc, traceback.format_exc()
+                asset,
+                mode,
+                qty,
+                payload.get("tp_price"),
+                payload.get("sl_price"),
+                exc,
+                traceback.format_exc(),
             )
         if not _cancelled_sells:
             if is_http:
@@ -5529,7 +6388,9 @@ async def binance_set_sl_tp(payload: dict, request: Request):
         # parametrelerle geri kurmayı dene; kurulursa kullanıcıya hangi emrin
         # geri konduğunu bildir, kurulamazsa açıkça "KORUMASIZ" uyarısı ver.
         # 2026-10-16: bu yol artık iptalden SONRAKİ doğrulama hatalarını (bakiye yetersiz 422 vb.) da kapsar.
-        restored = await _restore_cancelled_stops(api_key, api_secret, symbol_u, asset, _cancelled_sells, qty, step, tick)
+        restored = await _restore_cancelled_stops(
+            api_key, api_secret, symbol_u, asset, _cancelled_sells, qty, step, tick
+        )
         base = exc.detail if is_http else f"Emir gönderilemedi: {exc}"
         detail = str(base)
         if restored:
@@ -5539,10 +6400,16 @@ async def binance_set_sl_tp(payload: dict, request: Request):
         raise HTTPException(status_code=exc.status_code if is_http else 502, detail=detail)
 
     _actor, _actor_role = _session_identity(request)
-    await log_user_action(_actor, _actor_role, "trade", f"BINANCE_TR_SET_{mode}",
-                          target=asset, details={"asset": asset, "mode": mode, **res}, request=request)
+    await log_user_action(
+        _actor,
+        _actor_role,
+        "trade",
+        f"BINANCE_TR_SET_{mode}",
+        target=asset,
+        details={"asset": asset, "mode": mode, **res},
+        request=request,
+    )
     return {"ok": True, "mode": mode, **res}
-
 
 
 @app.get("/api/binance/fee-mode")
@@ -5554,6 +6421,7 @@ async def binance_fee_mode_get(request: Request):
     """
     api_key, api_secret = await _decrypt_binance_creds(request)
     from app import binance_tr_private as _btr
+
     try:
         res = await asyncio.to_thread(_btr.get_fee_mode, api_key, api_secret)
     except Exception as exc:
@@ -5563,6 +6431,7 @@ async def binance_fee_mode_get(request: Request):
     # `taker_commission` get_fee_mode'da ORAN'a normalize edilmiştir (0.001 = %0,1).
     try:
         from app import paper_ledger as _pl
+
         model = _pl.commission_model()
         res = dict(res or {})
         res["paper_commission_model"] = model
@@ -5599,10 +6468,12 @@ async def binance_fee_mode_set(payload: dict, request: Request):
     principal, user = await _require_live_user(
         request,
         "Gerçek Binance işlemleri kapalı — Ayarlar > 'GERÇEK SATIŞ' anahtarını açın",
-        "Gerçek Binance işlemleri sunucu tarafında ENABLE_REAL_BINANCE_SELL=1 ile kapatılmış")
+        "Gerçek Binance işlemleri sunucu tarafında ENABLE_REAL_BINANCE_SELL=1 ile kapatılmış",
+    )
 
     api_key, api_secret = await _decrypt_binance_creds(request, user=user)
     from app import binance_tr_private as _btr
+
     try:
         res = await asyncio.to_thread(_btr.set_fee_mode, api_key, api_secret, spot_bnb_burn)
     except NotImplementedError as exc:
@@ -5611,13 +6482,21 @@ async def binance_fee_mode_set(payload: dict, request: Request):
         raise HTTPException(status_code=502, detail=f"Komisyon modu değiştirilemedi: {exc}")
 
     _actor, _actor_role = _session_identity(request)
-    await log_user_action(_actor, _actor_role, "trade", "BINANCE_TR_SET_FEE_MODE",
-                          target="BNB", details={"spot_bnb_burn": spot_bnb_burn}, request=request)
+    await log_user_action(
+        _actor,
+        _actor_role,
+        "trade",
+        "BINANCE_TR_SET_FEE_MODE",
+        target="BNB",
+        details={"spot_bnb_burn": spot_bnb_burn},
+        request=request,
+    )
     return {"ok": True, **(res if isinstance(res, dict) else {})}
 
 
-def _day_pnl_attribution(sell_time_ms: float, last_buy_ms: float | None,
-                         start_ms: float, end_ms: float) -> tuple[bool, bool]:
+def _day_pnl_attribution(
+    sell_time_ms: float, last_buy_ms: float | None, start_ms: float, end_ms: float
+) -> tuple[bool, bool]:
     """(gosterim_gunu, gunluk_kz) — 2026-12-01 düzeltmesi.
 
     ÖNCEKİ HATA: satış yalnız "son alımın günü" ise işleniyordu; **dün alıp bugün
@@ -5674,7 +6553,8 @@ async def binance_trades_day(request: Request, date: str, limit_per_symbol: int 
     async def _do_fetch_day_trades():
         try:
             return await _compute_binance_trades_day(
-                api_key, api_secret, username, user_id, date, start_ms, end_ms, limit_per_symbol)
+                api_key, api_secret, username, user_id, date, start_ms, end_ms, limit_per_symbol
+            )
         finally:
             _binance_day_trades_inflight.pop(cache_key, None)
 
@@ -5684,8 +6564,14 @@ async def binance_trades_day(request: Request, date: str, limit_per_symbol: int 
 
 
 async def _compute_binance_trades_day(
-    api_key: str, api_secret: str, username: str, user_id: int, date: str,
-    start_ms: int, end_ms: int, limit_per_symbol: int
+    api_key: str,
+    api_secret: str,
+    username: str,
+    user_id: int,
+    date: str,
+    start_ms: int,
+    end_ms: int,
+    limit_per_symbol: int,
 ) -> dict:
     now_ts = time.time()
     # Varlık havuzu: mevcut bakiyeler + daha önce görülmüş varlıklar
@@ -5694,14 +6580,18 @@ async def _compute_binance_trades_day(
         balances = await asyncio.to_thread(get_account_balance, api_key, api_secret)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Binance TR hesap bilgisi alınamadı: {exc}")
-    current_assets = {str(b.get("asset") or "").upper() for b in balances
-                      if float(b.get("free", 0) or 0) > 0 or float(b.get("locked", 0) or 0)}
+    current_assets = {
+        str(b.get("asset") or "").upper()
+        for b in balances
+        if float(b.get("free", 0) or 0) > 0 or float(b.get("locked", 0) or 0)
+    }
     known_assets = await _load_seen_binance_assets(username)
     assets = sorted(current_assets | known_assets | {"USDT"})
     # 2026-10-18: havuz yalnız DEĞİŞTİYSE ve kritik yol dışında yazılır.
     if current_assets - known_assets:
-        _spawn_background(_save_seen_binance_assets(
-            username, _trim_seen_assets(current_assets | known_assets, current_assets)))
+        _spawn_background(
+            _save_seen_binance_assets(username, _trim_seen_assets(current_assets | known_assets, current_assets))
+        )
 
     # Varlık → mevcut sembol çiftleri (sıra: TRY önce)
     # Rate limit dostu eşzamanlılık (Semaphore: 3) ve nazik istek aralığı
@@ -5715,13 +6605,22 @@ async def _compute_binance_trades_day(
             try:
                 return await asyncio.wait_for(
                     asyncio.to_thread(
-                        get_trade_history, api_key, api_secret, sym_concat,
-                        start_ms, end_ms, max(1, min(limit_per_symbol, 1000)), 0),
-                    timeout=BINANCE_TRADES_SYMBOL_TIMEOUT)
+                        get_trade_history,
+                        api_key,
+                        api_secret,
+                        sym_concat,
+                        start_ms,
+                        end_ms,
+                        max(1, min(limit_per_symbol, 1000)),
+                        0,
+                    ),
+                    timeout=BINANCE_TRADES_SYMBOL_TIMEOUT,
+                )
             except (asyncio.TimeoutError, TimeoutError):
                 slow_symbols.append(sym_concat)
-                logger.warning("Binance TR gün işlemleri %s: zaman aşımı (%.1fs)",
-                               sym_concat, BINANCE_TRADES_SYMBOL_TIMEOUT)
+                logger.warning(
+                    "Binance TR gün işlemleri %s: zaman aşımı (%.1fs)", sym_concat, BINANCE_TRADES_SYMBOL_TIMEOUT
+                )
                 return []
             except Exception as exc:
                 logger.debug("Binance TR gün işlemleri %s: %s", sym_concat, exc)
@@ -5789,16 +6688,16 @@ async def _compute_binance_trades_day(
     sym_need_hist = list(by_symbol.keys())
     hist_map: dict[str, list[dict]] = {}
     if sym_need_hist:
+
         async def fetch_hist(s: str):
             async with sem:
                 await asyncio.sleep(0.06)
                 try:
-                    return s, await asyncio.to_thread(
-                        get_trade_history, api_key, api_secret, s, None, None, 1000, 0
-                    )
+                    return s, await asyncio.to_thread(get_trade_history, api_key, api_secret, s, None, None, 1000, 0)
                 except Exception as exc:
                     logger.debug("Binance TR geçmiş işlem çekme hatası %s: %s", s, exc)
                     return s, []
+
         hist_results = await asyncio.gather(*(fetch_hist(s) for s in sym_need_hist))
         for s, h_trades in hist_results:
             hist_map[s] = h_trades
@@ -5871,10 +6770,9 @@ async def _compute_binance_trades_day(
             # 2026-12-01: gösterim günü (giriş günü) ile GÜNLÜK K/Z günü (satış günü) ayrıldı.
             if f.get("isBuyer"):
                 last_buy_ms = t_time
-                is_today = is_pnl_today = (start_ms <= t_time < end_ms)
+                is_today = is_pnl_today = start_ms <= t_time < end_ms
             else:
-                is_today, is_pnl_today = _day_pnl_attribution(
-                    t_time, last_buy_ms, start_ms, end_ms)
+                is_today, is_pnl_today = _day_pnl_attribution(t_time, last_buy_ms, start_ms, end_ms)
             if is_today:
                 summary["fills"] += 1
                 day_rows.append(f)
@@ -5895,12 +6793,14 @@ async def _compute_binance_trades_day(
                 summary["commission_try"] += comm_try
 
             if f.get("isBuyer"):
-                lots.append({
-                    "price": price,
-                    "price_try": price * rate_to_try,
-                    "qty": qty,
-                    "comm_try": comm_try,
-                })
+                lots.append(
+                    {
+                        "price": price,
+                        "price_try": price * rate_to_try,
+                        "qty": qty,
+                        "comm_try": comm_try,
+                    }
+                )
                 if is_today:
                     summary["buy_qty"] += qty
                     summary["buy_cost_try"] += qty * price * rate_to_try
@@ -5936,8 +6836,7 @@ async def _compute_binance_trades_day(
                 f["basis_price"] = round(basis_vwap_orig, 8)
                 f["realized_pnl_try"] = round(net_try, 2)
                 basis_total_try = basis_cost_try + basis_comm_try
-                f["realized_pnl_pct"] = (round(net_try / basis_total_try * 100, 4)
-                                         if basis_total_try > 0 else None)
+                f["realized_pnl_pct"] = round(net_try / basis_total_try * 100, 4) if basis_total_try > 0 else None
                 if is_today:
                     sym_basis_try += basis_total_try
                     summary["realized_pnl_try"] += net_try
@@ -5954,8 +6853,9 @@ async def _compute_binance_trades_day(
                 if is_today:
                     unmatched += 1
 
-        summary["realized_pnl_pct"] = (round(summary["realized_pnl_try"] / sym_basis_try * 100, 4)
-                                       if sym_basis_try > 0 else None)
+        summary["realized_pnl_pct"] = (
+            round(summary["realized_pnl_try"] / sym_basis_try * 100, 4) if sym_basis_try > 0 else None
+        )
         summary["buy_qty"] = round(summary["buy_qty"], 8)
         summary["buy_cost_try"] = round(summary["buy_cost_try"], 4)
         summary["sell_qty"] = round(summary["sell_qty"], 8)
@@ -5970,14 +6870,23 @@ async def _compute_binance_trades_day(
     # En yeni işlemler en üstte (azalan: önce en son alım/satım).
     rows = day_rows
     rows.sort(key=lambda t: (float(t.get("time") or 0), str(t.get("symbol") or "")), reverse=True)
-    payload = {"trades": rows, "count": len(rows),
-               "symbols_scanned": len(tasks), "assets": len(assets),
-               # Panel "yükleniyor…" yerine kısmi sonucu gösterebilsin.
-               "partial": bool(slow_symbols), "slow_symbols": slow_symbols[:5],
-               "symbol_summary": symbol_summary,
-               "daily": {"realized_pnl_try": round(daily_net, 2),
-                         "gross_pnl_try": round(daily_gross, 2),
-                         "wins": wins, "losses": losses, "unmatched": unmatched}}
+    payload = {
+        "trades": rows,
+        "count": len(rows),
+        "symbols_scanned": len(tasks),
+        "assets": len(assets),
+        # Panel "yükleniyor…" yerine kısmi sonucu gösterebilsin.
+        "partial": bool(slow_symbols),
+        "slow_symbols": slow_symbols[:5],
+        "symbol_summary": symbol_summary,
+        "daily": {
+            "realized_pnl_try": round(daily_net, 2),
+            "gross_pnl_try": round(daily_gross, 2),
+            "wins": wins,
+            "losses": losses,
+            "unmatched": unmatched,
+        },
+    }
     today_str = datetime.now(timezone(timedelta(hours=3))).strftime("%Y-%m-%d")
     cache_ttl = BINANCE_TRADES_TODAY_TTL if date == today_str else 3600.0
     _binance_day_trades_cache[(user_id, date)] = (now_ts + cache_ttl, payload)
@@ -5985,9 +6894,9 @@ async def _compute_binance_trades_day(
 
 
 @app.get("/api/binance/trades")
-async def binance_trades(request: Request, symbol: str = "",
-                         start_time: int = 0, end_time: int = 0,
-                         limit: int = 100, offset: int = 0):
+async def binance_trades(
+    request: Request, symbol: str = "", start_time: int = 0, end_time: int = 0, limit: int = 100, offset: int = 0
+):
     """Binance TR geçmiş işlemler (salt okunur, oturum açmış kullanıcı, pagination)."""
     _require_user(request)
     api_key, api_secret = await _decrypt_binance_creds(request)
@@ -5997,17 +6906,19 @@ async def binance_trades(request: Request, symbol: str = "",
     if not symbol:
         return {"trades": [], "symbol_required": True}
     try:
-        trades = await asyncio.to_thread(get_trade_history, api_key, api_secret, symbol.upper(),
-                                         start_time or None, end_time or None,
-                                         limit, offset)
+        trades = await asyncio.to_thread(
+            get_trade_history, api_key, api_secret, symbol.upper(), start_time or None, end_time or None, limit, offset
+        )
         return {"trades": trades, "count": len(trades)}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Binance TR işlem geçmişi alınamadı: {exc}")
+
 
 @app.get("/api/llm/learning")
 async def llm_learning():
     """Expose the descriptive closed-trade learning summary for audit/UI."""
     return build_learning_context(await database.get_trades(), limit=200)
+
 
 @app.get("/api/llm/entry-policy")
 async def llm_entry_policy():
@@ -6032,6 +6943,7 @@ async def llm_entry_policy():
         "entry_contract": "BUY_SIGNAL only; BUY_BLOCKED and LLM_REENTRY_BLOCKED are not trades",
     }
 
+
 @app.put("/api/llm/paper-trading")
 async def set_llm_paper_trading(payload: dict, request: Request):
     # Yetki denetimi: paper-trade anahtarlarını açmak/kapatmak yalnız YÖNETİCİ
@@ -6040,9 +6952,17 @@ async def set_llm_paper_trading(payload: dict, request: Request):
     enabled = bool(payload.get("enabled"))
     await database.set_llm_setting("llm_paper_trade_enabled", "1" if enabled else "0")
     actor, actor_role = _session_identity(request)
-    await log_user_action(actor, actor_role, "trade", "PAPER_TRADING_TOGGLE",
-                          target=actor, details={"setting": "llm_paper_trade_enabled", "enabled": enabled}, request=request)
+    await log_user_action(
+        actor,
+        actor_role,
+        "trade",
+        "PAPER_TRADING_TOGGLE",
+        target=actor,
+        details={"setting": "llm_paper_trade_enabled", "enabled": enabled},
+        request=request,
+    )
     return {"ok": True, "paper_trade_enabled": enabled, "real_trading": False}
+
 
 @app.put("/api/llm/auto-paper-trading")
 async def set_llm_auto_paper_trading(payload: dict, request: Request):
@@ -6051,9 +6971,21 @@ async def set_llm_auto_paper_trading(payload: dict, request: Request):
     enabled = bool(payload.get("enabled"))
     await database.set_llm_setting("llm_auto_paper_enabled", "1" if enabled else "0")
     actor, actor_role = _session_identity(request)
-    await log_user_action(actor, actor_role, "trade", "PAPER_TRADING_TOGGLE",
-                          target=actor, details={"setting": "llm_auto_paper_enabled", "enabled": enabled}, request=request)
-    return {"ok": True, "auto_paper_enabled": enabled, "trigger": "after_each_closed_position_or_10m_idle_with_balance_over_100_try", "paper_only": True}
+    await log_user_action(
+        actor,
+        actor_role,
+        "trade",
+        "PAPER_TRADING_TOGGLE",
+        target=actor,
+        details={"setting": "llm_auto_paper_enabled", "enabled": enabled},
+        request=request,
+    )
+    return {
+        "ok": True,
+        "auto_paper_enabled": enabled,
+        "trigger": "after_each_closed_position_or_10m_idle_with_balance_over_100_try",
+        "paper_only": True,
+    }
 
 
 @app.post("/api/llm/paper-trade")
@@ -6073,7 +7005,8 @@ async def llm_open_paper_trade(payload: dict, request: Request = None):
         if not str((payload or {}).get("source") or "").strip():
             raise HTTPException(
                 status_code=403,
-                detail="Yetkisiz paper giriş çağrısı reddedildi: oturum doğrulanmadan LLM paper işlem açılamaz")
+                detail="Yetkisiz paper giriş çağrısı reddedildi: oturum doğrulanmadan LLM paper işlem açılamaz",
+            )
     else:
         _require_admin(request)
     if (await database.get_llm_setting("llm_paper_trade_enabled", "0")) != "1":
@@ -6081,22 +7014,39 @@ async def llm_open_paper_trade(payload: dict, request: Request = None):
     # D-11: global kill-switch / günlük zarar limiti — yeni girişten ÖNCE kontrol.
     gate = await daily_loss_guard()
     if gate["halt"]:
-        raise HTTPException(status_code=403, detail={
-            "message": "Yeni giriş global risk kapısı ile durduruldu",
-            "reason": gate["reason"], "today_pnl": gate["today_pnl"],
-            "limit_try": gate["limit_try"], "paper_only": True})
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "message": "Yeni giriş global risk kapısı ile durduruldu",
+                "reason": gate["reason"],
+                "today_pnl": gate["today_pnl"],
+                "limit_try": gate["limit_try"],
+                "paper_only": True,
+            },
+        )
     symbol = str(payload.get("symbol", "")).replace("_", "").upper()
     candidates = []
     if not symbol:
-        scan = await scan_market_snapshots({"symbols": config.SYMBOLS, "timeframes": ["1m", "3m", "5m", "15m"], "limit": 5, "fresh": True})
+        scan = await scan_market_snapshots(
+            {"symbols": config.SYMBOLS, "timeframes": ["1m", "3m", "5m", "15m"], "limit": 5, "fresh": True}
+        )
         # scan_market_snapshots zaten bullish adayları deterministik eşik ve
         # trend filtresinden geçiriyor; burada ikinci, daha sert eşik adayları
         # gereksiz yere silip "aday yok" üretiyordu.
         candidates = list(scan.get("bullish_candidates", []))
         if not candidates:
-            top = [{"symbol": row.get("symbol"), "score": row.get("score"), "risks": row.get("risks", [])}
-                   for row in scan.get("ranked", [])[:5]]
-            raise HTTPException(status_code=409, detail={"message": "Paper işlem için bullish aday bulunamadı", "top_ranked": top, "action": "işlem açılmadı"})
+            top = [
+                {"symbol": row.get("symbol"), "score": row.get("score"), "risks": row.get("risks", [])}
+                for row in scan.get("ranked", [])[:5]
+            ]
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Paper işlem için bullish aday bulunamadı",
+                    "top_ranked": top,
+                    "action": "işlem açılmadı",
+                },
+            )
     else:
         candidates = [{"symbol": symbol, "score": None}]
     # Otomatik seçimde symbol başlangıçta boştur; geçerlilik kontrolü yalnızca
@@ -6120,23 +7070,38 @@ async def llm_open_paper_trade(payload: dict, request: Request = None):
         guard_reason = _llm_guard_block_reason(llm_guard)
         if guard_reason:
             blocked.append({"symbol": symbol, "reason": guard_reason})
-            await database.save_signal({
-                "symbol": symbol, "action": "BUY_BLOCKED", "price": None,
-                "reason": guard_reason, "strategy": "LLM_PAPER", "timestamp": time.time(),
-                "guard_revision": llm_guard.get("revision"),
-            })
+            await database.save_signal(
+                {
+                    "symbol": symbol,
+                    "action": "BUY_BLOCKED",
+                    "price": None,
+                    "reason": guard_reason,
+                    "strategy": "LLM_PAPER",
+                    "timestamp": time.time(),
+                    "guard_revision": llm_guard.get("revision"),
+                }
+            )
             continue
         if llm_guard and llm_guard.get("status") == "active":
             await database.upsert_llm_symbol_guard(
-                symbol, llm_guard.get("guard_type") or "cooldown", "expired",
-                llm_guard.get("blocked_until"), "cooldown_elapsed", llm_guard.get("evidence") or {},
+                symbol,
+                llm_guard.get("guard_type") or "cooldown",
+                "expired",
+                llm_guard.get("blocked_until"),
+                "cooldown_elapsed",
+                llm_guard.get("evidence") or {},
             )
         ticker = market.get_ticker(symbol)
         if not ticker or not ticker.get("last_price"):
             try:
                 price, ticker = await _fresh_public_price(symbol)
                 if price is not None:
-                    ticker = {"symbol": symbol, "last_price": price, "timestamp": time.time() * 1000, "source": (ticker or {}).get("source", "binance_tr_public_rest")}
+                    ticker = {
+                        "symbol": symbol,
+                        "last_price": price,
+                        "timestamp": time.time() * 1000,
+                        "source": (ticker or {}).get("source", "binance_tr_public_rest"),
+                    }
             except Exception as exc:
                 blocked.append({"symbol": symbol, "reason": f"price_unavailable:{exc}"})
         if not ticker or not ticker.get("last_price"):
@@ -6156,47 +7121,109 @@ async def llm_open_paper_trade(payload: dict, request: Request = None):
         if not gate_ok:
             reason = "llm_entry_quality_gate:" + ",".join(gate_reasons)
             blocked.append({"symbol": symbol, "reason": reason})
-            await database.save_signal({
-                "symbol": symbol, "action": "BUY_BLOCKED", "price": ticker["last_price"],
-                "reason": reason, "strategy": "LLM_PAPER", "timestamp": time.time(),
-                "entry_gate_evidence": {
-                    "reasons": gate_reasons,
-                    "outcome_profile": outcome_profile,
-                    "timeframes": {
-                        "5m": (entry_snapshot.get("trend") or {}).get("alignment") if isinstance(entry_snapshot, dict) else None,
-                        "15m": (higher_timeframes[0].get("trend") or {}).get("alignment") if len(higher_timeframes) > 0 else None,
-                        "1h": (higher_timeframes[1].get("trend") or {}).get("alignment") if len(higher_timeframes) > 1 else None,
+            await database.save_signal(
+                {
+                    "symbol": symbol,
+                    "action": "BUY_BLOCKED",
+                    "price": ticker["last_price"],
+                    "reason": reason,
+                    "strategy": "LLM_PAPER",
+                    "timestamp": time.time(),
+                    "entry_gate_evidence": {
+                        "reasons": gate_reasons,
+                        "outcome_profile": outcome_profile,
+                        "timeframes": {
+                            "5m": (entry_snapshot.get("trend") or {}).get("alignment")
+                            if isinstance(entry_snapshot, dict)
+                            else None,
+                            "15m": (higher_timeframes[0].get("trend") or {}).get("alignment")
+                            if len(higher_timeframes) > 0
+                            else None,
+                            "1h": (higher_timeframes[1].get("trend") or {}).get("alignment")
+                            if len(higher_timeframes) > 1
+                            else None,
+                        },
                     },
-                },
-            })
+                }
+            )
             continue
         llm_plan = payload.get("plan") or {}
+
         def _pct(value, fallback):
-            try: return max(0.001, min(float(value), 0.25))
-            except (TypeError, ValueError): return fallback
-        order_value = max(config.MIN_PARTIAL_ORDER_TRY, min(float(llm_plan.get("order_value_try", config.DEFAULT_ORDER_USDT)), max(config.MIN_PARTIAL_ORDER_TRY, await database.get_wallet_balance("TRY"))))
+            try:
+                return max(0.001, min(float(value), 0.25))
+            except (TypeError, ValueError):
+                return fallback
+
+        order_value = max(
+            config.MIN_PARTIAL_ORDER_TRY,
+            min(
+                float(llm_plan.get("order_value_try", config.DEFAULT_ORDER_USDT)),
+                max(config.MIN_PARTIAL_ORDER_TRY, await database.get_wallet_balance("TRY")),
+            ),
+        )
         stop_loss_pct = _pct(llm_plan.get("stop_loss_pct"), config.HARD_STOP_LOSS_PCT)
         take_profit_pct = _pct(llm_plan.get("take_profit_pct"), config.SPOT_PROFIT_TARGET_PCT)
         hold_seconds = max(60, min(int(llm_plan.get("max_hold_seconds", config.MAX_POSITION_HOLD_SEC)), 7 * 24 * 3600))
         eligible, eligibility = await analyzer.entry_liquidity_preflight(symbol, "LLM_PAPER", order_value)
         if not eligible:
-            blocked.append({"symbol": symbol, "reason": eligibility.get("reason", "entry_ineligible"), "eligibility": eligibility})
+            blocked.append(
+                {"symbol": symbol, "reason": eligibility.get("reason", "entry_ineligible"), "eligibility": eligibility}
+            )
             continue
-        signal = await analyzer.open_position(symbol, float(ticker["last_price"]), "LONG", "LLM_PAPER", order_value, stop_loss_pct, take_profit_pct, hold_seconds)
+        signal = await analyzer.open_position(
+            symbol,
+            float(ticker["last_price"]),
+            "LONG",
+            "LLM_PAPER",
+            order_value,
+            stop_loss_pct,
+            take_profit_pct,
+            hold_seconds,
+        )
         if signal and str(signal.get("action", "")).upper() == "BUY_SIGNAL":
             actor, actor_role = _session_identity(request)
-            await log_user_action(actor, actor_role, "trade", "PAPER_TRADE_OPEN",
-                                  target=symbol,
-                                  details={"strategy": "LLM_PAPER", "order_value_try": order_value,
-                                           "stop_loss_pct": stop_loss_pct, "take_profit_pct": take_profit_pct,
-                                           "trade_id": signal.get("trade_id")},
-                                  request=request)
+            await log_user_action(
+                actor,
+                actor_role,
+                "trade",
+                "PAPER_TRADE_OPEN",
+                target=symbol,
+                details={
+                    "strategy": "LLM_PAPER",
+                    "order_value_try": order_value,
+                    "stop_loss_pct": stop_loss_pct,
+                    "take_profit_pct": take_profit_pct,
+                    "trade_id": signal.get("trade_id"),
+                },
+                request=request,
+            )
             await ws_manager.broadcast({"type": "signal", "data": signal})
             # G-29: pozisyon açıldı → cüzdan önbelleği anında geçersiz kılınır.
             runtime_routes.invalidate_wallet_caches()
-            return {"ok": True, "paper_only": True, "real_trading": False, "signal": signal, "plan": {"order_value_try": order_value, "stop_loss_pct": stop_loss_pct, "take_profit_pct": take_profit_pct, "max_hold_seconds": hold_seconds}, "research_attempts": blocked}
+            return {
+                "ok": True,
+                "paper_only": True,
+                "real_trading": False,
+                "signal": signal,
+                "plan": {
+                    "order_value_try": order_value,
+                    "stop_loss_pct": stop_loss_pct,
+                    "take_profit_pct": take_profit_pct,
+                    "max_hold_seconds": hold_seconds,
+                },
+                "research_attempts": blocked,
+            }
         blocked.append({"symbol": symbol, "reason": (signal or {}).get("reason", "risk_or_position_limit")})
-    raise HTTPException(status_code=409, detail={"message": "Hiçbir aday paper işlem kurallarını geçemedi; işlem açılmadı", "blocked_candidates": blocked[:10], "retry_research": True})
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "message": "Hiçbir aday paper işlem kurallarını geçemedi; işlem açılmadı",
+            "blocked_candidates": blocked[:10],
+            "retry_research": True,
+        },
+    )
+
 
 @app.post("/api/llm/providers")
 async def add_llm_provider(request: Request, payload: dict):
@@ -6204,15 +7231,22 @@ async def add_llm_provider(request: Request, payload: dict):
     name = str(payload.get("name", "")).strip()
     base_url = str(payload.get("base_url", "")).strip()
     key = str(payload.get("api_key", "")).strip()
-    if not name: raise HTTPException(status_code=400, detail="Provider adı gerekli")
-    try: base_url = security._validate_provider_url_sync(base_url)
-    except ValueError as exc: raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not key: raise HTTPException(status_code=400, detail="API key gerekli")
+    if not name:
+        raise HTTPException(status_code=400, detail="Provider adı gerekli")
+    try:
+        base_url = security._validate_provider_url_sync(base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not key:
+        raise HTTPException(status_code=400, detail="API key gerekli")
     try:
         provider_id = await database.save_llm_provider(name, base_url, llm_analysis.encrypt_key(key))
         return {"ok": True, "provider_id": provider_id}
-    except RuntimeError as exc: raise HTTPException(status_code=503, detail=str(exc))
-    except Exception as exc: raise HTTPException(status_code=500, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
 
 @app.get("/api/ml/status")
 async def ml_status():
@@ -6220,9 +7254,12 @@ async def ml_status():
     latest = await database.get_latest_ml_model_artifact()
     if not latest:
         return {"status": "not_trained", "interval_hours": config.ML_TRAIN_INTERVAL_HOURS}
-    return {"status": latest.get("status"), "artifact": latest,
-            "interval_hours": config.ML_TRAIN_INTERVAL_HOURS,
-            "models_dir": config.ML_MODELS_DIR}
+    return {
+        "status": latest.get("status"),
+        "artifact": latest,
+        "interval_hours": config.ML_TRAIN_INTERVAL_HOURS,
+        "models_dir": config.ML_MODELS_DIR,
+    }
 
 
 @app.post("/api/ml/train")
@@ -6248,13 +7285,18 @@ async def ml_predict(symbol: str, horizon: int = 5):
     # Boş özellik sözlüğü modeli NaN'larla besler ve güvenilmez hedef üretir;
     # grafik tahminiyle aynı canlı özellik toplayıcıyı kullan (tek yol).
     from app.routers.chart_forecast import collect_forecast_features
+
     features = await collect_forecast_features(symbol)
     if not features:
-        return {"symbol": symbol.upper(), "horizon": horizon, "available": False,
-                "prediction": None, "reason": "güncel veri yok"}
+        return {
+            "symbol": symbol.upper(),
+            "horizon": horizon,
+            "available": False,
+            "prediction": None,
+            "reason": "güncel veri yok",
+        }
     target = ml_forecast.predict_target(symbol, features, horizon)
-    return {"symbol": symbol.upper(), "horizon": horizon, "available": target is not None,
-            "prediction": target}
+    return {"symbol": symbol.upper(), "horizon": horizon, "available": target is not None, "prediction": target}
 
 
 @app.post("/api/llm/models")
@@ -6263,73 +7305,126 @@ async def add_llm_model(request: Request, payload: dict):
     try:
         provider_id = int(payload["provider_id"])
         name = str(payload["name"]).strip()
-        if not name: raise ValueError("Model adı gerekli")
-        if provider_id <= 0: raise ValueError("Geçerli bir provider seçin")
+        if not name:
+            raise ValueError("Model adı gerekli")
+        if provider_id <= 0:
+            raise ValueError("Geçerli bir provider seçin")
         model_type = str(payload.get("model_type", "chat")).strip().lower()
-        if model_type not in ("chat", "embedding"): raise ValueError("Model tipi chat veya embedding olmalı")
+        if model_type not in ("chat", "embedding"):
+            raise ValueError("Model tipi chat veya embedding olmalı")
         dimensions = payload.get("dimensions")
         dimensions = int(dimensions) if dimensions not in (None, "") else None
-        if model_type == "embedding" and dimensions != 2048: raise ValueError("Bu deployment için embedding dimension 2048 olmalı")
-        return {"ok": True, "model_id": await database.save_llm_model(provider_id, name, float(payload.get("temperature", 0.2)), model_type, dimensions, payload.get("embedding_metric", "cosine"))}
-    except (KeyError, ValueError) as exc: raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc: raise HTTPException(status_code=500, detail=str(exc))
+        if model_type == "embedding" and dimensions != 2048:
+            raise ValueError("Bu deployment için embedding dimension 2048 olmalı")
+        return {
+            "ok": True,
+            "model_id": await database.save_llm_model(
+                provider_id,
+                name,
+                float(payload.get("temperature", 0.2)),
+                model_type,
+                dimensions,
+                payload.get("embedding_metric", "cosine"),
+            ),
+        }
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
 
 @app.post("/api/llm/skills")
 async def add_llm_skill(request: Request, payload: dict):
     _require_admin(request)
     name = str(payload.get("name", "")).strip()
     instructions = str(payload.get("instructions", "")).strip()
-    if not name or not instructions: raise HTTPException(status_code=400, detail="Uzmanlık adı ve talimatları gerekli")
-    try: return {"ok": True, "skill_id": await database.save_llm_skill(name, instructions)}
-    except Exception as exc: raise HTTPException(status_code=500, detail=str(exc))
+    if not name or not instructions:
+        raise HTTPException(status_code=400, detail="Uzmanlık adı ve talimatları gerekli")
+    try:
+        return {"ok": True, "skill_id": await database.save_llm_skill(name, instructions)}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
 
 @app.put("/api/llm/providers/{provider_id}")
 async def update_llm_provider(request: Request, provider_id: int, payload: dict):
     _require_admin(request)
-    name, base_url, key = str(payload.get("name", "")).strip(), str(payload.get("base_url", "")).strip(), str(payload.get("api_key", "")).strip()
-    if not name: raise HTTPException(status_code=400, detail="Provider adı gerekli")
-    try: base_url = security._validate_provider_url_sync(base_url)
-    except ValueError as exc: raise HTTPException(status_code=400, detail=str(exc)) from exc
-    try: await database.update_llm_provider(provider_id, name, base_url, llm_analysis.encrypt_key(key) if key else None); return {"ok": True}
-    except Exception as exc: raise HTTPException(status_code=500, detail=str(exc))
+    name, base_url, key = (
+        str(payload.get("name", "")).strip(),
+        str(payload.get("base_url", "")).strip(),
+        str(payload.get("api_key", "")).strip(),
+    )
+    if not name:
+        raise HTTPException(status_code=400, detail="Provider adı gerekli")
+    try:
+        base_url = security._validate_provider_url_sync(base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        await database.update_llm_provider(provider_id, name, base_url, llm_analysis.encrypt_key(key) if key else None)
+        return {"ok": True}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
 
 @app.delete("/api/llm/providers/{provider_id}")
 async def delete_llm_provider(request: Request, provider_id: int):
     _require_admin(request)
-    await database.delete_llm_provider(provider_id); return {"ok": True}
+    await database.delete_llm_provider(provider_id)
+    return {"ok": True}
+
 
 @app.put("/api/llm/models/{model_id}")
 async def update_llm_model(request: Request, model_id: int, payload: dict):
     _require_admin(request)
     name = str(payload.get("name", "")).strip()
-    if not name: raise HTTPException(status_code=400, detail="Model adı gerekli")
+    if not name:
+        raise HTTPException(status_code=400, detail="Model adı gerekli")
     model_type = payload.get("model_type")
     dimensions = payload.get("dimensions")
-    await database.update_llm_model(model_id, name, float(payload.get("temperature", 0.2)), model_type, int(dimensions) if dimensions not in (None, "") else None, payload.get("embedding_metric")); return {"ok": True}
+    await database.update_llm_model(
+        model_id,
+        name,
+        float(payload.get("temperature", 0.2)),
+        model_type,
+        int(dimensions) if dimensions not in (None, "") else None,
+        payload.get("embedding_metric"),
+    )
+    return {"ok": True}
+
 
 @app.delete("/api/llm/models/{model_id}")
 async def delete_llm_model(request: Request, model_id: int):
     _require_admin(request)
-    await database.delete_llm_model(model_id); return {"ok": True}
+    await database.delete_llm_model(model_id)
+    return {"ok": True}
+
 
 @app.put("/api/llm/skills/{skill_id}")
 async def update_llm_skill(request: Request, skill_id: int, payload: dict):
     _require_admin(request)
     name, instructions = str(payload.get("name", "")).strip(), str(payload.get("instructions", "")).strip()
-    if not name or not instructions: raise HTTPException(status_code=400, detail="Uzmanlık adı ve talimatları gerekli")
-    await database.update_llm_skill(skill_id, name, instructions); return {"ok": True}
+    if not name or not instructions:
+        raise HTTPException(status_code=400, detail="Uzmanlık adı ve talimatları gerekli")
+    await database.update_llm_skill(skill_id, name, instructions)
+    return {"ok": True}
+
 
 @app.delete("/api/llm/skills/{skill_id}")
 async def delete_llm_skill(request: Request, skill_id: int):
     _require_admin(request)
-    await database.delete_llm_skill(skill_id); return {"ok": True}
+    await database.delete_llm_skill(skill_id)
+    return {"ok": True}
+
 
 @app.put("/api/llm/active")
 async def activate_llm(request: Request, payload: dict):
     _require_admin(request)
     await database.set_llm_setting("llm_enabled", "1" if payload.get("enabled") else "0")
-    if payload.get("model_id") is not None: await database.set_llm_setting("active_model_id", payload["model_id"])
+    if payload.get("model_id") is not None:
+        await database.set_llm_setting("active_model_id", payload["model_id"])
     return {"ok": True}
+
 
 @app.post("/api/llm/test")
 async def test_llm(payload: dict = None, request: Request = None):
@@ -6340,6 +7435,7 @@ async def test_llm(payload: dict = None, request: Request = None):
     result = await llm_analysis.analyze({"test": True, "message": "Return exactly: CONNECTION_OK"})
     return result
 
+
 @app.post("/api/llm/embedding/test")
 async def test_embedding(payload: dict = None, request: Request = None):
     # G-18: uzak/ücretli embedding çağrısı → admin kapısı + hız sınırı.
@@ -6349,6 +7445,7 @@ async def test_embedding(payload: dict = None, request: Request = None):
     body = payload or {}
     text = str(body.get("text", "embedding bağlantı testi"))[:4000]
     return await llm_analysis.embedding(text, body.get("model_id"))
+
 
 @app.post("/api/market-snapshot-scan")
 async def market_snapshot_scan(payload: dict = None, request: Request = None):
@@ -6361,18 +7458,22 @@ async def market_snapshot_scan(payload: dict = None, request: Request = None):
         raise HTTPException(status_code=429, detail="Piyasa taraması çok sık çağrıldı; lütfen bekleyin")
     return await scan_market_snapshots(payload or {})
 
+
 @app.get("/api/market-snapshot/{symbol}/deep")
 async def market_snapshot_deep(symbol: str, timeframe: str = "5m"):
     """Tek sembol için LLM'e sunulacak güncel derin snapshot'ı döndürür."""
     return await deep_analyze_symbol({"symbol": symbol, "timeframe": timeframe})
 
+
 @app.get("/api/market-snapshot/upside-candidates")
 async def market_snapshot_upside_candidates(limit: int = 10):
     return await detect_15m_upside_candidates({"limit": limit})
 
+
 @app.get("/api/market-snapshot/upside-candidates-5m")
 async def market_snapshot_upside_candidates_5m(limit: int = 10):
     return await detect_5m_upside_candidates({"limit": limit})
+
 
 @app.post("/api/positions/{symbol}/close")
 async def close_position_manual(symbol: str, request: Request):
@@ -6385,11 +7486,15 @@ async def close_position_manual(symbol: str, request: Request):
     if not sig:
         return {"ok": False, "message": f"{symbol} için açık pozisyon yok"}
     actor, actor_role = _session_identity(request)
-    await log_user_action(actor, actor_role, "trade", "POSITION_CLOSE_MANUAL",
-                          target=symbol,
-                          details={"reason": "manual_close", "price": price,
-                                   "trade_id": sig.get("trade_id")},
-                          request=request)
+    await log_user_action(
+        actor,
+        actor_role,
+        "trade",
+        "POSITION_CLOSE_MANUAL",
+        target=symbol,
+        details={"reason": "manual_close", "price": price, "trade_id": sig.get("trade_id")},
+        request=request,
+    )
     await ws_manager.broadcast({"type": "signal", "data": sig})
     # G-29: manuel kapanış sonrası cüzdan/realized PnL önbelleği anında tazelenir.
     runtime_routes.invalidate_wallet_caches()
@@ -6397,11 +7502,16 @@ async def close_position_manual(symbol: str, request: Request):
         _start_background(llm_replenish_after_close, "llm-replenish-after-close", single_pass=True)
     return {"ok": True, "message": f"{symbol} kapatıldı @ {price:.2f}", "signal": sig}
 
+
 @app.get("/api/trades")
 async def get_trades(limit: int = 100, offset: int = 0, symbol: str = "", strategy: str = ""):
     """Kapanan pozisyonların işlem geçmişi."""
-    return {"trades": await database.get_trades(limit, offset, symbol or None, strategy or None),
-            "total": await database.get_trade_count(symbol or None, strategy or None), "limit": limit, "offset": offset}
+    return {
+        "trades": await database.get_trades(limit, offset, symbol or None, strategy or None),
+        "total": await database.get_trade_count(symbol or None, strategy or None),
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @app.get("/api/portfolio/summary")
@@ -6423,8 +7533,12 @@ async def portfolio_summary():
 @app.get("/api/portfolio/equity-curve")
 async def portfolio_equity_curve():
     """Kapanan paper işlemlerden equity eğrisi + kâr kalitesi metrikleri (salt-okunur)."""
-    return {"ok": True, "curve": await database.get_portfolio_equity_curve(),
-            "generated_at": time.time(), "paper_only": True}
+    return {
+        "ok": True,
+        "curve": await database.get_portfolio_equity_curve(),
+        "generated_at": time.time(),
+        "paper_only": True,
+    }
 
 
 @app.get("/api/chart/{symbol}/timeframe-trends")
@@ -6444,21 +7558,31 @@ async def chart_timeframe_trends(symbol: str):
             rows.append({"timeframe": timeframe, "alignment": "unknown", "data_ready": False})
             continue
         snapshot = calculate_snapshot(
-            sym, price or float(closes[-1]), {timeframe: history, "1d": daily}, flow,
-            market.ticker_24h.get(sym, 0), config.DEFAULT_ORDER_USDT, timeframe,
+            sym,
+            price or float(closes[-1]),
+            {timeframe: history, "1d": daily},
+            flow,
+            market.ticker_24h.get(sym, 0),
+            config.DEFAULT_ORDER_USDT,
+            timeframe,
         )
         alignment = str((snapshot.get("trend") or {}).get("alignment") or "unknown")
-        rows.append({
-            "timeframe": timeframe,
-            "alignment": alignment if alignment in {"bullish", "bearish", "mixed"} else "unknown",
-            "data_ready": bool(snapshot.get("data_ready")),
-            "closed_at_ms": int(history.get("last_closed_at_ms") or 0),
-        })
+        rows.append(
+            {
+                "timeframe": timeframe,
+                "alignment": alignment if alignment in {"bullish", "bearish", "mixed"} else "unknown",
+                "data_ready": bool(snapshot.get("data_ready")),
+                "closed_at_ms": int(history.get("last_closed_at_ms") or 0),
+            }
+        )
     return {"symbol": sym, "timeframes": rows, "generated_at": time.time(), "candle_policy": "completed_only"}
+
 
 def _require_postgres_target() -> str:
     if os.getenv("DB_BACKEND", "postgres").lower() != "postgres":
-        raise HTTPException(status_code=503, detail="Sistem yalnızca PostgreSQL kullanmalıdır; DB_BACKEND=postgres yapın")
+        raise HTTPException(
+            status_code=503, detail="Sistem yalnızca PostgreSQL kullanmalıdır; DB_BACKEND=postgres yapın"
+        )
     database_url = os.getenv("DATABASE_URL", "").strip()
     if not database_url:
         raise HTTPException(status_code=503, detail="DATABASE_URL tanımlı değil")
@@ -6489,22 +7613,36 @@ async def _create_postgres_backup():
     # `locked()` kontrolü ile `acquire()` arasında `await` YOKTUR: tek olay
     # döngüsünde bu ikili atomiktir, yarış penceresi kalmaz.
     if _backup_restore_lock.locked():
-        raise HTTPException(status_code=409, detail="Şu anda bir yedek alma/geri yükleme işlemi sürüyor; bitince tekrar deneyin")
+        raise HTTPException(
+            status_code=409, detail="Şu anda bir yedek alma/geri yükleme işlemi sürüyor; bitince tekrar deneyin"
+        )
     await _backup_restore_lock.acquire()
     try:
-        headers={"X-Backup-Format": "postgresql-custom", "X-Backup-Verified": "PGDMP"}
-        headers["Content-Disposition"] = f'attachment; filename="scalperagent-postgres-{time.strftime("%Y%m%d-%H%M%S")}.dump"'
+        headers = {"X-Backup-Format": "postgresql-custom", "X-Backup-Verified": "PGDMP"}
+        headers["Content-Disposition"] = (
+            f'attachment; filename="scalperagent-postgres-{time.strftime("%Y%m%d-%H%M%S")}.dump"'
+        )
         try:
             proc = await asyncio.create_subprocess_exec(
-                "pg_dump", "--format=custom", "--no-owner", "--no-acl", database_url,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                "pg_dump",
+                "--format=custom",
+                "--no-owner",
+                "--no-acl",
+                database_url,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
         except FileNotFoundError as exc:
-            raise HTTPException(status_code=503, detail="PostgreSQL yedek aracı pg_dump backend imajında kurulu değil") from exc
+            raise HTTPException(
+                status_code=503, detail="PostgreSQL yedek aracı pg_dump backend imajında kurulu değil"
+            ) from exc
         first = await proc.stdout.read(5)
         if first != b"PGDMP":
             proc.kill()
             stderr = (await proc.stderr.read() or b"")[-2000:].decode("utf-8", "replace")
-            raise HTTPException(status_code=502, detail=stderr or "pg_dump geçerli PostgreSQL custom-format çıktısı üretmedi")
+            raise HTTPException(
+                status_code=502, detail=stderr or "pg_dump geçerli PostgreSQL custom-format çıktısı üretmedi"
+            )
     except BaseException:
         # pg_dump başlatılamadı / doğrulama düştü → kilidi bırak, aksi halde
         # kalıcı olarak kilitli kalır ve sonraki yedek/geri-yükleme 409 alır.
@@ -6549,82 +7687,141 @@ async def download_postgres_backup(request: Request = None):
     stream, headers = await _create_postgres_backup()
     return StreamingResponse(stream, media_type="application/octet-stream", headers=headers)
 
+
 @app.post("/api/postgres/restore")
 async def restore_postgres_backup(payload: dict = None, request: Request = None):
     admin = _require_admin(request)
-    body = payload or {}; raw_path = str(body.get("path", ""))
-    if body.get("confirmation") != "RESTORE_POSTGRES": raise HTTPException(status_code=400, detail="RESTORE_POSTGRES onayı gerekli")
-    if not os.getenv("DATABASE_URL"): raise HTTPException(status_code=400, detail="DATABASE_URL gerekli")
+    body = payload or {}
+    raw_path = str(body.get("path", ""))
+    if body.get("confirmation") != "RESTORE_POSTGRES":
+        raise HTTPException(status_code=400, detail="RESTORE_POSTGRES onayı gerekli")
+    if not os.getenv("DATABASE_URL"):
+        raise HTTPException(status_code=400, detail="DATABASE_URL gerekli")
     # Only dumps this backend created may be restored: an arbitrary client
     # path combined with --clean would wipe the live schema from any file.
     path = os.path.abspath(raw_path)
     backup_dir = os.path.abspath(tempfile.gettempdir()) + os.sep
-    if not path.startswith(backup_dir) or not os.path.basename(path).startswith("scalper-postgres-") or not path.endswith(".dump"):
-        raise HTTPException(status_code=400, detail="Yalnızca sunucu tarafından üretilen scalper-postgres-*.dump yedekleri geri yüklenebilir")
-    if not os.path.isfile(path): raise HTTPException(status_code=404, detail="Belirtilen yedek dosyası bulunamadı")
+    if (
+        not path.startswith(backup_dir)
+        or not os.path.basename(path).startswith("scalper-postgres-")
+        or not path.endswith(".dump")
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Yalnızca sunucu tarafından üretilen scalper-postgres-*.dump yedekleri geri yüklenebilir",
+        )
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Belirtilen yedek dosyası bulunamadı")
     # DENETİM (2026-10-07): aynı `_backup_restore_lock` — geri yükleme şemayı
     # `--clean` ile düşürdüğü için, aynı anda süren bir `pg_dump` ile ASLA
     # çakışmamalı. Doğrulama + geri yükleme boyunca kilit tutulur; `finally`
     # her çıkışta (hata/iptal dahil) bırakır, aksi halde kilit kalıcı takılırdı.
     if _backup_restore_lock.locked():
-        raise HTTPException(status_code=409, detail="Şu anda bir yedek alma/geri yükleme işlemi sürüyor; bitince tekrar deneyin")
+        raise HTTPException(
+            status_code=409, detail="Şu anda bir yedek alma/geri yükleme işlemi sürüyor; bitince tekrar deneyin"
+        )
     await _backup_restore_lock.acquire()
     try:
         try:
             with open(path, "rb") as backup_file:
                 if backup_file.read(5) != b"PGDMP":
-                    raise HTTPException(status_code=400, detail="Dosya geçerli bir PostgreSQL custom-format yedeği değil")
-            validation = await asyncio.to_thread(subprocess.run, ["pg_restore", "--list", path], capture_output=True, text=True, timeout=120)
+                    raise HTTPException(
+                        status_code=400, detail="Dosya geçerli bir PostgreSQL custom-format yedeği değil"
+                    )
+            validation = await asyncio.to_thread(
+                subprocess.run, ["pg_restore", "--list", path], capture_output=True, text=True, timeout=120
+            )
         except HTTPException:
             raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Yedek doğrulanamadı: {exc}") from exc
         if validation.returncode != 0:
-            raise HTTPException(status_code=400, detail=validation.stderr[-2000:] or "Yedek dosyası pg_restore --list doğrulamasından geçemedi")
-        result = await asyncio.to_thread(subprocess.run, ["pg_restore", "--clean", "--if-exists", "--no-owner", "--dbname", os.environ["DATABASE_URL"], path], capture_output=True, text=True, timeout=1200)
-        if result.returncode != 0: raise HTTPException(status_code=502, detail=result.stderr[-3000:] or "pg_restore başarısız")
-        await log_user_action(admin.get("username"), admin.get("role"), "admin", "POSTGRES_RESTORE",
-                              target="postgres", details={"path": os.path.basename(path)}, request=request)
+            raise HTTPException(
+                status_code=400,
+                detail=validation.stderr[-2000:] or "Yedek dosyası pg_restore --list doğrulamasından geçemedi",
+            )
+        result = await asyncio.to_thread(
+            subprocess.run,
+            ["pg_restore", "--clean", "--if-exists", "--no-owner", "--dbname", os.environ["DATABASE_URL"], path],
+            capture_output=True,
+            text=True,
+            timeout=1200,
+        )
+        if result.returncode != 0:
+            raise HTTPException(status_code=502, detail=result.stderr[-3000:] or "pg_restore başarısız")
+        await log_user_action(
+            admin.get("username"),
+            admin.get("role"),
+            "admin",
+            "POSTGRES_RESTORE",
+            target="postgres",
+            details={"path": os.path.basename(path)},
+            request=request,
+        )
         return {"ok": True, "message": "PostgreSQL backup geri yüklendi; backend yeniden başlatılması önerilir"}
     finally:
         _backup_restore_lock.release()
 
+
 @app.post("/api/memory/reset")
 async def reset_memory(request: Request = None):
     _require_admin(request)
-    if not _pg_pool: raise HTTPException(status_code=503, detail="PostgreSQL memory backend aktif değil")
+    if not _pg_pool:
+        raise HTTPException(status_code=503, detail="PostgreSQL memory backend aktif değil")
     async with _pg_pool.acquire() as conn:
         await conn.execute("TRUNCATE memory_retrieval_logs, memory_embeddings, memory_documents RESTART IDENTITY")
-    embedding_worker.stats.update({"queued":0,"processed":0,"failed":0,"last_error":None,"last_processed_at":None})
+    embedding_worker.stats.update(
+        {"queued": 0, "processed": 0, "failed": 0, "last_error": None, "last_processed_at": None}
+    )
     return {"ok": True, "message": "LLM memory kayıtları sıfırlandı; paper-trading kayıtları korunuyor"}
+
 
 @app.get("/api/llm/agent-traces")
 async def get_agent_traces(limit: int = 50):
-    if not _pg_pool: return {"enabled": False, "traces": []}
+    if not _pg_pool:
+        return {"enabled": False, "traces": []}
     async with _pg_pool.acquire() as conn:
-        rows = await conn.fetch("""SELECT trace_id,session_id,intent,status,started_at,completed_at
-            FROM agent_traces ORDER BY started_at DESC LIMIT $1""", max(1, min(int(limit), 200)))
+        rows = await conn.fetch(
+            """SELECT trace_id,session_id,intent,status,started_at,completed_at
+            FROM agent_traces ORDER BY started_at DESC LIMIT $1""",
+            max(1, min(int(limit), 200)),
+        )
     return {"enabled": True, "traces": [dict(row) for row in rows]}
+
 
 @app.get("/api/llm/evaluations")
 async def get_agent_evaluations(limit: int = 100):
-    if not _pg_pool: return {"enabled": False, "evaluations": []}
+    if not _pg_pool:
+        return {"enabled": False, "evaluations": []}
     async with _pg_pool.acquire() as conn:
-        rows = await conn.fetch("""SELECT id,trace_id,evaluator_type,score,passed,failure_category,explanation,created_at
-            FROM agent_evaluations ORDER BY created_at DESC LIMIT $1""", max(1, min(int(limit), 500)))
+        rows = await conn.fetch(
+            """SELECT id,trace_id,evaluator_type,score,passed,failure_category,explanation,created_at
+            FROM agent_evaluations ORDER BY created_at DESC LIMIT $1""",
+            max(1, min(int(limit), 500)),
+        )
     return {"enabled": True, "evaluations": [dict(row) for row in rows]}
+
 
 @app.get("/api/llm/instincts")
 async def get_agent_instincts(status: str = "", limit: int = 100):
-    if not _pg_pool: return {"enabled": False, "instincts": []}
+    if not _pg_pool:
+        return {"enabled": False, "instincts": []}
     async with _pg_pool.acquire() as conn:
         if status:
-            rows = await conn.fetch("""SELECT * FROM trading_instincts WHERE status=$1
-                ORDER BY confidence DESC,last_seen_at DESC LIMIT $2""", status, max(1, min(int(limit), 500)))
+            rows = await conn.fetch(
+                """SELECT * FROM trading_instincts WHERE status=$1
+                ORDER BY confidence DESC,last_seen_at DESC LIMIT $2""",
+                status,
+                max(1, min(int(limit), 500)),
+            )
         else:
-            rows = await conn.fetch("""SELECT * FROM trading_instincts
-                ORDER BY confidence DESC,last_seen_at DESC LIMIT $1""", max(1, min(int(limit), 500)))
+            rows = await conn.fetch(
+                """SELECT * FROM trading_instincts
+                ORDER BY confidence DESC,last_seen_at DESC LIMIT $1""",
+                max(1, min(int(limit), 500)),
+            )
     return {"enabled": True, "instincts": [dict(row) for row in rows]}
+
 
 _GOLDEN_CASES_PATH = os.path.join(os.path.dirname(__file__), "..", "evals", "golden_cases.json")
 
@@ -6655,17 +7852,22 @@ async def get_agent_eval_cases():
     try:
         return {"cases": await _load_golden_cases()}
     except Exception as exc:
-        logger.error("golden eval vakaları okunamadı (%s): %s:%s",
-                     os.path.basename(_GOLDEN_CASES_PATH), type(exc).__name__, exc,
-                     exc_info=True)
-        return JSONResponse(status_code=500,
-                            content={"ok": False, "error_code": "eval_cases_unavailable", "cases": []})
+        logger.error(
+            "golden eval vakaları okunamadı (%s): %s:%s",
+            os.path.basename(_GOLDEN_CASES_PATH),
+            type(exc).__name__,
+            exc,
+            exc_info=True,
+        )
+        return JSONResponse(status_code=500, content={"ok": False, "error_code": "eval_cases_unavailable", "cases": []})
+
 
 @app.post("/api/llm/evals/run")
 async def run_agent_golden_evals(payload: dict = None, request: Request = None):
     _require_admin(request)
     """Run the versioned golden cases against the configured LLM and persist results."""
-    if not _pg_pool: raise HTTPException(status_code=503, detail="PostgreSQL eval backend aktif değil")
+    if not _pg_pool:
+        raise HTTPException(status_code=503, detail="PostgreSQL eval backend aktif değil")
     # DENETİM (2026-09-26): HTTP uç fonksiyonu DEĞİL, saf dosya-okuma
     # yardımcısı çağrılır. Önceden `await get_agent_eval_cases()` bir
     # `JSONResponse` döndüğünde `.get(...)` AttributeError fırlatıyordu;
@@ -6679,51 +7881,122 @@ async def run_agent_golden_evals(payload: dict = None, request: Request = None):
     attempts = max(1, min(int((payload or {}).get("attempts", 1)), 3))
     results = []
     for case in cases:
-            if requested and case.get("case_key") not in requested: continue
-            async with _pg_pool.acquire() as conn:
-                case_row = await conn.fetchrow("""INSERT INTO agent_eval_cases(case_key,category,input,expected)
+        if requested and case.get("case_key") not in requested:
+            continue
+        async with _pg_pool.acquire() as conn:
+            case_row = await conn.fetchrow(
+                """INSERT INTO agent_eval_cases(case_key,category,input,expected)
                     VALUES($1,$2,$3::jsonb,$4::jsonb)
                     ON CONFLICT(case_key) DO UPDATE SET category=EXCLUDED.category,input=EXCLUDED.input,expected=EXCLUDED.expected
-                    RETURNING id""", case["case_key"], case["category"], json.dumps(case["input"], ensure_ascii=False), json.dumps(case.get("expected", {}), ensure_ascii=False))
-            for attempt in range(1, attempts + 1):
-                trace_id = new_trace_id(f"eval-{case['case_key']}")
-                await start_trace(_pg_pool, trace_id=trace_id, session_id=f"eval:{case['case_key']}", intent=case["case_key"], metadata={"golden": True})
-                result = await llm_analysis.chat({"type":"golden_eval", "case":case["case_key"], "expected":case.get("expected", {}), "data_policy":"Paper-only; do not invent live data."}, case["input"].get("messages", []), [], None)
-                evaluation = evaluate_output(result.get("text"), intent=case["case_key"], expected=case.get("expected", {}))
-                passed = bool(evaluation.get("passed")) and result.get("status") == "ok"
-                trajectory = {"checked": False, "reason": "Golden runner buffered response pathında araç çağrısı devre dışı"}
-                details = {"response": result.get("text"), "evaluation": evaluation, "trajectory": trajectory, "model": result.get("model")}
-                async with _pg_pool.acquire() as conn:
-                    await conn.execute("""INSERT INTO agent_eval_runs(case_id,trace_id,attempt_no,passed,score,details)
-                        VALUES($1,$2,$3,$4,$5,$6::jsonb)""", int(case_row["id"]), trace_id, attempt, passed, evaluation.get("score"), json.dumps(details, ensure_ascii=False, default=str))
-                await save_evaluation(_pg_pool, trace_id, {**evaluation, "passed": passed}, evaluator_type="golden_deterministic")
-                await finish_trace(_pg_pool, trace_id, "completed" if passed else "failed")
-                results.append({"case_key":case["case_key"],"attempt":attempt,"passed":passed,"score":evaluation.get("score"),"trace_id":trace_id,"trajectory":trajectory})
+                    RETURNING id""",
+                case["case_key"],
+                case["category"],
+                json.dumps(case["input"], ensure_ascii=False),
+                json.dumps(case.get("expected", {}), ensure_ascii=False),
+            )
+        for attempt in range(1, attempts + 1):
+            trace_id = new_trace_id(f"eval-{case['case_key']}")
+            await start_trace(
+                _pg_pool,
+                trace_id=trace_id,
+                session_id=f"eval:{case['case_key']}",
+                intent=case["case_key"],
+                metadata={"golden": True},
+            )
+            result = await llm_analysis.chat(
+                {
+                    "type": "golden_eval",
+                    "case": case["case_key"],
+                    "expected": case.get("expected", {}),
+                    "data_policy": "Paper-only; do not invent live data.",
+                },
+                case["input"].get("messages", []),
+                [],
+                None,
+            )
+            evaluation = evaluate_output(result.get("text"), intent=case["case_key"], expected=case.get("expected", {}))
+            passed = bool(evaluation.get("passed")) and result.get("status") == "ok"
+            trajectory = {
+                "checked": False,
+                "reason": "Golden runner buffered response pathında araç çağrısı devre dışı",
+            }
+            details = {
+                "response": result.get("text"),
+                "evaluation": evaluation,
+                "trajectory": trajectory,
+                "model": result.get("model"),
+            }
+            async with _pg_pool.acquire() as conn:
+                await conn.execute(
+                    """INSERT INTO agent_eval_runs(case_id,trace_id,attempt_no,passed,score,details)
+                        VALUES($1,$2,$3,$4,$5,$6::jsonb)""",
+                    int(case_row["id"]),
+                    trace_id,
+                    attempt,
+                    passed,
+                    evaluation.get("score"),
+                    json.dumps(details, ensure_ascii=False, default=str),
+                )
+            await save_evaluation(
+                _pg_pool, trace_id, {**evaluation, "passed": passed}, evaluator_type="golden_deterministic"
+            )
+            await finish_trace(_pg_pool, trace_id, "completed" if passed else "failed")
+            results.append(
+                {
+                    "case_key": case["case_key"],
+                    "attempt": attempt,
+                    "passed": passed,
+                    "score": evaluation.get("score"),
+                    "trace_id": trace_id,
+                    "trajectory": trajectory,
+                }
+            )
     aggregates = []
     for case_key in sorted({item["case_key"] for item in results}):
         items = [item for item in results if item["case_key"] == case_key]
         pass_count = sum(1 for item in items if item["passed"])
         k = len(items)
-        aggregates.append({"case_key": case_key, "k": k, "pass_at_k": pass_count > 0, "pass_all_k": pass_count == k,
-                           "pass_rate": round(pass_count / k, 4) if k else 0.0})
-    return {"ok": True, "total": len(results), "passed": sum(1 for item in results if item["passed"]),
-            "pass_at_k": sum(1 for item in aggregates if item["pass_at_k"]),
-            "pass_all_k": sum(1 for item in aggregates if item["pass_all_k"]),
-            "aggregates": aggregates, "results": results}
+        aggregates.append(
+            {
+                "case_key": case_key,
+                "k": k,
+                "pass_at_k": pass_count > 0,
+                "pass_all_k": pass_count == k,
+                "pass_rate": round(pass_count / k, 4) if k else 0.0,
+            }
+        )
+    return {
+        "ok": True,
+        "total": len(results),
+        "passed": sum(1 for item in results if item["passed"]),
+        "pass_at_k": sum(1 for item in aggregates if item["pass_at_k"]),
+        "pass_all_k": sum(1 for item in aggregates if item["pass_all_k"]),
+        "aggregates": aggregates,
+        "results": results,
+    }
+
 
 @app.put("/api/llm/instincts/{instinct_id}/approve")
 async def approve_agent_instinct(instinct_id: int):
-    if not _pg_pool: raise HTTPException(status_code=503, detail="PostgreSQL learning backend aktif değil")
+    if not _pg_pool:
+        raise HTTPException(status_code=503, detail="PostgreSQL learning backend aktif değil")
     async with _pg_pool.acquire() as conn:
-        row = await conn.fetchrow("""UPDATE trading_instincts SET status='approved',approved_at=now()
-            WHERE id=$1 RETURNING id,instinct_key,status,confidence""", int(instinct_id))
-    if not row: raise HTTPException(status_code=404, detail="Instinct bulunamadı")
+        row = await conn.fetchrow(
+            """UPDATE trading_instincts SET status='approved',approved_at=now()
+            WHERE id=$1 RETURNING id,instinct_key,status,confidence""",
+            int(instinct_id),
+        )
+    if not row:
+        raise HTTPException(status_code=404, detail="Instinct bulunamadı")
     return {"ok": True, "instinct": dict(row)}
+
 
 @app.post("/api/llm/instincts/promote")
 async def promote_agent_instincts(payload: dict = None):
-    if not _pg_pool: raise HTTPException(status_code=503, detail="PostgreSQL learning backend aktif değil")
+    if not _pg_pool:
+        raise HTTPException(status_code=503, detail="PostgreSQL learning backend aktif değil")
     return await promote_validated_instincts(_pg_pool, dry_run=not bool((payload or {}).get("apply")))
+
 
 @app.get("/api/risk/summary")
 async def risk_summary():
@@ -6735,28 +8008,39 @@ async def risk_summary():
     commission = sum(float(t.get("commission") or 0.0) for t in trades)
     losses = 0
     for trade in trades:
-        if float(trade.get("pnl") or 0.0) < 0: losses += 1
-        else: break
+        if float(trade.get("pnl") or 0.0) < 0:
+            losses += 1
+        else:
+            break
     today_start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
     today_pnl = sum(float(t.get("pnl") or 0.0) for t in trades if float(t.get("exit_time") or 0) >= today_start)
     # D-11: günlük zarar limiti + global kill-switch durumu raporda görünür.
     gate = await daily_loss_guard()
-    return {"open_positions": len(positions), "realized_pnl": realized, "today_pnl": today_pnl,
-            "commission": commission, "consecutive_losses": losses, "max_positions": config.MAX_OPEN_POSITIONS,
-            "scan_limit": _RISK_TRADES_LIMIT,
-            "global_gate": {"halt": gate["halt"], "reason": gate["reason"],
-                            "limit_try": gate["limit_try"]},
-            "risk_flags": {"consecutive_loss_streak": losses >= 3, "daily_loss": today_pnl < 0,
-                           "daily_loss_limit_hit": gate["halt"] and gate["reason"] == "daily_loss_limit",
-                           "global_kill_switch": gate["halt"] and gate["reason"] == "global_kill_switch"}}
+    return {
+        "open_positions": len(positions),
+        "realized_pnl": realized,
+        "today_pnl": today_pnl,
+        "commission": commission,
+        "consecutive_losses": losses,
+        "max_positions": config.MAX_OPEN_POSITIONS,
+        "scan_limit": _RISK_TRADES_LIMIT,
+        "global_gate": {"halt": gate["halt"], "reason": gate["reason"], "limit_try": gate["limit_try"]},
+        "risk_flags": {
+            "consecutive_loss_streak": losses >= 3,
+            "daily_loss": today_pnl < 0,
+            "daily_loss_limit_hit": gate["halt"] and gate["reason"] == "daily_loss_limit",
+            "global_kill_switch": gate["halt"] and gate["reason"] == "global_kill_switch",
+        },
+    }
+
 
 # ---------------------------------------------------------------------------
 # D-11 (2026-09-12) — global günlük zarar limiti + global kill-switch (main yarısı)
 # config.py varsayılanları başka bir iş akışında değiştirildi; bu yarı yalnız
 # DB ayarı + açılışta kontrol + durum uçlarını ekler (config.py'ye dokunulmaz).
 # ---------------------------------------------------------------------------
-_DAILY_LOSS_LIMIT_KEY = "daily_loss_limit_pct"   # yüzde (başlangıç bakiyesine göre), 0 = kapalı
-_GLOBAL_HALT_KEY = "global_trading_halt"         # "1" = tüm yeni paper girişleri durur
+_DAILY_LOSS_LIMIT_KEY = "daily_loss_limit_pct"  # yüzde (başlangıç bakiyesine göre), 0 = kapalı
+_GLOBAL_HALT_KEY = "global_trading_halt"  # "1" = tüm yeni paper girişleri durur
 # G-14: sınırsız `get_trades(limit=None)` yerine tam-tablo okuması için üst sınır.
 _RISK_TRADES_LIMIT = 5000
 
@@ -6788,11 +8072,9 @@ async def daily_loss_guard(now: float | None = None) -> dict:
     limit_try = abs(limit_pct) / 100.0 * initial
     trades = await database.get_trades(limit=_RISK_TRADES_LIMIT)
     day_start = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
-    today_pnl = sum(float(t.get("pnl") or 0.0) for t in trades
-                    if float(t.get("exit_time") or 0) >= day_start)
+    today_pnl = sum(float(t.get("pnl") or 0.0) for t in trades if float(t.get("exit_time") or 0) >= day_start)
     if limit_try > 0 and today_pnl <= -limit_try:
-        return {"halt": True, "reason": "daily_loss_limit", "today_pnl": today_pnl,
-                "limit_try": limit_try}
+        return {"halt": True, "reason": "daily_loss_limit", "today_pnl": today_pnl, "limit_try": limit_try}
     return {"halt": False, "reason": None, "today_pnl": today_pnl, "limit_try": limit_try}
 
 
@@ -6825,9 +8107,15 @@ async def set_risk_kill_switch(payload: dict = None, request: Request = None):
             raise HTTPException(status_code=422, detail="daily_loss_limit_pct sayısal olmalı")
         await database.set_llm_setting(_DAILY_LOSS_LIMIT_KEY, str(limit_pct))
     gate = await daily_loss_guard()
-    await log_user_action(admin.get("username"), admin.get("role"), "risk", "GLOBAL_RISK_GATE_UPDATE",
-                          target="global", details={k: body.get(k) for k in ("halt", "daily_loss_limit_pct")},
-                          request=request)
+    await log_user_action(
+        admin.get("username"),
+        admin.get("role"),
+        "risk",
+        "GLOBAL_RISK_GATE_UPDATE",
+        target="global",
+        details={k: body.get(k) for k in ("halt", "daily_loss_limit_pct")},
+        request=request,
+    )
     return {"ok": True, "paper_only": True, **gate}
 
 
@@ -6843,13 +8131,22 @@ async def reset_all(request: Request = None):
     deleted = await database.reset_trading_data()
     try:
         from app.routers.auto_paper import reset_state
+
         reset_state()
     except Exception:
         pass
     _actor, _actor_role = _session_identity(request)
-    await log_user_action(_actor, _actor_role, "portfolio", "PORTFOLIO_RESET",
-                          details={"reset_at": deleted.get("reset_at"), "wallet": deleted.get("wallet")}, request=request)
-    await ws_manager.broadcast({"type": "reset", "data": {"ok": True, "reset_at": deleted.get("reset_at"), "wallet": deleted.get("wallet")}})
+    await log_user_action(
+        _actor,
+        _actor_role,
+        "portfolio",
+        "PORTFOLIO_RESET",
+        details={"reset_at": deleted.get("reset_at"), "wallet": deleted.get("wallet")},
+        request=request,
+    )
+    await ws_manager.broadcast(
+        {"type": "reset", "data": {"ok": True, "reset_at": deleted.get("reset_at"), "wallet": deleted.get("wallet")}}
+    )
     return {
         "ok": True,
         "message": "Sanal portföy bakiyesi 10.000 TL olarak ayarlandı, önceki işlemler arşivlendi.",
@@ -6857,7 +8154,6 @@ async def reset_all(request: Request = None):
         "wallet": deleted.get("wallet"),
         "deleted": deleted,
     }
-
 
 
 # Geç bağlama: router modülleri burada tanımlı app düzeyi handler'ları çağrı
@@ -6868,6 +8164,8 @@ async def reset_all(request: Request = None):
 runtime_deps.bind(llm_chat_routes, "llm_open_paper_trade", llm_open_paper_trade)
 runtime_deps.bind(llm_chat_routes, "symbol_analysis", symbol_analysis)
 runtime_deps.bind(llm_chat_routes, "get_config", get_config)
+
+
 async def get_strategy_stats():
     """LLM aracı: strateji bazlı işlem istatistikleri (kayıt olan stratejiler).
 
@@ -6897,4 +8195,5 @@ runtime_deps.bind(runtime_routes, "gainers_radar", gainers_radar)
 # kapısı AYNI fonksiyondur (Global tespiti de TR otonom işlemi açtığı için aynı
 # riske tabidir).
 from app import global_lead_lag
+
 global_lead_lag.set_daily_loss_guard_fn(daily_loss_guard)

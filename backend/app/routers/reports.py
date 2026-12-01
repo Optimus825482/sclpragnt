@@ -1,4 +1,5 @@
 """Read-only report endpoints: signals, forecasts, chat predictions, decisions."""
+
 import asyncio
 import time
 import logging
@@ -16,16 +17,19 @@ from app import chat_prediction_learning
 from app import chat_prediction_replay
 from app.forecast_learning import normalize_direction, evaluate_forecast, derive_lessons
 from app.binance_tr_public import klines as fetch_klines, historical_klines
-from app.routers.llm_chat import (_forecast_evaluation_state, _chat_prediction_learning_state,
-                                  _chat_pattern_state, _chat_auto_trade_state)
+from app.routers.llm_chat import (
+    _forecast_evaluation_state,
+    _chat_prediction_learning_state,
+    _chat_pattern_state,
+    _chat_auto_trade_state,
+)
 
 logger = logging.getLogger("scalper.reports")
 router = APIRouter()
 
 
 @router.get("/api/reports/large-move-paper")
-async def get_large_move_paper_report(request: Request, day: date | None = None,
-                                     include_archived: bool = False):
+async def get_large_move_paper_report(request: Request, day: date | None = None, include_archived: bool = False):
     from app.api_common import require_admin
     from app.large_move_paper import report
 
@@ -42,6 +46,15 @@ async def get_large_move_monitor(request: Request):
     return await monitor_rows(market)
 
 
+@router.get("/api/reports/a5-multi-factor-paper")
+async def get_a5_multi_factor_paper_report(request: Request, day: date | None = None, include_archived: bool = False):
+    from app.api_common import require_admin
+    from app.a5_multi_factor_paper import report
+
+    require_admin(request)
+    return await report(day, include_archived)
+
+
 # ---------------------------------------------------------------------------
 # RAPOR BAŞLANGICI ("bu deploy" sınırı) — 2026-10-07
 # ---------------------------------------------------------------------------
@@ -54,8 +67,7 @@ class ReportsBaselinePayload(BaseModel):
 
 
 def _local_str(ts: float):
-    return (datetime.fromtimestamp(ts, timezone(timedelta(hours=3)))
-            .strftime("%Y-%m-%d %H:%M") if ts else None)
+    return datetime.fromtimestamp(ts, timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M") if ts else None
 
 
 def _baseline_response(effective_ts: float, radar_ts: float = 0.0) -> dict:
@@ -72,8 +84,9 @@ def _baseline_response(effective_ts: float, radar_ts: float = 0.0) -> dict:
         # epoch→yerel gösterim `database._parse_reports_baseline` ile AYNI saat
         # dilimini (UTC+3) kullanır; ayrışırsa panel yanlış saat gösterirdi.
         "effective_local": (
-            datetime.fromtimestamp(effective_ts, timezone(timedelta(hours=3)))
-            .strftime("%Y-%m-%d %H:%M") if effective_ts else None
+            datetime.fromtimestamp(effective_ts, timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M")
+            if effective_ts
+            else None
         ),
         "default_value": getattr(config, "REPORTS_BASELINE_DEFAULT", ""),
         "enabled": bool(effective_ts),
@@ -83,8 +96,7 @@ def _baseline_response(effective_ts: float, radar_ts: float = 0.0) -> dict:
 @router.get("/api/reports/baseline")
 async def get_reports_baseline_endpoint():
     """Etkin rapor başlangıcını döndür (0/None = filtre kapalı)."""
-    return _baseline_response(await database.get_reports_baseline(),
-                              await database.get_radar_reports_baseline())
+    return _baseline_response(await database.get_reports_baseline(), await database.get_radar_reports_baseline())
 
 
 @router.put("/api/reports/baseline")
@@ -97,6 +109,7 @@ async def set_reports_baseline_endpoint(payload: ReportsBaselinePayload, request
     yazım hatasını GÖRSÜN.
     """
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
 
     raw = "" if payload.value is None else str(payload.value).strip()
@@ -105,36 +118,52 @@ async def set_reports_baseline_endpoint(payload: ReportsBaselinePayload, request
         raise HTTPException(
             status_code=400,
             detail="Geçersiz tarih/saat. Beklenen: 'YYYY-MM-DD HH:MM', "
-                   "'YYYY-MM-DD', epoch saniye, '' (varsayılana dön) veya '0' (kapat).")
+            "'YYYY-MM-DD', epoch saniye, '' (varsayılana dön) veya '0' (kapat).",
+        )
 
     effective = await database.set_reports_baseline(raw)
     try:
         from app.api_common import log_user_action
-        await log_user_action(None, None, "reports", "REPORTS_BASELINE_UPDATE",
-                              details={"value": raw, "effective_ts": effective},
-                              request=request)
+
+        await log_user_action(
+            None,
+            None,
+            "reports",
+            "REPORTS_BASELINE_UPDATE",
+            details={"value": raw, "effective_ts": effective},
+            request=request,
+        )
     except Exception as exc:
         logger.debug("rapor başlangıcı denetim kaydı yazılamadı: %s", exc)
-    return {**_baseline_response(effective, await database.get_radar_reports_baseline()),
-            "ok": True, "value": raw}
+    return {**_baseline_response(effective, await database.get_radar_reports_baseline()), "ok": True, "value": raw}
 
 
 @router.get("/api/signals")
 async def get_signals(limit: int = 100, offset: int = 0, symbol: str = "", action: str = ""):
-    return {"signals": await database.get_signals(limit, offset, symbol or None, action or None), "total": await database.get_signal_count(symbol or None, action or None), "limit": limit, "offset": offset}
+    return {
+        "signals": await database.get_signals(limit, offset, symbol or None, action or None),
+        "total": await database.get_signal_count(symbol or None, action or None),
+        "limit": limit,
+        "offset": offset,
+    }
+
 
 @router.get("/api/analysis-snapshots/{symbol}")
 async def get_analysis_snapshots(symbol: str, limit: int = 50):
     """İşlem açılışında kaydedilen metodoloji snapshot'larını getirir."""
     limit = max(1, min(int(limit), 500))
+
     def op(conn):
-        rows = conn.execute("SELECT * FROM analysis_snapshots WHERE symbol=? ORDER BY captured_at DESC LIMIT ?", (symbol.upper(), limit)).fetchall()
+        rows = conn.execute(
+            "SELECT * FROM analysis_snapshots WHERE symbol=? ORDER BY captured_at DESC LIMIT ?", (symbol.upper(), limit)
+        ).fetchall()
         output = []
         for row in rows:
             item = dict(row)
             item["payload"] = database._json_value(item.get("payload"), {})
             output.append(item)
         return output
+
     return {"symbol": symbol.upper(), "snapshots": await database._run_db(op)}
 
 
@@ -144,9 +173,14 @@ async def get_symbol_forecasts(symbol: str, limit: int = 30):
     rows = await database.get_llm_forecasts(symbol=symbol, limit=limit)
     evaluated = [row for row in rows if row.get("status") == "evaluated"]
     accuracy = (sum(bool(row.get("direction_correct")) for row in evaluated) / len(evaluated)) if evaluated else None
-    return {"symbol": symbol.upper(), "paper_only": True, "forecasts": rows,
-            "evaluated_count": len(evaluated), "directional_accuracy": accuracy,
-            "evaluator": dict(_forecast_evaluation_state)}
+    return {
+        "symbol": symbol.upper(),
+        "paper_only": True,
+        "forecasts": rows,
+        "evaluated_count": len(evaluated),
+        "directional_accuracy": accuracy,
+        "evaluator": dict(_forecast_evaluation_state),
+    }
 
 
 @router.get("/api/reports/llm-forecasts")
@@ -160,9 +194,16 @@ async def get_llm_forecast_report():
     for row in horizons:
         count = int(row.get("evaluated_count") or 0)
         row["directional_accuracy"] = (int(row.get("correct_count") or 0) / count) if count else None
-    return {"paper_only": True, "evaluated_count": evaluated, "correct_count": correct,
-            "pending_count": pending, "directional_accuracy": (correct / evaluated) if evaluated else None,
-            "horizons": horizons, "recent": recent}
+    return {
+        "paper_only": True,
+        "evaluated_count": evaluated,
+        "correct_count": correct,
+        "pending_count": pending,
+        "directional_accuracy": (correct / evaluated) if evaluated else None,
+        "horizons": horizons,
+        "recent": recent,
+    }
+
 
 @router.get("/api/reports/llm-chat-forecasts")
 async def get_llm_chat_forecast_report():
@@ -175,10 +216,16 @@ async def get_llm_chat_forecast_report():
     for row in horizons:
         count = int(row.get("evaluated_count") or 0)
         row["directional_accuracy"] = (int(row.get("correct_count") or 0) / count) if count else None
-    return {"paper_only": True, "source": "chat_upside_candidate_buttons", "evaluated_count": evaluated,
-            "correct_count": correct, "pending_count": pending,
-            "directional_accuracy": (correct / evaluated) if evaluated else None,
-            "horizons": horizons, "recent": recent}
+    return {
+        "paper_only": True,
+        "source": "chat_upside_candidate_buttons",
+        "evaluated_count": evaluated,
+        "correct_count": correct,
+        "pending_count": pending,
+        "directional_accuracy": (correct / evaluated) if evaluated else None,
+        "horizons": horizons,
+        "recent": recent,
+    }
 
 
 @router.get("/api/reports/upside-scout-forecasts")
@@ -197,28 +244,26 @@ async def get_upside_scout_forecast_report(limit: int = 100):
         target = row.get("min_move_pct")
         entry = row.get("entry_price")
         row["target_pct_display"] = float(target) * 100 if target is not None else None
-        row["target_price"] = (float(entry) * (1 + float(target))
-                               if entry and target is not None else None)
+        row["target_price"] = float(entry) * (1 + float(target)) if entry and target is not None else None
         if row.get("status") == "evaluated" and row.get("direction") == "up":
             mfe = row.get("max_favorable_pct")
-            row["target_hit"] = (mfe is not None and target is not None and float(mfe) >= float(target))
+            row["target_hit"] = mfe is not None and target is not None and float(mfe) >= float(target)
         else:
             row["target_hit"] = None
         details = row.get("outcome_details") or {}
         row["first_hit_minutes"] = details.get("first_hit_minutes")
         row["eventual_hit"] = bool(details.get("eventual_hit")) if row.get("status") == "evaluated" else None
-        row["window_closed"] = bool(row.get("created_at") and
-                                    float(row["created_at"]) + int(row.get("horizon_minutes") or 0) * 60 <= now)
+        row["window_closed"] = bool(
+            row.get("created_at") and float(row["created_at"]) + int(row.get("horizon_minutes") or 0) * 60 <= now
+        )
         # Gölge mod: ML hedefi vs sabit hedef sapması (ölçülen satırlarda).
         ml_target = (row.get("snapshot") or {}).get("ml_target_pct")
         row["ml_target_pct"] = ml_target
         row["ml_hit_probability"] = (row.get("snapshot") or {}).get("ml_hit_probability")
         if row.get("status") == "evaluated" and row.get("max_favorable_pct") is not None:
             actual_pct = float(row["max_favorable_pct"]) * 100
-            row["fixed_error_pct"] = (abs(float(target) * 100 - actual_pct)
-                                      if target is not None else None)
-            row["ml_error_pct"] = (abs(float(ml_target) - actual_pct)
-                                   if ml_target is not None else None)
+            row["fixed_error_pct"] = abs(float(target) * 100 - actual_pct) if target is not None else None
+            row["ml_error_pct"] = abs(float(ml_target) - actual_pct) if ml_target is not None else None
         else:
             row["fixed_error_pct"] = None
             row["ml_error_pct"] = None
@@ -234,26 +279,36 @@ async def get_upside_scout_forecast_report(limit: int = 100):
         row["eventual_hit_rate"] = (int(row.get("eventual_hit_count") or 0) / count) if count else None
     fixed_errs = [float(r["fixed_error_pct"]) for r in recent if r.get("fixed_error_pct") is not None]
     ml_errs = [float(r["ml_error_pct"]) for r in recent if r.get("ml_error_pct") is not None]
-    shadow = {"ml_rows": len(ml_errs),
-              "fixed_mae_pct": round(sum(fixed_errs) / len(fixed_errs), 3) if fixed_errs else None,
-              "ml_mae_pct": round(sum(ml_errs) / len(ml_errs), 3) if ml_errs else None}
+    shadow = {
+        "ml_rows": len(ml_errs),
+        "fixed_mae_pct": round(sum(fixed_errs) / len(fixed_errs), 3) if fixed_errs else None,
+        "ml_mae_pct": round(sum(ml_errs) / len(ml_errs), 3) if ml_errs else None,
+    }
     if shadow["fixed_mae_pct"] is not None and shadow["ml_mae_pct"] is not None:
         shadow["ml_better"] = shadow["ml_mae_pct"] < shadow["fixed_mae_pct"]
         shadow["improvement_pct"] = round(
-            (shadow["fixed_mae_pct"] - shadow["ml_mae_pct"]) / shadow["fixed_mae_pct"] * 100, 1)
+            (shadow["fixed_mae_pct"] - shadow["ml_mae_pct"]) / shadow["fixed_mae_pct"] * 100, 1
+        )
     # Madencilenen desen dersleri: aktif önce, adaylar sonra.
     pattern_rows = await database.get_llm_forecast_lessons(regime="pattern", status=None, limit=14)
-    pattern_rows.sort(key=lambda r: (0 if r.get("status") == "active" else 1,
-                                     -(int(r.get("sample_size") or 0))))
-    return {"paper_only": True, "source": "upside_scout", "evaluated_count": evaluated,
-            "correct_count": correct, "target_hit_count": target_hits,
-            "eventual_hit_count": eventual_hits, "pending_count": pending,
-            "directional_accuracy": (correct / evaluated) if evaluated else None,
-            "target_hit_rate": (target_hits / evaluated) if evaluated else None,
-            "eventual_hit_rate": (eventual_hits / evaluated) if evaluated else None,
-            "shadow": shadow, "patterns": pattern_rows,
-            "horizons": horizons, "recent": recent,
-            "evaluator": dict(_forecast_evaluation_state)}
+    pattern_rows.sort(key=lambda r: (0 if r.get("status") == "active" else 1, -(int(r.get("sample_size") or 0))))
+    return {
+        "paper_only": True,
+        "source": "upside_scout",
+        "evaluated_count": evaluated,
+        "correct_count": correct,
+        "target_hit_count": target_hits,
+        "eventual_hit_count": eventual_hits,
+        "pending_count": pending,
+        "directional_accuracy": (correct / evaluated) if evaluated else None,
+        "target_hit_rate": (target_hits / evaluated) if evaluated else None,
+        "eventual_hit_rate": (eventual_hits / evaluated) if evaluated else None,
+        "shadow": shadow,
+        "patterns": pattern_rows,
+        "horizons": horizons,
+        "recent": recent,
+        "evaluator": dict(_forecast_evaluation_state),
+    }
 
 
 @router.get("/api/reports/chat-predictions")
@@ -272,34 +327,56 @@ async def get_chat_predictions_report(symbol: str | None = None, limit: int = 50
     for row in horizons.get("symbols", []):
         count = int(row.get("evaluated_count") or 0)
         row["directional_accuracy"] = (int(row.get("correct_count") or 0) / count) if count else None
-    auto_trade_enabled = config.CHAT_PREDICTION_AUTO_TRADE_ENABLED and \
-        (await database.get_llm_setting("llm_paper_trade_enabled", "0")) == "1"
-    return {"paper_only": True, "evaluated_count": evaluated, "correct_count": correct,
-            "pending_count": pending, "analyzed_count": analyzed,
-            "directional_accuracy": (correct / evaluated) if evaluated else None,
-            "horizons": horizons.get("horizons", []), "symbols": horizons.get("symbols", []),
-            "insights": insights, "recent": recent, "learning_state": dict(_chat_prediction_learning_state),
-            "pattern_state": dict(_chat_pattern_state),
-            "auto_trade": {"enabled": bool(auto_trade_enabled),
-                            "config": {"min_pattern_matches": config.CHAT_PREDICTION_MIN_PATTERN_MATCHES,
-                                        "high_confidence_matches": config.CHAT_PREDICTION_HIGH_CONFIDENCE_MATCHES,
-                                        "tp_pct": config.CHAT_PREDICTION_TP_PCT, "sl_pct": config.CHAT_PREDICTION_SL_PCT,
-                                        "max_hold_seconds": config.CHAT_PREDICTION_MAX_HOLD_SEC,
-                                        "max_open_positions": config.CHAT_PREDICTION_MAX_OPEN_POSITIONS,
-                                        "order_value_try": config.CHAT_PREDICTION_ORDER_VALUE_TRY},
-                            "state": {key: value for key, value in _chat_auto_trade_state.items() if key != "last_enqueued"}}}
+    auto_trade_enabled = (
+        config.CHAT_PREDICTION_AUTO_TRADE_ENABLED
+        and (await database.get_llm_setting("llm_paper_trade_enabled", "0")) == "1"
+    )
+    return {
+        "paper_only": True,
+        "evaluated_count": evaluated,
+        "correct_count": correct,
+        "pending_count": pending,
+        "analyzed_count": analyzed,
+        "directional_accuracy": (correct / evaluated) if evaluated else None,
+        "horizons": horizons.get("horizons", []),
+        "symbols": horizons.get("symbols", []),
+        "insights": insights,
+        "recent": recent,
+        "learning_state": dict(_chat_prediction_learning_state),
+        "pattern_state": dict(_chat_pattern_state),
+        "auto_trade": {
+            "enabled": bool(auto_trade_enabled),
+            "config": {
+                "min_pattern_matches": config.CHAT_PREDICTION_MIN_PATTERN_MATCHES,
+                "high_confidence_matches": config.CHAT_PREDICTION_HIGH_CONFIDENCE_MATCHES,
+                "tp_pct": config.CHAT_PREDICTION_TP_PCT,
+                "sl_pct": config.CHAT_PREDICTION_SL_PCT,
+                "max_hold_seconds": config.CHAT_PREDICTION_MAX_HOLD_SEC,
+                "max_open_positions": config.CHAT_PREDICTION_MAX_OPEN_POSITIONS,
+                "order_value_try": config.CHAT_PREDICTION_ORDER_VALUE_TRY,
+            },
+            "state": {key: value for key, value in _chat_auto_trade_state.items() if key != "last_enqueued"},
+        },
+    }
 
 
 @router.get("/api/reports/chat-predictions/insights")
 async def get_chat_prediction_insights_endpoint(symbol: str | None = None, horizon_minutes: int | None = None):
     """Learned lessons from analyzed chat predictions; read-only."""
     rows = await database.get_chat_prediction_insights(symbol=symbol, horizon_minutes=horizon_minutes, limit=20)
-    return {"paper_only": True, "insights": rows,
-            "learning_state": dict(_chat_prediction_learning_state)}
+    return {"paper_only": True, "insights": rows, "learning_state": dict(_chat_prediction_learning_state)}
 
 
-_chat_prediction_replay_state = {"status": "idle", "running": False, "started_at": None, "finished_at": None,
-                                  "progress": 0, "total": 0, "message": None, "result": None}
+_chat_prediction_replay_state = {
+    "status": "idle",
+    "running": False,
+    "started_at": None,
+    "finished_at": None,
+    "progress": 0,
+    "total": 0,
+    "message": None,
+    "result": None,
+}
 
 
 async def _run_chat_prediction_replay(symbols: list[str], lookback_hours: int, horizons: list[int], step_minutes: int):
@@ -310,8 +387,13 @@ async def _run_chat_prediction_replay(symbols: list[str], lookback_hours: int, h
 
     try:
         runner = chat_prediction_replay.ReplayRunner(
-            symbols, lookback_hours=lookback_hours, horizons=horizons, step_minutes=step_minutes,
-            fetch_klines=fetch_klines, log=log)
+            symbols,
+            lookback_hours=lookback_hours,
+            horizons=horizons,
+            step_minutes=step_minutes,
+            fetch_klines=fetch_klines,
+            log=log,
+        )
         _chat_prediction_replay_state["total"] = len(runner.symbols)
         result = await runner.run()
         _chat_prediction_replay_state["result"] = result
@@ -329,9 +411,13 @@ async def _run_chat_prediction_replay(symbols: list[str], lookback_hours: int, h
 
 
 @router.get("/api/reports/chat-predictions/replay")
-async def get_chat_prediction_replay(lookback_hours: int = 6, horizons: str = "5,15",
-                                     step_minutes: int | None = None, symbols: str | None = None,
-                                     refresh: bool = False):
+async def get_chat_prediction_replay(
+    lookback_hours: int = 6,
+    horizons: str = "5,15",
+    step_minutes: int | None = None,
+    symbols: str | None = None,
+    refresh: bool = False,
+):
     """Causal replay backtest of the chat M5/M15 candidate pipeline.
 
     Default: last 6 hours, both horizons, at most 20 active symbols. Public
@@ -350,14 +436,31 @@ async def get_chat_prediction_replay(lookback_hours: int = 6, horizons: str = "5
         symbol_list = [str(symbol).upper() for symbol in config.SYMBOLS][:20]
     if refresh or not _chat_prediction_replay_state.get("result") or not _chat_prediction_replay_state.get("running"):
         if not _chat_prediction_replay_state.get("running"):
-            _chat_prediction_replay_state.update({"status": "running", "running": True, "started_at": time.time(),
-                                                   "finished_at": None, "progress": 0, "message": "1m verileri yükleniyor…",
-                                                   "result": None})
-            _start_background(partial(_run_chat_prediction_replay, symbol_list, lookback_hours, horizon_list, step_minutes),
-                              "chat-prediction-replay")
-    return {"paper_only": True, "state": dict(_chat_prediction_replay_state),
-            "parameters": {"lookback_hours": lookback_hours, "horizons": horizon_list,
-                            "step_minutes": step_minutes, "symbols": symbol_list}}
+            _chat_prediction_replay_state.update(
+                {
+                    "status": "running",
+                    "running": True,
+                    "started_at": time.time(),
+                    "finished_at": None,
+                    "progress": 0,
+                    "message": "1m verileri yükleniyor…",
+                    "result": None,
+                }
+            )
+            _start_background(
+                partial(_run_chat_prediction_replay, symbol_list, lookback_hours, horizon_list, step_minutes),
+                "chat-prediction-replay",
+            )
+    return {
+        "paper_only": True,
+        "state": dict(_chat_prediction_replay_state),
+        "parameters": {
+            "lookback_hours": lookback_hours,
+            "horizons": horizon_list,
+            "step_minutes": step_minutes,
+            "symbols": symbol_list,
+        },
+    }
 
 
 @router.get("/api/reports/overview")
@@ -368,12 +471,11 @@ async def get_report_overview(day: str | None = None, include_archived: bool = F
     `include_archived=True` → "arşivi göster": RAPOR BAŞLANGICI öncesi veri de sayılır.
     """
     decision_summary = await database.get_report_decision_summary()
-    ap_stats = await database.get_auto_paper_stats(
-        day=day, ignore_reports_baseline=include_archived)
+    ap_stats = await database.get_auto_paper_stats(day=day, ignore_reports_baseline=include_archived)
     master_surge_stats = await database.get_auto_paper_stats(
-        confluence_4way_only=True, day=day, ignore_reports_baseline=include_archived)
-    symbols = await database.get_auto_paper_symbol_breakdown(
-        day=day, ignore_reports_baseline=include_archived)
+        confluence_4way_only=True, day=day, ignore_reports_baseline=include_archived
+    )
+    symbols = await database.get_auto_paper_symbol_breakdown(day=day, ignore_reports_baseline=include_archived)
     try:
         balance = await database.get_wallet_balance("TRY")
     except Exception:
@@ -392,26 +494,30 @@ async def get_report_overview(day: str | None = None, include_archived: bool = F
     # Self-Learning Bias Özeti
     try:
         from app.surge_learning import bias_summary
+
         learning_bias_summary = bias_summary()
     except Exception:
         learning_bias_summary = {"enabled": False, "symbol_count": 0}
 
-    return _json_safe_positions({
-        "paper_only": True,
-        "generated_at": now,
-        "day": day or "today",
-        "overall": overall,
-        "master_surge_stats": master_surge_stats,
-        "learning_bias": learning_bias_summary,
-        "symbols": symbols,
-        "decision_summary": decision_summary[:40],
-        "open_positions": [],
-    })
+    return _json_safe_positions(
+        {
+            "paper_only": True,
+            "generated_at": now,
+            "day": day or "today",
+            "overall": overall,
+            "master_surge_stats": master_surge_stats,
+            "learning_bias": learning_bias_summary,
+            "symbols": symbols,
+            "decision_summary": decision_summary[:40],
+            "open_positions": [],
+        }
+    )
 
 
 @router.get("/api/reports/rising-signals")
-async def get_report_rising_signals(limit: int = 100, kind: str | None = None,
-                                    days: float = 7.0, include_archived: bool = False):
+async def get_report_rising_signals(
+    limit: int = 100, kind: str | None = None, days: float = 7.0, include_archived: bool = False
+):
     """YÜKSELİŞ EĞİLİMİ sekmesi (R4, 2026-09-14).
 
     MACD MONITOR'ün kanıtlanmış öncülerinden türeyen erken/yükseliş sinyallerinin
@@ -424,19 +530,19 @@ async def get_report_rising_signals(limit: int = 100, kind: str | None = None,
     """
     limit = max(1, min(500, int(limit)))
     stats = await database.get_rising_stats(
-        days=float(days), ignore_reports_baseline=include_archived,
-        apply_radar_floor=True)
+        days=float(days), ignore_reports_baseline=include_archived, apply_radar_floor=True
+    )
     signals = await database.list_rising_alerts(
-        limit=limit, kind=kind or None, ignore_reports_baseline=include_archived,
-        apply_radar_floor=True)
+        limit=limit, kind=kind or None, ignore_reports_baseline=include_archived, apply_radar_floor=True
+    )
     try:
         from app import rising_signals as rising
+
         live = rising.rising_summary_payload()
     except Exception as exc:
         logger.debug("rising canlı özet alınamadı: %s", exc)
         live = None
-    return {"paper_only": True, "generated_at": time.time(),
-            "stats": stats, "signals": signals, "live": live}
+    return {"paper_only": True, "generated_at": time.time(), "stats": stats, "signals": signals, "live": live}
 
 
 @router.get("/api/reports/macd-mtf")
@@ -457,8 +563,8 @@ async def get_macd_mtf_report(days: int = 14, limit: int = 1000, include_archive
     """
     days = max(1, min(int(days), 60))
     rows = await database.list_macd_mtf_report(
-        days=days, limit=max(1, min(int(limit), 2000)),
-        ignore_reports_baseline=include_archived, apply_radar_floor=True)
+        days=days, limit=max(1, min(int(limit), 2000)), ignore_reports_baseline=include_archived, apply_radar_floor=True
+    )
     order = {"GÜÇLÜ": 0, "ORTA": 1, "ZAYIF": 2, "YOK": 3}
     groups: dict[str, dict] = {}
     # DENETİM (2026-10-07): buradaki `getattr` yedeği 1.5'ti ama gerçek stop
@@ -470,10 +576,20 @@ async def get_macd_mtf_report(days: int = 14, limit: int = 1000, include_archive
     fake_threshold_pct = -float(config.AUTO_PAPER_SL_PCT_DEFAULT)
     for r in rows:
         verdict = str(r.get("macd_mtf_verdict") or "YOK")
-        g = groups.setdefault(verdict, {
-            "verdict": verdict, "count": 0, "measured": 0, "touched": 0,
-            "stopped": 0, "expired": 0, "_mfe": 0.0, "_mae": 0.0, "_fakes": 0,
-        })
+        g = groups.setdefault(
+            verdict,
+            {
+                "verdict": verdict,
+                "count": 0,
+                "measured": 0,
+                "touched": 0,
+                "stopped": 0,
+                "expired": 0,
+                "_mfe": 0.0,
+                "_mae": 0.0,
+                "_fakes": 0,
+            },
+        )
         g["count"] += 1
         if not r.get("outcome_status"):
             continue  # penceresi dolmamış sinyal — henüz ölçülemedi
@@ -494,18 +610,34 @@ async def get_macd_mtf_report(days: int = 14, limit: int = 1000, include_archive
     group_list = []
     for g in groups.values():
         measured = g["measured"]
-        group_list.append({
-            "verdict": g["verdict"], "count": g["count"], "measured": measured,
-            "touched": g["touched"], "stopped": g["stopped"], "expired": g["expired"],
-            "touch_rate_pct": round(g["touched"] / measured * 100.0, 1) if measured else None,
-            "avg_mfe_pct": round(g["_mfe"] / measured, 2) if measured else None,
-            "avg_mae_pct": round(g["_mae"] / measured, 2) if measured else None,
-            "fake_rate_pct": round(g["_fakes"] / measured * 100.0, 1) if measured else None,
-        })
+        group_list.append(
+            {
+                "verdict": g["verdict"],
+                "count": g["count"],
+                "measured": measured,
+                "touched": g["touched"],
+                "stopped": g["stopped"],
+                "expired": g["expired"],
+                "touch_rate_pct": round(g["touched"] / measured * 100.0, 1) if measured else None,
+                "avg_mfe_pct": round(g["_mfe"] / measured, 2) if measured else None,
+                "avg_mae_pct": round(g["_mae"] / measured, 2) if measured else None,
+                "fake_rate_pct": round(g["_fakes"] / measured * 100.0, 1) if measured else None,
+            }
+        )
     group_list.sort(key=lambda x: order.get(x["verdict"], 9))
-    recent_keys = ("id", "symbol", "macd_mtf_verdict", "macd_mtf_confluence",
-                   "outcome_status", "mfe_pct", "mae_pct", "score", "target_pct",
-                   "detected_at", "mode")
+    recent_keys = (
+        "id",
+        "symbol",
+        "macd_mtf_verdict",
+        "macd_mtf_confluence",
+        "outcome_status",
+        "mfe_pct",
+        "mae_pct",
+        "score",
+        "target_pct",
+        "detected_at",
+        "mode",
+    )
     recent = [{k: r.get(k) for k in recent_keys} for r in rows[:30]]
     return {
         "paper_only": True,
@@ -528,19 +660,41 @@ async def get_daily_first_notification_report(days: int = 7):
     ort. MAE, MFE >= %1 olan sembollerin payı (ölçülmüş satırlar üzerinden).
     """
     from app import push_daily_counter
+
     days = max(1, min(int(days), 60))
     now = time.time()
     since_key = push_daily_counter.day_key(push_daily_counter.day_start(now) - (days - 1) * 86400 + 3600)
     rows = await database.list_daily_first_notifications(since_key)
-    row_keys = ("id", "symbol", "day_key", "first_notification_id", "first_ts", "first_price",
-                "mfe_pct", "mfe_ts", "mae_pct", "mae_ts", "last_tracked_ts", "finalized")
+    row_keys = (
+        "id",
+        "symbol",
+        "day_key",
+        "first_notification_id",
+        "first_ts",
+        "first_price",
+        "mfe_pct",
+        "mfe_ts",
+        "mae_pct",
+        "mae_ts",
+        "last_tracked_ts",
+        "finalized",
+    )
     out_rows = [{k: r.get(k) for k in row_keys} for r in rows]
     per_day: dict[str, dict] = {}
     for r in out_rows:
-        d = per_day.setdefault(str(r["day_key"]), {
-            "day_key": str(r["day_key"]), "count": 0, "measured": 0, "finalized": 0,
-            "_mfe": 0.0, "_mae": 0.0, "_mae_n": 0, "_ge1": 0,
-        })
+        d = per_day.setdefault(
+            str(r["day_key"]),
+            {
+                "day_key": str(r["day_key"]),
+                "count": 0,
+                "measured": 0,
+                "finalized": 0,
+                "_mfe": 0.0,
+                "_mae": 0.0,
+                "_mae_n": 0,
+                "_ge1": 0,
+            },
+        )
         d["count"] += 1
         if r.get("finalized"):
             d["finalized"] += 1
@@ -555,12 +709,17 @@ async def get_daily_first_notification_report(days: int = 7):
     summary = []
     for d in per_day.values():
         measured = d["measured"]
-        summary.append({
-            "day_key": d["day_key"], "count": d["count"], "measured": measured, "finalized": d["finalized"],
-            "avg_mfe_pct": round(d["_mfe"] / measured, 2) if measured else None,
-            "avg_mae_pct": round(d["_mae"] / d["_mae_n"], 2) if d["_mae_n"] else None,
-            "mfe_ge_1_share_pct": round(d["_ge1"] / measured * 100.0, 1) if measured else None,
-        })
+        summary.append(
+            {
+                "day_key": d["day_key"],
+                "count": d["count"],
+                "measured": measured,
+                "finalized": d["finalized"],
+                "avg_mfe_pct": round(d["_mfe"] / measured, 2) if measured else None,
+                "avg_mae_pct": round(d["_mae"] / d["_mae_n"], 2) if d["_mae_n"] else None,
+                "mfe_ge_1_share_pct": round(d["_ge1"] / measured * 100.0, 1) if measured else None,
+            }
+        )
     summary.sort(key=lambda x: x["day_key"], reverse=True)
     return {
         "paper_only": True,
@@ -576,40 +735,38 @@ async def get_daily_first_notification_report(days: int = 7):
 
 
 @router.get("/api/reports/symbols")
-async def get_report_symbols(limit: int = 200, day: str | None = None,
-                             include_archived: bool = False):
+async def get_report_symbols(limit: int = 200, day: str | None = None, include_archived: bool = False):
     """Sembol bazlı detaylı rapor: net PnL, başarı, MFE/DD ve ilk/son işlem.
 
     `include_archived=True` → RAPOR BAŞLANGICI öncesi veri de sayılır.
     """
     limit = max(1, min(int(limit) or 200, 500))
-    breakdown = await database.get_report_trade_breakdown(
-        day=day, ignore_reports_baseline=include_archived)
+    breakdown = await database.get_report_trade_breakdown(day=day, ignore_reports_baseline=include_archived)
     symbols = [dict(row) for row in breakdown.get("symbols", [])][:limit]
 
     # Auto paper sembollerini de ekle / birleştir
-    ap_symbols = await database.get_auto_paper_symbol_breakdown(
-        day=day, ignore_reports_baseline=include_archived)
+    ap_symbols = await database.get_auto_paper_symbol_breakdown(day=day, ignore_reports_baseline=include_archived)
     existing_syms = {str(s.get("symbol", "")).upper() for s in symbols}
     for ap in ap_symbols:
         sym = str(ap.get("symbol", "")).upper()
         if sym not in existing_syms:
-            symbols.append({
-                "symbol": sym,
-                "trade_count": ap.get("trade_count", 0),
-                "winning": ap.get("winning", 0),
-                "win_rate": ap.get("win_rate", 0.0),
-                "net_pnl": ap.get("net_pnl", 0.0),
-                "commission": ap.get("commission", 0.0),
-                "avg_mfe_pct": None,
-                "avg_dd_pct": None,
-                "first_seen": None,
-                "last_seen": None,
-            })
+            symbols.append(
+                {
+                    "symbol": sym,
+                    "trade_count": ap.get("trade_count", 0),
+                    "winning": ap.get("winning", 0),
+                    "win_rate": ap.get("win_rate", 0.0),
+                    "net_pnl": ap.get("net_pnl", 0.0),
+                    "commission": ap.get("commission", 0.0),
+                    "avg_mfe_pct": None,
+                    "avg_dd_pct": None,
+                    "first_seen": None,
+                    "last_seen": None,
+                }
+            )
             existing_syms.add(sym)
 
-    velocity = await database.get_report_symbol_velocity_quality(
-        day=day, ignore_reports_baseline=include_archived)
+    velocity = await database.get_report_symbol_velocity_quality(day=day, ignore_reports_baseline=include_archived)
     velocity_by_symbol = {str(row.get("symbol", "")).upper(): row for row in velocity}
     for row in symbols:
         sym = str(row.get("symbol", "")).upper()
@@ -622,9 +779,9 @@ async def get_report_symbols(limit: int = 200, day: str | None = None,
 
 
 @router.get("/api/reports/autonomous-log")
-async def get_report_autonomous_log(limit: int = 200, offset: int = 0,
-                                    symbol: str = "", strategy: str = "",
-                                    include_archived: bool = False):
+async def get_report_autonomous_log(
+    limit: int = 200, offset: int = 0, symbol: str = "", strategy: str = "", include_archived: bool = False
+):
     """Geçmiş otonom işlem akışı (signals) — yönetici raporu için salt okunur.
 
     `include_archived=True` → RAPOR BAŞLANGICI öncesi kayıtlar da listelenir.
@@ -632,10 +789,15 @@ async def get_report_autonomous_log(limit: int = 200, offset: int = 0,
     limit = max(1, min(int(limit) or 200, 500))
     offset = max(0, int(offset) or 0)
     rows = await database.get_report_autonomous_log(
-        limit=limit, offset=offset, symbol=symbol, strategy=strategy,
-        ignore_reports_baseline=include_archived)
-    return {"paper_only": True, "rows": rows, "limit": limit, "offset": offset,
-            "next_offset": offset + len(rows) if len(rows) == limit else None}
+        limit=limit, offset=offset, symbol=symbol, strategy=strategy, ignore_reports_baseline=include_archived
+    )
+    return {
+        "paper_only": True,
+        "rows": rows,
+        "limit": limit,
+        "offset": offset,
+        "next_offset": offset + len(rows) if len(rows) == limit else None,
+    }
 
 
 @router.get("/api/reports/self-learning")
@@ -647,6 +809,7 @@ async def get_report_self_learning(limit: int = 12):
     """
     limit = max(1, min(int(limit) or 12, 50))
     from app.self_learning import build_learning_context
+
     trades = await database.get_trades(limit=200)
     learning = build_learning_context(trades, limit=200)
     lessons = await database.get_llm_forecast_lessons(limit=limit)
@@ -662,18 +825,22 @@ async def get_report_self_learning(limit: int = 12):
 
 
 @router.get("/api/reports/autonomous-decisions")
-async def get_report_autonomous_decisions(limit: int = 100, offset: int = 0,
-                                          symbol: str = "", strategy: str = ""):
+async def get_report_autonomous_decisions(limit: int = 100, offset: int = 0, symbol: str = "", strategy: str = ""):
     """Karar logu özeti (decision_logs) — yönetici raporu için salt okunur."""
     limit = max(1, min(int(limit) or 100, 300))
     offset = max(0, int(offset) or 0)
-    decisions = await database.get_decision_logs(limit=limit, offset=offset,
-                                                  symbol=symbol or None,
-                                                  strategy=strategy or None)
+    decisions = await database.get_decision_logs(
+        limit=limit, offset=offset, symbol=symbol or None, strategy=strategy or None
+    )
     summary = await database.get_report_decision_summary(symbol=symbol, limit=30)
-    return {"paper_only": True, "decisions": decisions, "summary": summary,
-            "limit": limit, "offset": offset,
-            "next_offset": offset + len(decisions) if len(decisions) == limit else None}
+    return {
+        "paper_only": True,
+        "decisions": decisions,
+        "summary": summary,
+        "limit": limit,
+        "offset": offset,
+        "next_offset": offset + len(decisions) if len(decisions) == limit else None,
+    }
 
 
 @router.get("/api/reports/capital-lock")
@@ -681,21 +848,35 @@ async def get_capital_lock_report():
     """Read-only capital-lock outcomes; never changes positions or rules."""
     return await database.get_capital_lock_report()
 
+
 @router.get("/api/microstructure-snapshots/{symbol}")
 async def get_microstructure_snapshots(symbol: str, limit: int = 500, start: float = 0, end: float = 0):
     """Return archived live spread/depth samples; read-only and paper-only."""
     safe_limit = max(1, min(int(limit), 5000))
+
     def op(conn):
         clauses = ["symbol=?"]
         values = [symbol.upper()]
         if start:
-            clauses.append("captured_at>=?"); values.append(float(start))
+            clauses.append("captured_at>=?")
+            values.append(float(start))
         if end:
-            clauses.append("captured_at<=?"); values.append(float(end))
+            clauses.append("captured_at<=?")
+            values.append(float(end))
         values.append(safe_limit)
-        rows = conn.execute(f"SELECT * FROM microstructure_snapshots WHERE {' AND '.join(clauses)} ORDER BY captured_at DESC LIMIT ?", values).fetchall()
+        rows = conn.execute(
+            f"SELECT * FROM microstructure_snapshots WHERE {' AND '.join(clauses)} ORDER BY captured_at DESC LIMIT ?",
+            values,
+        ).fetchall()
         return [dict(row) for row in rows]
-    return {"symbol": symbol.upper(), "snapshots": await database._run_db(op), "source": "binance_tr_public_archived", "paper_only": True}
+
+    return {
+        "symbol": symbol.upper(),
+        "snapshots": await database._run_db(op),
+        "source": "binance_tr_public_archived",
+        "paper_only": True,
+    }
+
 
 @router.get("/api/research/ma-cascade-shadow")
 async def ma_cascade_shadow_status(limit: int = 200, symbol: str = ""):
@@ -708,6 +889,7 @@ async def ma_cascade_shadow_status(limit: int = 200, symbol: str = ""):
     burada `getattr(..., None)` ile korunur: özellik kapalıysa endpoint 200 döner,
     `enabled: False` ve boş `events` bildirir — 500 değil.
     """
+
     def _cfg(name, default=None):
         return getattr(config, name, default)
 
@@ -728,11 +910,19 @@ async def ma_cascade_shadow_status(limit: int = 200, symbol: str = ""):
             "note": "SMA_CASCADE stratejisi 2026-09-04'te kaldırıldı; uç nokta hâlâ belgelidir ama kapalıdır.",
         }
 
-    records = await database.get_decision_logs(limit=min(max(1, limit) * 4, 500), symbol=symbol or None,
-                                               strategy="SMA_CASCADE_SHADOW")
-    records = [row for row in records if str(row.get("decision", "")).upper() in {
-        "CASCADE_DETECTED", "BREAKOUT_OBSERVED", "OUTCOME_30M",
-    }]
+    records = await database.get_decision_logs(
+        limit=min(max(1, limit) * 4, 500), symbol=symbol or None, strategy="SMA_CASCADE_SHADOW"
+    )
+    records = [
+        row
+        for row in records
+        if str(row.get("decision", "")).upper()
+        in {
+            "CASCADE_DETECTED",
+            "BREAKOUT_OBSERVED",
+            "OUTCOME_30M",
+        }
+    ]
     return {
         "paper_only": True,
         "enabled": True,
@@ -742,7 +932,7 @@ async def ma_cascade_shadow_status(limit: int = 200, symbol: str = ""):
             "breakout_minutes": _cfg("SMA_CASCADE_BREAKOUT_WINDOW_MINUTES"),
             "outcome_minutes": _cfg("SMA_CASCADE_OUTCOME_WINDOW_MINUTES"),
         },
-        "events": records[:max(1, min(limit, 200))],
+        "events": records[: max(1, min(limit, 200))],
     }
 
 
@@ -756,6 +946,7 @@ async def research_universe_at(ts: float = 0):
     yanıtlayabilir.
     """
     from app import universe_registry
+
     target = float(ts) if ts else time.time()
     result = await universe_registry.universe_at(target)
     return {**result, "requested_ts": target, "paper_only": True}
@@ -763,7 +954,12 @@ async def research_universe_at(ts: float = 0):
 
 @router.get("/api/decisions")
 async def get_decisions(limit: int = 500, offset: int = 0, symbol: str = "", strategy: str = ""):
-    return {"decisions": await database.get_decision_logs(limit, symbol or None, strategy or None, offset), "limit": limit, "offset": offset}
+    return {
+        "decisions": await database.get_decision_logs(limit, symbol or None, strategy or None, offset),
+        "limit": limit,
+        "offset": offset,
+    }
+
 
 @router.get("/api/llm/tool-logs")
 async def get_llm_tool_logs(limit: int = 500):
@@ -803,40 +999,65 @@ async def get_llm_vs_rules_csv(day: str | None = None, limit: int = 1000, includ
 
     # Başlık satırı
     headers = [
-        "İşlem ID", "Sembol", "Durum", "Giriş Zamanı", "Çıkış Zamanı",
-        "Giriş Fiyatı", "Çıkış Fiyatı", "İşlem Tutarı (TRY)", "Net PnL (TRY)",
-        "Net PnL (%)", "Çıkış Nedeni", "Radar Skoru", "Hedef (%)",
-        "LLM Kararı", "LLM Güven (%)", "Karşılaştırma Sonucu", "LLM Açıklaması",
+        "İşlem ID",
+        "Sembol",
+        "Durum",
+        "Giriş Zamanı",
+        "Çıkış Zamanı",
+        "Giriş Fiyatı",
+        "Çıkış Fiyatı",
+        "İşlem Tutarı (TRY)",
+        "Net PnL (TRY)",
+        "Net PnL (%)",
+        "Çıkış Nedeni",
+        "Radar Skoru",
+        "Hedef (%)",
+        "LLM Kararı",
+        "LLM Güven (%)",
+        "Karşılaştırma Sonucu",
+        "LLM Açıklaması",
     ]
     writer.writerow(headers)
 
     for t in trades:
-        entry_dt = datetime.fromtimestamp(t["entry_time"], tz=timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M:%S") if t.get("entry_time") else ""
-        exit_dt = datetime.fromtimestamp(t["exit_time"], tz=timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M:%S") if t.get("exit_time") else ""
-        writer.writerow([
-            t.get("trade_id", ""),
-            t.get("symbol", ""),
-            t.get("status", ""),
-            entry_dt,
-            exit_dt,
-            f"{float(t.get('entry_price') or 0):.6f}".replace(".", ","),
-            f"{float(t.get('exit_price') or 0):.6f}".replace(".", ",") if t.get("exit_price") else "",
-            f"{float(t.get('order_value_try') or 0):.2f}".replace(".", ","),
-            f"{float(t.get('pnl') or 0):.2f}".replace(".", ","),
-            f"{float(t.get('pnl_pct') or 0):.2f}%".replace(".", ","),
-            t.get("exit_reason", "") or "",
-            t.get("notification_score", "") or "",
-            f"{float(t.get('notification_target_pct') or 0):.2f}%".replace(".", ",") if t.get("notification_target_pct") else "",
-            t.get("llm_verdict", "DEĞERLENDİRİLMEDİ") or "DEĞERLENDİRİLMEDİ",
-            f"%{int(t['llm_confidence'])}" if t.get("llm_confidence") is not None else "",
-            t.get("comparison_label", ""),
-            (t.get("llm_summary") or "").replace(";", " - ").replace("\n", " "),
-        ])
+        entry_dt = (
+            datetime.fromtimestamp(t["entry_time"], tz=timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M:%S")
+            if t.get("entry_time")
+            else ""
+        )
+        exit_dt = (
+            datetime.fromtimestamp(t["exit_time"], tz=timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M:%S")
+            if t.get("exit_time")
+            else ""
+        )
+        writer.writerow(
+            [
+                t.get("trade_id", ""),
+                t.get("symbol", ""),
+                t.get("status", ""),
+                entry_dt,
+                exit_dt,
+                f"{float(t.get('entry_price') or 0):.6f}".replace(".", ","),
+                f"{float(t.get('exit_price') or 0):.6f}".replace(".", ",") if t.get("exit_price") else "",
+                f"{float(t.get('order_value_try') or 0):.2f}".replace(".", ","),
+                f"{float(t.get('pnl') or 0):.2f}".replace(".", ","),
+                f"{float(t.get('pnl_pct') or 0):.2f}%".replace(".", ","),
+                t.get("exit_reason", "") or "",
+                t.get("notification_score", "") or "",
+                f"{float(t.get('notification_target_pct') or 0):.2f}%".replace(".", ",")
+                if t.get("notification_target_pct")
+                else "",
+                t.get("llm_verdict", "DEĞERLENDİRİLMEDİ") or "DEĞERLENDİRİLMEDİ",
+                f"%{int(t['llm_confidence'])}" if t.get("llm_confidence") is not None else "",
+                t.get("comparison_label", ""),
+                (t.get("llm_summary") or "").replace(";", " - ").replace("\n", " "),
+            ]
+        )
 
     csv_data = output.getvalue()
     filename = f"kural_vs_llm_karsilastirma_{day or 'bugun'}.csv"
     return Response(
         content=csv_data,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
