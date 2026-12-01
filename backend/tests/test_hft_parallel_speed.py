@@ -53,3 +53,15 @@ def test_kapasite_araci_sunucuda_calisir():
     assert "/proc/loadavg" in s and "/proc/meminfo" in s
     assert "for update skip locked" not in s  # salt okunur araç
     assert "HFT_QUEUE_PARALLEL" in s
+
+
+def test_kline_her_iste_cekilir():
+    """Canlı: AUDIOTRY "fiyat yok · 1m mum=0" (kaynak='exit-signal' işi).
+
+    Kline bloğu yalnız `detail == 'vwap-backfill'` iken çalışıyordu; 'manual' /
+    'exit-signal' işlerinde fiyat hiç çekilmiyordu → kalibrasyon imkânsız,
+    satır sonsuza kadar error. Artık her işte denenir (mumlar varsa atlanır).
+    """
+    m = _m()
+    assert "kline her işte gerekli" in m
+    assert 'if detail_isim == "vwap-backfill":' not in m

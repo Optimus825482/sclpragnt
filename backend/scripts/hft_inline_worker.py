@@ -227,9 +227,12 @@ def run_once(conn, interval: int) -> bool:
         # 'vwap-backfill' işlerinde emir defteri indirilmez (süre yarıya iner).
         is_vwap = detail_isim == "vwap-backfill"
         kline_not = ""
-        if is_vwap:
-            # 2026-12-01: HFT ücretsiz katmanı 30 gün GERİYE 404 dönüyor; fiyat
-            # Binance TR 1m mumlarından alınır.
+        # 2026-12-01 (canlı: AUDIOTRY "fiyat yok · 1m mum=0" 19 error):
+        # kline indirmesi YALNIZ 'vwap-backfill' işlerinde çalışıyordu. 'manual'
+        # veya 'exit-signal' kaynaklı işlerde fiyat hiç çekilmiyor, kalibrasyon
+        # sonsuza kadar imkânsız kalıyordu. Artık HER işte gerekli (aşağıdaki
+        # blok zaten mumlar varsa indirmeyi atlıyor).
+        if True:  # noqa: SIM108 - kline her işte gerekli
             # 2026-12-01 (hızlandırma): mumlar elde VARSA yeniden İNDİRME.
             # Ölçüm: indirme 21 istek ≈ 20-25 sn — tekrar denemelerde tamamen
             # israftı (kuyruk: 77 done / 18 error). Profil DB'den üretilebiliyor.
