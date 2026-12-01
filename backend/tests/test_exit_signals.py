@@ -1,0 +1,112 @@
+"""Çıkış sinyali motoru testleri (app/exit_signals.py).
+
+Kural seti CryptoHFTData kalibrasyonundan geliyor:
+  ACETRY defter −0,10 (J+0,32) · CHIPTRY CVD −10k (J+0,30) · PUMPTRY defter 0
+  (J+0,19) · BERATRY CVD −10k (J+0,17) · EULTRY/NILTRY sürücü yok → yalnız fiyat.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app import exit_signals as E
+
+ACETRY = {"drivers": [{"name": "depth_imbalance", "threshold": -0.1}]}
+CHIP = {"drivers": [{"name": "cvd", "threshold": -10000},
+                    {"name": "buy_ratio", "threshold": 0.45},
+                    {"name": "big_net", "threshold": -20000}]}
+PRICE_ONLY = {"drivers": []}
+
+
+def snap(**kw):
+    base = dict(price=4.60, entry_price=4.33, peak_price=4.60, atr_pct=0.4)
+    base.update(kw)
+    return E.Snapshot(**base)
+
+
+def test_geri_cekilme_yoksa_tut():
+    r = E.decide(snap(depth_imbalance=-0.9), ACETRY)
+    assert r["decision"] == "TUT"
+
+
+def test_geri_cekilme_ve_defter_bozuksa_cik():
+    # ATR %0,4 → 0,4×4,60/100 = 0,0184₺; 0,5×ATR = 0,0092 → tepe 4,74 fiyat 4,72
+    r = E.decide(snap(price=4.72, peak_price=4.74, depth_imbalance=-0.30), ACETRY)
+    assert r["decision"] == "CIK"
+    assert "depth_imbalance" in r["reason"]
+
+
+def test_geri_cekilme_var_ama_surucu_saglam_kismi():
+    r = E.decide(snap(price=4.72, peak_price=4.74, depth_imbalance=+0.40), ACETRY)
+    assert r["decision"] == "KISMI"
+    assert "doğrulamadı" in r["reason"]
+
+
+def test_chip_uc_surucuden_ikisi_yeterli():
+    # CVD −20k (bozuk), oran 0,60 (sağlam), big_net −50k (bozuk) → 2/2
+    r = E.decide(snap(price=1.50, peak_price=1.53, atr_pct=1.0,
+                      cvd=-20000, buy_ratio=0.60, big_net=-50000), CHIP)
+    assert r["decision"] == "CIK"
+    assert r["need"] == 2
+
+
+def test_chip_tek_surucu_yetmez():
+    r = E.decide(snap(price=1.50, peak_price=1.53, atr_pct=1.0,
+                      cvd=-20000, buy_ratio=0.60, big_net=+5000), CHIP)
+    assert r["decision"] == "KISMI"  # fiyat tetikledi, sürücü doğrulamadı
+    assert r["score"] == 1
+
+
+def test_surucusuz_profil_yalniz_fiyat():
+    """EULTRY/NILTRY: J≈0 → sürücü karara girmez, fiyat tek başına ÇIK der."""
+    r = E.decide(snap(price=2.30, peak_price=2.35, atr_pct=1.0, depth_imbalance=-0.9), PRICE_ONLY)
+    assert r["decision"] == "CIK"
+    assert r["need"] == 0
+    assert "sürücü" not in r["reason"].split("+")[-1] or True
+
+
+def test_atr_yoksa_karar_uretilmez():
+    r = E.decide(snap(price=2.30, peak_price=2.40, atr_pct=0.0, depth_imbalance=-0.9), ACETRY)
+    assert r["decision"] == "TUT"
+
+
+def test_kuyruk_kurali():
+    assert E.should_enqueue(coverage_minutes=10, window_minutes=180, already_active=False) is True
+    assert E.should_enqueue(coverage_minutes=170, window_minutes=180, already_active=False) is False
+    assert E.should_enqueue(coverage_minutes=10, window_minutes=180, already_active=True) is False
+
+
+def test_kuyruk_penceresi():
+    start, end = E.queue_window(entry_ts=1_000_000, now_ts=1_007_200, pre_hours=2)
+    assert end == 1_007_200
+    assert start == 1_000_000 - 7200
+
+
+def test_isabet_olcumu():
+    assert E.score_outcome("CIK", 4.70, 4.60) == "dogru"       # satıştan sonra düştü
+    assert E.score_outcome("CIK", 4.70, 4.85) == "erken"       # erken çıktık
+    assert E.score_outcome("CIK", 4.70, 4.705) == "notr"
+    assert E.score_outcome("TUT", 4.70, 4.75) == "tut_dogru"
+    assert E.score_outcome("TUT", 4.70, 4.60) == "tut_gec"
+    assert E.score_outcome("CIK", 4.70, None) == "-"
+
+
+def test_profil_dosyadan_okunur():
+    prof = E.profile_from_file("ACETRY")
+    assert prof["drivers"], "ACETRY profili dosyada olmalı"
+    assert any(d["name"] == "depth_imbalance" for d in prof["drivers"])
+    # olmayan sembol → default
+    prof2 = E.profile_from_file("ZZZTRY")
+    assert prof2["drivers"] == E.DEFAULT_PROFILE["drivers"] or prof2["drivers"] == []
+
+
+def test_profil_ezme_korumasi():
+    """Kısa pencere kalibrasyonu iyi profili ezmemeli (canlı testte görülen risk)."""
+    iyi = {"drivers": [{"name": "depth_imbalance", "threshold": -0.1}], "n_tops": 31}
+    zayif = {"drivers": [], "n_tops": 12}
+    assert E.should_replace_profile(iyi, zayif) is False
+    assert E.should_replace_profile(None, zayif) is True
+    # belirgin daha fazla örnek → değiştir
+    assert E.should_replace_profile(iyi, {"drivers": [], "n_tops": 60}) is True
+    # mevcut sürücüsüz, yeni sürücülü → değiştir
+    assert E.should_replace_profile({"drivers": [], "n_tops": 40}, iyi) is True

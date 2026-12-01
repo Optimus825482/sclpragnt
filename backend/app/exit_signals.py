@@ -1,0 +1,266 @@
+"""Çıkış sinyali motoru — sembol bazlı kalibrasyon + karar + kayıt + kuyruk.
+
+AKIŞ (kullanıcı isteği 2026-12-01):
+  1. Gerçek Binance TR hesabında bir sembolde pozisyon açılır.
+  2. Bu modül `enqueue_backfill()` ile **eksik HFT verisini** kuyruğa yazar.
+  3. Sahadaki işçi (`scripts/hft_worker.py`) kuyruğu işler: saatlik parquet
+     indirir, dakikalık sürücüleri DB'ye yazar, BİTİNCE otomatik kalibrasyon
+     koşar ve `exit_calibration_profiles` tablosuna sembol profilini yazar.
+  4. `exit_signal_loop` (main.py) her pozisyon için kararı üretir, `exit_signal_log`
+     tablosuna kaydeder; panel bu kayıtları yukarı akan pencerede gösterir.
+  5. Sonradan bu kayıtlar, kararların ne kadar isabetli olduğunu ölçmek için
+     kullanılır (`scripts/exit_signal_review.py`).
+
+KARAR KURALI (ölçülmüş — bkz. `app/data/exit_calibration.json` doc):
+  * Fiyat geri çekilmesi ANA tetik: tepe − 0,5×ATR(1m) → ÇIK adayı.
+  * Sürücüler (sembole göre kalibre) **doğrulama** katmanı: kaç tanesi bozuk.
+  * Sürücü listesi boşsa (EULTRY/NILTRY ölçümü: J≈0) karar SADECE fiyatla verilir.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+logger = logging.getLogger("scalper.exit_signals")
+
+DDL = """
+create table if not exists exit_calibration_profiles (
+    symbol       text primary key,
+    drivers      jsonb not null default '[]'::jsonb,
+    n_tops       integer,
+    "window"     text,   -- Postgres: window rezerve kelime, tirnak zorunlu
+    note         text,
+    source       text default 'hft',
+    updated_at   timestamptz default now()
+);
+
+create table if not exists hft_backfill_queue (
+    id           bigserial primary key,
+    symbol       text not null,
+    hours_from   timestamptz not null,
+    hours_to     timestamptz not null,
+    status       text not null default 'queued',   -- queued|running|done|error
+    attempts     integer not null default 0,
+    detail       text,
+    created_at   timestamptz default now(),
+    updated_at   timestamptz default now()
+);
+create index if not exists hft_backfill_queue_status_idx on hft_backfill_queue (status, created_at);
+create unique index if not exists hft_backfill_queue_active_idx
+    on hft_backfill_queue (symbol) where status in ('queued', 'running');
+
+create table if not exists exit_signal_log (
+    id              bigserial primary key,
+    user_id         integer,
+    symbol          text not null,
+    ts              timestamptz not null default now(),
+    price           double precision,
+    entry_price     double precision,
+    peak_price      double precision,
+    pnl_pct         double precision,
+    dd_pct          double precision,
+    atr_pct         double precision,
+    depth_imbalance double precision,
+    cvd             double precision,
+    buy_ratio       double precision,
+    big_net         double precision,
+    score           integer,
+    need            integer,
+    drivers_detail  text,
+    decision        text,
+    reason          text,
+    mode            text,
+    profile_source  text,
+    followup_price  double precision,
+    followup_pct    double precision,
+    outcome         text
+);
+create index if not exists exit_signal_log_sym_idx on exit_signal_log (symbol, ts desc);
+create index if not exists exit_signal_log_ts_idx on exit_signal_log (ts desc);
+"""
+
+PROFILE_PATH = Path(__file__).resolve().parent / "data" / "exit_calibration.json"
+DEFAULT_PROFILE = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10, "j": 0.323}],
+                   "source": "default"}
+
+
+# ---------------------------------------------------------------------------
+# Saf karar fonksiyonu (test edilebilir, I/O yok)
+# ---------------------------------------------------------------------------
+@dataclass
+class Snapshot:
+    """Karar için gereken tek anlık görüntü."""
+    price: float
+    entry_price: float | None = None
+    peak_price: float | None = None
+    atr_pct: float = 0.0          # 1m ATR, YÜZDE
+    depth_imbalance: float | None = None
+    cvd: float | None = None
+    buy_ratio: float | None = None
+    big_net: float | None = None
+    stall: bool = False
+
+
+def _driver_values(s: Snapshot) -> dict[str, float | None]:
+    return {
+        "depth_imbalance": s.depth_imbalance,
+        "cvd": s.cvd,
+        "buy_ratio": s.buy_ratio,
+        "big_net": s.big_net,
+    }
+
+
+def decide(s: Snapshot, profile: dict) -> dict:
+    """Karar üret: {decision, score, need, reason, drivers}.
+
+    Ölçüm dayanağı (CryptoHFTData, +%4/−%2 tepeler):
+      ACETRY defter −0,10 J+0,32 · CHIPTRY CVD −10k J+0,30 · PUMPTRY defter 0 J+0,19
+      BERATRY CVD −10k J+0,17 · EULTRY/NILTRY hiçbiri (J≈0) → yalnız fiyat
+    """
+    drivers = profile.get("drivers") or []
+    vals = _driver_values(s)
+    broken: list[str] = []
+    for dr in drivers:
+        v = vals.get(dr.get("name"))
+        if v is None:
+            continue
+        if float(v) < float(dr.get("threshold", 0)):
+            broken.append(f"{dr['name']}<{dr.get('threshold')}")
+    need = 0 if not drivers else max(1, (len(drivers) + 1) // 2)
+
+    peak = s.peak_price or s.price
+    dd = max(0.0, peak - s.price)
+    dd_pct = (dd / s.price * 100) if s.price else 0.0
+    atr_abs = (s.atr_pct / 100.0) * s.price if s.price else 0.0
+    fast_drop = bool(atr_abs and dd >= 0.5 * atr_abs)
+    soft_drop = bool(atr_abs and dd >= 0.25 * atr_abs)
+
+    detail = ", ".join(broken) if broken else "sürücü sağlam"
+    if fast_drop and len(broken) >= need:
+        return {"decision": "CIK", "score": len(broken), "need": need,
+                "reason": f"0,5×ATR geri çekilme + {len(broken)}/{need} sürücü bozuk ({detail})",
+                "drivers": broken, "dd_pct": dd_pct}
+    if fast_drop:
+        return {"decision": "KISMI", "score": len(broken), "need": need,
+                "reason": "0,5×ATR geri çekilme (sürücü doğrulamadı)",
+                "drivers": broken, "dd_pct": dd_pct}
+    if soft_drop and len(broken) >= max(1, need):
+        return {"decision": "KISMI", "score": len(broken), "need": need,
+                "reason": f"0,25×ATR geri çekilme + {detail}",
+                "drivers": broken, "dd_pct": dd_pct}
+    if s.stall and len(broken) >= need and drivers:
+        return {"decision": "KISMI", "score": len(broken), "need": need,
+                "reason": f"duraklama + {detail}",
+                "drivers": broken, "dd_pct": dd_pct}
+    return {"decision": "TUT", "score": len(broken), "need": need,
+            "reason": "geri çekilme yok / sürücüler sağlam",
+            "drivers": broken, "dd_pct": dd_pct}
+
+
+# ---------------------------------------------------------------------------
+# Profil deposu: DB önce, sonra JSON dosyası, sonra varsayılan
+# ---------------------------------------------------------------------------
+def _file_profiles() -> dict:
+    try:
+        return json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def profile_from_file(symbol: str) -> dict:
+    data = _file_profiles()
+    prof = data.get(symbol.upper()) or data.get("default") or {}
+    return {"drivers": prof.get("drivers", []), "n_tops": prof.get("n_tops"),
+            "window": prof.get("window"), "source": "file"}
+
+
+async def load_profile(symbol: str, conn_factory=None) -> dict:
+    """Sembol profili: DB → JSON dosyası → varsayılan."""
+    symbol = symbol.upper()
+    try:
+        if conn_factory is not None:
+            row = conn_factory(symbol)
+            if row:
+                return {"drivers": row[0] or [], "n_tops": row[1],
+                        "window": row[2], "note": row[3], "source": "db"}
+    except Exception as exc:  # DB yoksa dosyaya düş
+        logger.debug("profil DB okunamadı (%s): %s", symbol, exc)
+    prof = profile_from_file(symbol)
+    if prof.get("drivers") or prof.get("n_tops"):
+        return prof
+    return dict(DEFAULT_PROFILE)
+
+
+# ---------------------------------------------------------------------------
+# Kuyruk yardımcıları (saf mantık — DB erişimi çağıranda)
+# ---------------------------------------------------------------------------
+def should_enqueue(coverage_minutes: int, window_minutes: int, already_active: bool) -> bool:
+    """Eksik veri varsa ve aynı sembol için aktif iş yoksa kuyruğa ekle."""
+    if already_active:
+        return False
+    if window_minutes <= 0:
+        return False
+    return coverage_minutes < int(window_minutes * 0.8)
+
+
+def queue_window(entry_ts: float, now_ts: float | None = None,
+                 pre_hours: float = 2.0) -> tuple[float, float]:
+    """Taranacak saat aralığı: girişten `pre_hours` önce → şimdi."""
+    now_ts = now_ts or time.time()
+    start = min(entry_ts, now_ts) - pre_hours * 3600
+    return (start, max(now_ts, entry_ts))
+
+
+def should_replace_profile(old: dict | None, new: dict) -> bool:
+    """Yeni kalibrasyon mevcut profilin yerine geçmeli mi?
+
+    KORUMA (2026-12-01, canlı testte görüldü): 15 günlük kısa pencere kalibrasyonu
+    (12 tepe, sürücü bulunamadı) 57 günlük iyi profili (defter −0,10 · J +0,32)
+    EZMEMELİ. Kural:
+      * mevcut yoksa → yaz
+      * yeni sürücü YOK, mevcut sürücü VAR → yazma
+      * yeni belirgin olarak daha fazla tepe görürse (×1,2) → yaz
+      * mevcut sürücüsüz, yeni sürücülü → yaz
+    """
+    if not old:
+        return True
+    old_drivers = old.get("drivers") or []
+    new_drivers = new.get("drivers") or []
+    old_n = int(old.get("n_tops") or 0)
+    new_n = int(new.get("n_tops") or 0)
+    # Belirgin daha büyük örneklem her zaman kazanır: 60 tepede sürücü bulunamadıysa
+    # bu, 31 tepelik "sürücü var" sonucundan daha güçlü kanıttır (yalnız fiyat).
+    if new_n >= old_n * 1.2:
+        return True
+    if not new_drivers and old_drivers:
+        return False
+    return bool(new_drivers) and not old_drivers
+
+
+# ---------------------------------------------------------------------------
+# Değerlendirme: karar isabeti (sonradan)
+# ---------------------------------------------------------------------------
+def score_outcome(decision: str, price: float, followup_price: float | None,
+                  threshold_pct: float = 0.3) -> str:
+    """Kaydın sonucu: CIK/KISMI kararı doğru muydu?
+
+    `dogru`  : karar sonrası fiyat `threshold_pct`'ten fazla düştü (kâr korundu)
+    `erken`  : fiyat aynı eşikten fazla YÜKSELDİ (erken çıkmışız)
+    `notr`   : oynaklık eşiğin altında
+    `-`      : takip fiyatı henüz yok (TUT kararları için sonuç ölçülmez)
+    """
+    if followup_price is None or not price:
+        return "-"
+    chg = (followup_price / price - 1) * 100
+    if decision == "TUT":
+        return "tut_dogru" if chg > -threshold_pct else "tut_gec"
+    if chg <= -threshold_pct:
+        return "dogru"
+    if chg >= threshold_pct:
+        return "erken"
+    return "notr"

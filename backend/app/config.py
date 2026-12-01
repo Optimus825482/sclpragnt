@@ -1545,6 +1545,17 @@ class Config:
     AUTO_PAPER_TIGHT_TRAIL_ACTIVATE_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_ACTIVATE_PCT", "0.5"))
     AUTO_PAPER_TIGHT_TRAIL_GAP_MIN_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_GAP_MIN_PCT", "0.1"))
     AUTO_PAPER_TIGHT_TRAIL_GAP_MAX_PCT = float(os.getenv("AUTO_PAPER_TIGHT_TRAIL_GAP_MAX_PCT", "2.0"))
+    # 2026-12-01 (kullanıcı): gerçek hesaptaki HER pozisyon için çıkış sinyali
+    # üret + kaydet; eksik HFT verisini kuyruğa yaz (işçi tamamlar, kalibre eder).
+    # Kapatmak için EXIT_SIGNAL_ENABLED=false.
+    EXIT_SIGNAL_ENABLED = os.getenv("EXIT_SIGNAL_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+    EXIT_SIGNAL_INTERVAL_SEC = float(os.getenv("EXIT_SIGNAL_INTERVAL_SEC", "20"))
+    # Çok küçük bakiyeleri (toz) izleme: TRY değeri bu eşiğin altındaysa atlanır.
+    EXIT_SIGNAL_MIN_VALUE_TRY = float(os.getenv("EXIT_SIGNAL_MIN_VALUE_TRY", "50"))
+    # Aynı karar tekrar tekrar yazılmasın: karar değişmediyse bu sürede 1 kayıt.
+    EXIT_SIGNAL_LOG_EVERY_SEC = float(os.getenv("EXIT_SIGNAL_LOG_EVERY_SEC", "60"))
+    # Kararın doğruluğunu ölçmek için kaç dakika sonraki fiyat takip edilir.
+    EXIT_SIGNAL_FOLLOWUP_MIN = float(os.getenv("EXIT_SIGNAL_FOLLOWUP_MIN", "15"))
     # Trailing/breakeven kapanışı sonrası aynı bildirimle yeniden açılış
     # (fiyat bildirim fiyatının üzerinde + ufuk süresi dolmadı + yükselme
     # eğilimi varsa). 2026-09-29 kârlılık analizi: koruma kapanışı sonrası

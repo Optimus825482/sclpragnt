@@ -37,6 +37,7 @@ from app.circuit_breaker import breaker as strategy_breaker
 from app import calibration as calibration_service
 from app.correlation import CorrelationMonitor, cluster_exposure
 from app.promotion import pipeline as promotion_pipeline
+from app import exit_signals
 from app import metrics
 from app import trailing_guard
 from app import universe_registry
@@ -997,6 +998,8 @@ async def startup_services():
     # --- Faz 2: Fiyat ve hesap verileri ---
     _start_background(binance_price_tick_loop, "binance-price-tick")
     _start_background(binance_trailing_guard_loop, "binance-trailing-guard")
+    _start_background(exit_signals_ensure_schema, "exit-signals-schema")
+    _start_background(exit_signal_loop, "exit-signal")
     await asyncio.sleep(_yield)
     _start_background(watch_prices_loop, "watch-prices")
     await asyncio.sleep(_yield)
@@ -4512,6 +4515,335 @@ async def binance_trailing_guard_loop():
             except Exception:
                 pass
         await asyncio.sleep(TRAILING_GUARD_INTERVAL_SEC)
+
+
+# ---------------------------------------------------------------------------
+# ÇIKIŞ SİNYALİ MOTORU (2026-12-01, kullanıcı isteği)
+#
+# Gerçek hesaptaki her pozisyon için sürücüleri toplar, sembolün kalibre profiliyle
+# karar üretir ve `exit_signal_log`'a yazar. Eksik HFT verisi varsa kuyruğa
+# ekler; sahadaki işçi (`scripts/hft_worker.py`) tamamlayıp kalibre eder.
+# ---------------------------------------------------------------------------
+_EXIT_SIGNAL_PEAK: dict[tuple[int, str], float] = {}
+_EXIT_SIGNAL_FIRST_SEEN: dict[tuple[int, str], float] = {}
+_EXIT_SIGNAL_LAST: dict[tuple[int, str], tuple[str, float]] = {}
+
+
+async def _exit_signal_drivers(symbol: str, price: float) -> dict:
+    """Canlı sürücüler: defter dengesi, CVD, alıcı oranı, ATR(1m), duraklama.
+
+    NOT: `big_net` (büyük işlem ₺ net akışı) canlı akışta yalnız SAYI olarak var
+    (`whale_buys/whale_sells`); kalibrasyon eşikleri ₺ cinsinden olduğu için
+    birim uyuşmazlığı yaratmamak adına `None` bırakılır ve karara sokulmaz.
+    """
+    out = {"depth_imbalance": None, "cvd": None, "buy_ratio": None,
+           "big_net": None, "atr_pct": 0.0, "stall": False}
+    try:
+        st = market.liquidity_status(symbol, 0, allow_warmup=True, ignore_ws_freshness=True)
+        if isinstance(st, dict) and st.get("data_ready"):
+            out["depth_imbalance"] = st.get("depth_imbalance")
+            flow = st.get("trade_flow") or {}
+            out["cvd"] = flow.get("cvd_try")
+            buy = float(flow.get("buy_notional_try") or 0)
+            sell = float(flow.get("sell_notional_try") or 0)
+            if buy + sell > 0:
+                out["buy_ratio"] = buy / (buy + sell)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("exit_signal %s: likidite okunamadı (%s)", symbol, exc)
+    try:
+        kline = market.get_ut_kline(symbol, "1m")
+        highs = list((kline or {}).get("highs") or [])
+        lows = list((kline or {}).get("lows") or [])
+        closes = list((kline or {}).get("closes") or [])
+        if len(highs) >= 16 and len(lows) == len(highs) == len(closes):
+            trs = [max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+                   for i in range(1, len(highs))]
+            atr_abs = sum(trs[-14:]) / min(14, len(trs)) if trs else 0.0
+            if price > 0:
+                out["atr_pct"] = atr_abs / price * 100.0
+            out["stall"] = max(highs[-5:]) < max(highs[-15:-5])
+    except Exception:
+        pass
+    return out
+
+
+def _exit_signal_profile_row(symbol: str):
+    def op(conn):
+        return conn.execute(
+            'select drivers, n_tops, "window", note from exit_calibration_profiles where symbol=%s',
+            (symbol,)).fetchone()
+    return op
+
+
+async def _exit_signal_queue(symbol: str, entry_ts: float, now_ts: float) -> None:
+    """Eksik HFT kapsaması varsa kuyruğa ekle (aktif iş varsa ekleme)."""
+    start, end = exit_signals.queue_window(entry_ts, now_ts)
+    window_minutes = int((end - start) / 60)
+    m_from, m_to = int(start) // 60, int(end) // 60
+
+    def op(conn):
+        cov = conn.execute(
+            "select count(*) from hft_minute_features where symbol=%s and minute_ts between %s and %s",
+            (symbol, m_from, m_to)).fetchone()[0]
+        active = conn.execute(
+            "select 1 from hft_backfill_queue where symbol=%s and status in ('queued','running')",
+            (symbol,)).fetchone()
+        return int(cov or 0), bool(active)
+
+    try:
+        cov, active = await database._run_db(op)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("exit_signal %s: kapsama okunamadı (%s)", symbol, exc)
+        return
+    if not exit_signals.should_enqueue(cov, window_minutes, active):
+        return
+
+    def ins(conn):
+        conn.execute(
+            """insert into hft_backfill_queue (symbol, hours_from, hours_to, status, detail)
+               values (%s, to_timestamp(%s), to_timestamp(%s), 'queued', 'exit-signal')""",
+            (symbol, start, end))
+        conn.commit()
+
+    try:
+        await database._run_db(ins)
+        logger.info("exit_signal %s: HFT verisi eksik (%s/%s dk) -> kuyruga eklendi",
+                    symbol, cov, window_minutes)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("exit_signal %s: kuyruga eklenemedi: %s", symbol, exc)
+
+
+async def _exit_signal_log(user_id: int, symbol: str, price: float, entry: float | None,
+                           peak: float, drivers: dict, res: dict, profile: dict) -> None:
+    def op(conn):
+        conn.execute(
+            """insert into exit_signal_log
+               (user_id, symbol, price, entry_price, peak_price, pnl_pct, dd_pct, atr_pct,
+                depth_imbalance, cvd, buy_ratio, big_net, score, need, drivers_detail,
+                decision, reason, mode, profile_source)
+               values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (user_id, symbol, price, entry, peak,
+             ((price / entry - 1) * 100) if entry else None, res.get("dd_pct"),
+             drivers.get("atr_pct"), drivers.get("depth_imbalance"), drivers.get("cvd"),
+             drivers.get("buy_ratio"), drivers.get("big_net"), res.get("score"),
+             res.get("need"), ", ".join(res.get("drivers") or []), res.get("decision"),
+             res.get("reason"), "live", profile.get("source") or "default"))
+        conn.commit()
+
+    try:
+        await database._run_db(op)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("exit_signal %s: log yazilamadi (%s)", symbol, exc)
+
+
+async def _exit_signal_followup() -> None:
+    """15 dk sonraki fiyatı doldur → karar isabeti ölçülebilir olsun."""
+    minutes = int(getattr(config, "EXIT_SIGNAL_FOLLOWUP_MIN", 15))
+
+    def sel(conn):
+        return conn.execute(
+            """select id, symbol, price, decision, extract(epoch from ts)::bigint
+               from exit_signal_log
+               where followup_price is null and decision <> 'TUT'
+                 and ts < now() - make_interval(mins => %s)
+               order by id desc limit 40""", (minutes,)).fetchall()
+
+    try:
+        rows = await database._run_db(sel)
+    except Exception:
+        return
+    for row_id, symbol, price, decision, ts in rows:
+        target_min = int(ts) // 60 + minutes
+
+        def px(conn, sym=symbol, m=target_min):
+            r = conn.execute(
+                """select close from historical_candles
+                   where symbol=%s and timeframe='1m' and open_time/60000=%s""",
+                (sym, m)).fetchone()
+            return float(r[0]) if r else None
+
+        try:
+            follow = await database._run_db(px)
+        except Exception:
+            continue
+        if not follow:
+            continue
+        outcome = exit_signals.score_outcome(decision, float(price or 0), follow)
+
+        def upd(conn, i=row_id, f=follow, o=outcome, p=float(price or 0)):
+            conn.execute(
+                """update exit_signal_log set followup_price=%s, followup_pct=%s, outcome=%s
+                   where id=%s""",
+                (f, ((f / p - 1) * 100) if p else None, o, i))
+            conn.commit()
+
+        try:
+            await database._run_db(upd)
+        except Exception:
+            continue
+
+
+async def exit_signals_ensure_schema() -> None:
+    """exit_calibration_profiles / hft_backfill_queue / exit_signal_log tablolari."""
+    def op(conn):
+        conn.execute(exit_signals.DDL)
+        conn.commit()
+    try:
+        await database._run_db(op)
+        logger.info("exit_signals: sema hazir")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("exit_signals: sema kurulamadi: %s", exc)
+
+
+async def exit_signal_loop():
+    """Gerçek hesap pozisyonları için çıkış kararı üret (vars. 20 sn)."""
+    if not getattr(config, "EXIT_SIGNAL_ENABLED", True):
+        logger.info("exit_signal_loop: EXIT_SIGNAL_ENABLED=false -> calismayacak")
+        return
+    await asyncio.sleep(25)
+    interval = float(getattr(config, "EXIT_SIGNAL_INTERVAL_SEC", 20))
+    while True:
+        try:
+            metrics.beat("exit_signal_loop")
+            users = await database.list_users()
+            for user in users:
+                uid = int(user["id"])
+                keys = await database.get_user_binance_keys(uid)
+                if not keys or not keys.get("api_key_encrypted"):
+                    continue
+                try:
+                    api_key = llm_analysis.decrypt_key(keys["api_key_encrypted"],
+                                                       primary_env="BINANCE_ENCRYPTION_KEY",
+                                                       fallback_env="LLM_ENCRYPTION_KEY")
+                    api_secret = llm_analysis.decrypt_key(keys["api_secret_encrypted"],
+                                                          primary_env="BINANCE_ENCRYPTION_KEY",
+                                                          fallback_env="LLM_ENCRYPTION_KEY")
+                except Exception:
+                    continue
+                principal = {"username": user.get("username")}
+                try:
+                    pos = await _binance_positions_uncached(principal, uid, api_key, api_secret)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("exit_signal user=%s pozisyon okunamadi: %s", uid, exc)
+                    continue
+                min_value = float(getattr(config, "EXIT_SIGNAL_MIN_VALUE_TRY", 50))
+                for h in pos.get("holdings") or []:
+                    symbol = str(h.get("symbol") or f"{h.get('asset')}TRY").upper()
+                    value = float(h.get("value_try") or 0)
+                    price = float(h.get("price") or 0)
+                    if value < min_value or price <= 0:
+                        continue
+                    key = (uid, symbol)
+                    now_ts = time.time()
+                    _EXIT_SIGNAL_FIRST_SEEN.setdefault(key, now_ts)
+                    entry = h.get("avg_cost") or h.get("cost_price") or h.get("entry_price")
+                    entry = float(entry) if entry else None
+                    guard = next((g for g in trailing_guard.all_states()
+                                  if g.user_id == uid and g.symbol == symbol), None)
+                    if entry is None and guard is not None:
+                        entry = float(guard.entry_price or 0) or None
+                    peak = max(_EXIT_SIGNAL_PEAK.get(key, 0.0), price)
+                    _EXIT_SIGNAL_PEAK[key] = peak
+                    drivers = await _exit_signal_drivers(symbol, price)
+                    profile = await exit_signals.load_profile(
+                        symbol, conn_factory=_exit_signal_profile_row(symbol))
+                    snap = exit_signals.Snapshot(
+                        price=price, entry_price=entry, peak_price=peak,
+                        atr_pct=float(drivers.get("atr_pct") or 0),
+                        depth_imbalance=drivers.get("depth_imbalance"),
+                        cvd=drivers.get("cvd"), buy_ratio=drivers.get("buy_ratio"),
+                        big_net=drivers.get("big_net"), stall=bool(drivers.get("stall")))
+                    res = exit_signals.decide(snap, profile)
+                    last_dec, last_ts = _EXIT_SIGNAL_LAST.get(key, ("", 0.0))
+                    every = float(getattr(config, "EXIT_SIGNAL_LOG_EVERY_SEC", 60))
+                    if res["decision"] != last_dec or (now_ts - last_ts) >= every:
+                        await _exit_signal_log(uid, symbol, price, entry, peak, drivers, res, profile)
+                        _EXIT_SIGNAL_LAST[key] = (res["decision"], now_ts)
+                        logger.info("exit_signal %s: %s (skor %s/%s - %s)",
+                                    symbol, res["decision"], res["score"], res["need"], res["reason"])
+                    await _exit_signal_queue(symbol, _EXIT_SIGNAL_FIRST_SEEN[key], now_ts)
+            await _exit_signal_followup()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("exit_signal_loop hata: %s", exc)
+            try:
+                metrics.beat_error("exit_signal_loop", exc)
+            except Exception:
+                pass
+        await asyncio.sleep(interval)
+
+
+@app.get("/api/binance/exit-signals")
+async def binance_exit_signals(request: Request, symbol: str | None = None, limit: int = 60):
+    """Son çıkış kararları (panel yukarı akan penceresi)."""
+    _require_user(request)
+    limit = max(1, min(int(limit or 60), 300))
+
+    def op(conn):
+        if symbol:
+            return conn.execute(
+                """select id, symbol, ts, price, pnl_pct, dd_pct, decision, reason, score, need,
+                          depth_imbalance, cvd, buy_ratio, outcome, followup_pct, profile_source
+                   from exit_signal_log where symbol=%s order by id desc limit %s""",
+                (symbol.upper(), limit)).fetchall()
+        return conn.execute(
+            """select id, symbol, ts, price, pnl_pct, dd_pct, decision, reason, score, need,
+                      depth_imbalance, cvd, buy_ratio, outcome, followup_pct, profile_source
+               from exit_signal_log order by id desc limit %s""", (limit,)).fetchall()
+
+    rows = await database._run_db(op)
+    out = []
+    for r in rows:
+        out.append({
+            "id": r[0], "symbol": r[1],
+            "ts": r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2]),
+            "price": r[3], "pnl_pct": r[4], "dd_pct": r[5], "decision": r[6], "reason": r[7],
+            "score": r[8], "need": r[9], "depth_imbalance": r[10], "cvd": r[11],
+            "buy_ratio": r[12], "outcome": r[13], "followup_pct": r[14], "profile_source": r[15],
+        })
+    return {"ok": True, "signals": out}
+
+
+@app.get("/api/hft/backfill")
+async def hft_backfill_status(request: Request, limit: int = 30):
+    """HFT veri tamamlama kuyruğunun durumu."""
+    _require_user(request)
+    limit = max(1, min(int(limit or 30), 200))
+
+    def op(conn):
+        return conn.execute(
+            """select id, symbol, hours_from, hours_to, status, attempts, detail, updated_at
+               from hft_backfill_queue order by id desc limit %s""", (limit,)).fetchall()
+
+    rows = await database._run_db(op)
+    return {"ok": True, "queue": [
+        {"id": r[0], "symbol": r[1], "from": str(r[2]), "to": str(r[3]), "status": r[4],
+         "attempts": r[5], "detail": r[6],
+         "updated_at": r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7])}
+        for r in rows]}
+
+
+@app.post("/api/hft/backfill/{symbol}")
+async def hft_backfill_enqueue(symbol: str, request: Request):
+    """Elle veri tamamlama + kalibrasyon tetikle."""
+    _require_user(request)
+    sym = symbol.upper()
+    now_ts = time.time()
+
+    def op(conn):
+        active = conn.execute(
+            "select 1 from hft_backfill_queue where symbol=%s and status in ('queued','running')",
+            (sym,)).fetchone()
+        if active:
+            return False
+        conn.execute(
+            """insert into hft_backfill_queue (symbol, hours_from, hours_to, status, detail)
+               values (%s, to_timestamp(%s), to_timestamp(%s), 'queued', 'manual')""",
+            (sym, now_ts - 60 * 86400, now_ts))
+        conn.commit()
+        return True
+
+    created = await database._run_db(op)
+    return {"ok": True, "queued": created, "symbol": sym}
 
 
 @app.get("/api/binance/trailing")
