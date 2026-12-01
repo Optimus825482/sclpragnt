@@ -38,6 +38,7 @@ from app import calibration as calibration_service
 from app.correlation import CorrelationMonitor, cluster_exposure
 from app.promotion import pipeline as promotion_pipeline
 from app import exit_signals
+from app import hft_inline
 from app import metrics
 from app import trailing_guard
 from app import universe_registry
@@ -1000,6 +1001,8 @@ async def startup_services():
     _start_background(binance_trailing_guard_loop, "binance-trailing-guard")
     _start_background(exit_signals_ensure_schema, "exit-signals-schema")
     _start_background(exit_signal_loop, "exit-signal")
+    # HFT veri toplama + kalibrasyon + düzeltme/tepe etiketleme (kuyruk boşken kendini tamamlar)
+    _start_background(hft_inline.hft_inline_worker_loop(), "hft-inline-worker")
     await asyncio.sleep(_yield)
     _start_background(watch_prices_loop, "watch-prices")
     await asyncio.sleep(_yield)

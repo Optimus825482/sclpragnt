@@ -1548,6 +1548,11 @@ class Config:
     # 2026-12-01 (kullanıcı): gerçek hesaptaki HER pozisyon için çıkış sinyali
     # üret + kaydet; eksik HFT verisini kuyruğa yaz (işçi tamamlar, kalibre eder).
     # Kapatmak için EXIT_SIGNAL_ENABLED=false.
+    # --- HFT veri toplama / kalibrasyon işçisi (backend içinde) ---
+    # Kapalıysa: hiçbir indirme/kalibrasyon yapılmaz (EXIT_SIGNAL_ENABLED'den bağımsız).
+    HFT_INLINE_WORKER = os.getenv("HFT_INLINE_WORKER", "true").strip().lower() in {"1", "true", "yes", "on"}
+    # Kuyruk yoklama aralığı (sn).
+    HFT_INLINE_INTERVAL_SEC = int(os.getenv("HFT_INLINE_INTERVAL_SEC", "45"))
     EXIT_SIGNAL_ENABLED = os.getenv("EXIT_SIGNAL_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
     EXIT_SIGNAL_INTERVAL_SEC = float(os.getenv("EXIT_SIGNAL_INTERVAL_SEC", "20"))
     # Çok küçük bakiyeleri (toz) izleme: TRY değeri bu eşiğin altındaysa atlanır.
