@@ -8,13 +8,18 @@ Bir pozisyonun tutulup tutulmayacağını **şu anki** verilerle söyler:
   * DURAKLAMA   : son 5 × 1m mumda yeni tepe var mı
 Çıktı: sürücü skoru (0-4) ve karar (TUT / KISMİ ÇIK / ÇIK) + seviyeler.
 
-KULLANIM: python scripts/live_exit_check.py ACETRY [--entry 4.42] [--samples 3]
+SÜREKLİ İZLEME: --samples 0 (varsayılan) → Ctrl+C'ye kadar döngü.
+Kararlar renkli: TUT=yeşil, KISMI=sarı, ÇIK=kırmızı; karar değişince alarm satırı.
+
+KULLANIM: python scripts/live_exit_check.py ACETRY [--entry 4.42] [--samples 0]
+          python scripts/live_exit_check.py ACETRY --full        # ayrıntılı blok
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
 import time
@@ -116,17 +121,93 @@ def verdict(r: dict) -> tuple[str, str]:
     return "TUT (izlemeye al)", "karışık sinyal"
 
 
+C = {
+    "TUT": "[92m", "TETIK": "[93m", "KISMI": "[93m", "CIK": "[91m",
+    "BOLD": "[1m", "DIM": "[2m", "CYAN": "[96m", "RED": "[91m",
+    "GREEN": "[92m", "YELLOW": "[93m", "R": "[0m",
+}
+
+
+def _enable_ansi() -> None:
+    """Windows konsolunda ANSI renklerini açar (PowerShell 7 zaten destekler)."""
+    if os.name == "nt":
+        try:
+            os.system("")
+        except Exception:
+            pass
+
+
+def _tag(karar: str) -> str:
+    if karar.startswith("ÇIK"):
+        return "CIK"
+    if karar.startswith("KISMİ"):
+        return "KISMI"
+    if karar.startswith("TUT (tetikte"):
+        return "TETIK"
+    return "TUT"
+
+
+def _color(text: str, key: str) -> str:
+    return f"{C.get(key, '')}{text}{C['R']}"
+
+
+def _compact(r: dict, sym: str, show_pnl: bool) -> str:
+    """Tek satırlık canlı özet (renkli)."""
+    d, f, s = r["depth"], r["flow"], r["stall_d"]
+    karar, gerekce = verdict(r)
+    tag = _tag(karar)
+    pnl_txt = ""
+    if show_pnl and r["pnl"] is not None:
+        col = "GREEN" if r["pnl"] > 0 else "RED"
+        pnl_txt = " " + _color(f"{r['pnl']:+.2f}%", col)
+    score_col = "RED" if r["score"] >= 3 else ("YELLOW" if r["score"] == 2 else "GREEN")
+    parts = [
+        _color(time.strftime("%H:%M:%S"), "DIM"),
+        f"{r['price']:.4f}{pnl_txt}",
+        f"skor {_color(str(r['score']) + '/4', score_col)}",
+        f"defter {d['imb']:+.2f}",
+        f"CVD {f['cvd']:+,.0f}",
+        (f"oran {f['ratio']:.2f}" if f["ratio"] is not None else "oran -"),
+        f"buyuk {f['big_buy']:,.0f}/{f['big_sell']:,.0f}",
+        (_color("DURAKLAMA", "YELLOW") if s["stall"] else "trend"),
+    ]
+    return "  ".join(parts) + "  → " + _color(karar, tag) + _color(f" ({gerekce})", "DIM")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("symbol")
     ap.add_argument("--entry", type=float, default=None)
-    ap.add_argument("--samples", type=int, default=3)
-    ap.add_argument("--gap", type=int, default=15)
+    ap.add_argument("--samples", type=int, default=0, help="0 = Ctrl+C'ye kadar sürekli")
+    ap.add_argument("--gap", type=int, default=15, help="örnekler arası saniye")
+    ap.add_argument("--full", action="store_true", help="her turda ayrıntılı blok")
     args = ap.parse_args()
+    _enable_ansi()
     sym = args.symbol.upper()
-    hist = []
-    for i in range(args.samples):
-        r = evaluate(sym, args.entry)
+    hist: list[int] = []
+    last_tag = None
+    print(_color(f"{sym} canlı çıkış takibi — çıkış için Ctrl+C", "BOLD"), flush=True)
+    i = 0
+    while True:
+        if args.samples and i >= args.samples:
+            break
+        i += 1
+        try:
+            r = evaluate(sym, args.entry)
+        except Exception as exc:
+            print(_color(f"[{time.strftime('%H:%M:%S')}] veri hatası: {exc} — tekrar deniyorum", "RED"), flush=True)
+            time.sleep(args.gap)
+            continue
+        if not args.full:
+            line = _compact(r, sym, args.entry is not None)
+            print(line, flush=True)
+            tag = _tag(verdict(r)[0])
+            if last_tag is not None and tag != last_tag:
+                print(_color(f"  >>> KARAR DEĞİŞTİ: {last_tag} → {tag}", "BOLD"), flush=True)
+            last_tag = tag
+            hist.append(r["score"])
+            time.sleep(args.gap)
+            continue
         d, f, s = r["depth"], r["flow"], r["stall_d"]
         print(f"\n=== {sym} örnek {i+1}/{args.samples} · fiyat {r['price']:.4f}"
               + (f" · girişe göre {r['pnl']:+.2f}%" if r["pnl"] is not None else ""))
@@ -140,12 +221,11 @@ def main():
               f" → duraklama={'EVET' if s['stall'] else 'hayır'} · hacim son5/önceki "
               f"{s['vol_last5']/s['vol_prev']:.2f}x" if s["vol_prev"] else "")
         karar, gerekce = verdict(r)
-        print(f"SÜRÜCÜ SKORU {r['score']}/4 → **{karar}** — {gerekce}")
+        print("SÜRÜCÜ SKORU " + str(r["score"]) + "/4 → " + _color(karar, _tag(karar)) + _color(" — " + gerekce, "DIM"))
         if r["reasons"]:
             print("  bozulan: " + ", ".join(r["reasons"]))
         hist.append(r["score"])
-        if i < args.samples - 1:
-            time.sleep(args.gap)
+        time.sleep(args.gap)
     if len(hist) > 1:
         print(f"\nskor seyri: {hist} ({'kötüleşiyor' if hist[-1] > hist[0] else 'iyileşiyor' if hist[-1] < hist[0] else 'sabit'})")
 
