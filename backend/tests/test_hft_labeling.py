@@ -62,3 +62,10 @@ def test_exit_edge_yoksa_esik_yukselir():
     assert decide(snap, prof)["decision"] == "TUT"      # %1,06 < 2,5
     snap2 = Snapshot(price=4.55, peak_price=4.75, atr_pct=0.4, depth_imbalance=-0.9)
     assert decide(snap2, prof)["decision"] == "CIK"     # %4,2 > 2,5
+
+
+def test_heal_behavior_db_yoksa_patlamaz():
+    """Davranış tamamlama işçisi DB erişimi olmadan sessizce atlar (döngü kırılmaz)."""
+    from app import hft_inline
+
+    assert hft_inline.heal_behavior(1) == []

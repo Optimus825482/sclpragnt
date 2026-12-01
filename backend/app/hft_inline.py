@@ -437,6 +437,47 @@ def process_row(conn, symbol: str, t0: float, t1: float) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 # Döngü
 # ---------------------------------------------------------------------------
+def heal_behavior(max_symbols: int = 1) -> list[str]:
+    """Davranış profili eksik sembolleri MEVCUT veriden üret (indirme yok).
+
+    Neden: kalibrasyon (sürücüler) ile davranış etiketlemesi (düzeltme/tepe) ayrı
+    koşuyor; eski sembollerde `behavior` boş kalıyordu ve panel "0 sembol hazır"
+    gösteriyordu. Bu fonksiyon kuyruk boşken eksikleri tamamlar.
+    """
+    def op(conn):
+        rows = conn.execute(
+            """select f.symbol, count(*) as n
+               from hft_minute_features f
+               left join exit_calibration_profiles p on p.symbol = f.symbol
+               where p.behavior is null
+               group by f.symbol having count(*) >= 600
+               order by count(*) desc limit %s""", (max_symbols,)).fetchall()
+        done = []
+        for sym, n in rows:
+            t1 = time.time()
+            behave = behavior_profile(conn, sym, t1 - 60 * 86400, t1)
+            if not behave:
+                continue
+            conn.execute(
+                """insert into exit_calibration_profiles (symbol, drivers, n_tops, "window", note, source, behavior, updated_at)
+                   values (%s, '[]'::jsonb, %s, '60d', 'davranis-tamamlama', 'inline-heal', %s::jsonb, now())
+                   on conflict (symbol) do update set behavior=excluded.behavior, updated_at=now()""",
+                (sym, int(behave.get("events") or 0), json.dumps(behave)))
+            done.append(sym)
+        if done:
+            conn.commit()
+        return done
+
+    try:
+        out = _run_sync(op)
+        if out:
+            logger.info("hft_inline_worker: davranis profili tamamlandi - %s", ", ".join(out))
+        return out or []
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("heal_behavior atlandi: %s", exc)
+        return []
+
+
 async def hft_inline_worker_loop() -> None:
     """Kuyruğu backend içinde işler (vars. 45 sn'de bir bakar)."""
     if not getattr(config, "HFT_INLINE_WORKER", True):
@@ -467,6 +508,8 @@ async def hft_inline_worker_loop() -> None:
 
             row = await database._run_db(claim)
             if not row:
+                # Kuyruk boş → eksik davranış profillerini mevcut veriden tamamla.
+                await asyncio.to_thread(heal_behavior, 1)
                 await asyncio.sleep(interval)
                 continue
             row_id, symbol, hours_from, hours_to = row

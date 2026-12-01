@@ -82,7 +82,8 @@ function PipelineHint({ st }: { st: PipelineStatus | null }) {
   const mins = st.coverage.reduce((a, c) => a + c.minutes, 0);
   const running = st.queue_counts["running"] || 0;
   const queued = st.queue_counts["queued"] || 0;
-  const ready = st.profiles.filter((p) => p.retreat_pct != null);
+  const withBehavior = st.profiles.filter((p) => p.retreat_pct != null);
+  const ready = st.profiles.filter((p) => p.retreat_pct != null || (p.n_tops ?? 0) > 0);
   return (
     <div className="space-y-1 px-2 pb-2 font-mono text-[11px] leading-relaxed text-bunker-muted">
       <p>
@@ -94,9 +95,13 @@ function PipelineHint({ st }: { st: PipelineStatus | null }) {
         Kalibrasyon: <span className="text-bunker-100">{ready.length}</span> sembol hazır
         {ready.slice(0, 3).map((p) => (
           <span key={p.symbol} className="ml-1 text-cyan-300">
-            {p.symbol}%{p.retreat_pct}
+            {p.symbol}
+            {p.retreat_pct != null ? `%${p.retreat_pct}` : "·"}
           </span>
         ))}
+        {ready.length > 0 && withBehavior.length === 0 ? (
+          <span className="ml-1 text-bunker-muted">(davranış etiketi hesaplanıyor)</span>
+        ) : null}
       </p>
       {(running > 0 || queued > 0) && (
         <p>
