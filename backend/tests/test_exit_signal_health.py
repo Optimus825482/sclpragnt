@@ -49,3 +49,18 @@ def test_posisyon_degiskeni_korunur():
     blok = m[i:i + 9000]
     assert "for _poz in holdings:" in blok
     assert "_hlt[" in blok
+
+
+def test_atlama_nedeni_okunamayan_pozisyonu_pozisyon_yok_diye_yazmaz():
+    """"pozisyon okunamadı" ile "gerçekten pozisyon yok" AYRI olmalı.
+
+    Canlı: with_keys=1, holdings=0, skip="pozisyon yok" görünüyordu; meğer
+    pozisyon çağrısı/anahtar çözme hata verip sessizce `continue` ediyordu.
+    """
+    m = (KOK / "app" / "main.py").read_text(encoding="utf-8")
+    i = m.index("async def exit_signal_loop")
+    blok = m[i:i + 9000]
+    assert "anahtar çözülemedi" in blok
+    assert "pozisyon okunamadı" in blok
+    # sessiz continue kalmamalı (decrypt/pozisyon hatalarında log + skip yazılır)
+    assert 'logger.warning("exit_signal user=%s pozisyon okunamadi' in blok

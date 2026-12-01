@@ -4802,13 +4802,19 @@ async def exit_signal_loop():
                     api_secret = llm_analysis.decrypt_key(keys["api_secret_encrypted"],
                                                           primary_env="BINANCE_ENCRYPTION_KEY",
                                                           fallback_env="LLM_ENCRYPTION_KEY")
-                except Exception:
+                except Exception as exc:  # noqa: BLE001
+                    # 2026-12-01: "0 sinyal"in sebebi okunamayan anahtar olabilir;
+                    # eskiden burada sessizce `continue` ediliyordu ve panel
+                    # "pozisyon yok" gibi görünüyordu. Artık ayırt edilir.
+                    _hlt["skip"] = f"anahtar çözülemedi ({type(exc).__name__})"
+                    logger.warning("exit_signal user=%s anahtar cozulemedi: %s", uid, exc)
                     continue
                 principal = {"username": user.get("username")}
                 try:
                     pos = await _binance_positions_uncached(principal, uid, api_key, api_secret)
                 except Exception as exc:  # noqa: BLE001
-                    logger.debug("exit_signal user=%s pozisyon okunamadi: %s", uid, exc)
+                    _hlt["skip"] = f"pozisyon okunamadı ({type(exc).__name__})"
+                    logger.warning("exit_signal user=%s pozisyon okunamadi: %s", uid, exc)
                     continue
                 min_value = float(getattr(config, "EXIT_SIGNAL_MIN_VALUE_TRY", 50))
                 holdings = pos.get("holdings") or []
