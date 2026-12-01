@@ -4628,6 +4628,29 @@ def exit_signal_health() -> dict:
     return dict(_EXIT_SIGNAL_HEALTH)
 
 
+def exit_position_fields(poz: dict) -> tuple[str, float, float, float | None]:
+    """Pozisyon satırından (sembol, fiyat, değer_try, giriş) çıkar.
+
+    2026-12-01 KRİTİK: `/api/binance-tr` pozisyonları `price_try`, `value_try`,
+    `avg_cost_try` adlarıyla döner; çıkış döngüsü ise `price` / `avg_cost`
+    okuyordu → fiyat 0 çıkıyor, HER pozisyon "toz/fiyatsız" sayılıyordu.
+    Canlı kanıt: `{"holdings": 84, "candidates": 0, "dust": 84,
+    "max_value_try": 73608}` — 73.608 TRY'lik pozisyon sinyal bile üretmedi.
+    Artık her iki adlandırma da desteklenir.
+    """
+    asset = str(poz.get("asset") or "").upper()
+    symbol = str(poz.get("symbol") or (f"{asset}TRY" if asset else "")).upper()
+    price = float(poz.get("price_try") or poz.get("price") or 0.0)
+    value = float(poz.get("value_try") or poz.get("value") or 0.0)
+    entry = (poz.get("avg_cost_try") or poz.get("avg_cost")
+             or poz.get("cost_price") or poz.get("entry_price"))
+    try:
+        entry = float(entry) if entry else None
+    except (TypeError, ValueError):
+        entry = None
+    return symbol, price, value, entry
+
+
 async def _exit_signal_drivers(symbol: str, price: float) -> dict:
     """Canlı sürücüler: defter dengesi, CVD, alıcı oranı, ATR(1m), duraklama.
 
@@ -4856,9 +4879,7 @@ async def exit_signal_loop():
                     if "gerçek hesapta açık pozisyon yok" not in _hlt["reasons"]:
                         _hlt["reasons"].append("gerçek hesapta açık pozisyon yok")
                 for _poz in holdings:
-                    symbol = str(_poz.get("symbol") or f"{_poz.get('asset')}TRY").upper()
-                    value = float(_poz.get("value_try") or 0)
-                    price = float(_poz.get("price") or 0)
+                    symbol, price, value, entry_poz = exit_position_fields(_poz)
                     _hlt["max_value_try"] = max(float(_hlt.get("max_value_try") or 0.0),
                                                 value)
                     if value < min_value or price <= 0:
@@ -4869,9 +4890,7 @@ async def exit_signal_loop():
                     _EXIT_SIGNAL_FIRST_SEEN.setdefault(key, now_ts)
                     _hlt["candidates"] = int(_hlt.get("candidates") or 0) + 1
                     _hlt["skip"] = ""
-                    entry = (_poz.get("avg_cost") or _poz.get("cost_price")
-                             or _poz.get("entry_price"))
-                    entry = float(entry) if entry else None
+                    entry = entry_poz
                     guard = next((g for g in trailing_guard.all_states()
                                   if g.user_id == uid and g.symbol == symbol), None)
                     if entry is None and guard is not None:
