@@ -106,6 +106,12 @@ def ensure_schema(conn) -> None:
 #: kalıyordu; claim() yalnız 'queued' aldığı için sembol SONSUZA KADAR bloke
 #: oluyordu (canlı: id=2 BMTTRY running — hiç ilerlemedi).
 QUEUE_STALE_MIN = env_int("HFT_QUEUE_STALE_MIN", 30)
+# 2026-12-01 (hızlandırma): pencere içinde bu kadar 1m mum varsa kline indirmesi
+# atlanır (yeniden denemelerde 20-25 sn/iş kazancı).
+KLINE_HAZIR_MUM = env_int("HFT_KLINE_HAZIR_MUM", 1000)
+# Paralel işçi sayısı (varsayılan 1 = mevcut davranış). Ölçüm için
+# `scripts/server_capacity.py` çalıştır: öneriyi oradan al.
+QUEUE_PARALLEL = env_int("HFT_QUEUE_PARALLEL", 1)
 
 
 def reset_stale(conn) -> int:
@@ -179,17 +185,22 @@ def reset_fixable_errors(conn) -> int:
 
 
 def claim(conn):
-    """Kuyruktan bir iş al (atomik: queued → running)."""
+    """Kuyruktan bir iş al — ATOMİK (paralel işçide çift alma olmaz).
+
+    2026-12-01 (paralelleştirme): eski sürüm `select ... limit 1` + ayrı
+    `update` yapıyordu; iki thread aynı satırı seçip ikisi de işleyebilirdi.
+    Artık tek ifadede `for update skip locked` ile satır kilitlenir ve
+    aynı anda gelen diğer işçi bir SONRAKİ satırı alır.
+    """
     row = conn.execute(
-        """select id, symbol, hours_from, hours_to, detail from hft_backfill_queue
-           where status='queued' order by id limit 1""").fetchone()
-    if not row:
-        conn.commit()
-        return None
-    conn.execute(
-        """update hft_backfill_queue
-           set status='running', attempts=attempts+1, updated_at=now()
-           where id=%s and status='queued'""", (row[0],))
+        """update hft_backfill_queue q
+              set status='running', attempts=attempts+1, updated_at=now()
+            where q.id = (select id from hft_backfill_queue
+                           where status='queued'
+                           order by id
+                           for update skip locked
+                           limit 1)
+        returning id, symbol, hours_from, hours_to, detail""").fetchone()
     conn.commit()
     return row
 
@@ -217,22 +228,45 @@ def run_once(conn, interval: int) -> bool:
         is_vwap = detail_isim == "vwap-backfill"
         kline_not = ""
         if is_vwap:
-            # 2026-12-01: HFT ücretsiz katmanı 30 gün GERİYE 404 dönüyor
-            # (indirme 20+ dk sürüp 0 satır yazıyordu). Fiyat artık Binance TR
-            # 1m mumlarından alınır: ~43 istek / ~10 sn, güvenilir.
+            # 2026-12-01: HFT ücretsiz katmanı 30 gün GERİYE 404 dönüyor; fiyat
+            # Binance TR 1m mumlarından alınır.
+            # 2026-12-01 (hızlandırma): mumlar elde VARSA yeniden İNDİRME.
+            # Ölçüm: indirme 21 istek ≈ 20-25 sn — tekrar denemelerde tamamen
+            # israftı (kuyruk: 77 done / 18 error). Profil DB'den üretilebiliyor.
             try:
-                mumlar = kline_backfill.fetch_range(symbol, days=hft_inline.PRICE_BACKFILL_DAYS)
-                yazilan, _not = kline_backfill.store_candles(conn, symbol, mumlar), ""
-                kline_not = f"{len(mumlar)} mum · {yazilan} yazildi"
-                logger.info("hft_worker: %s kline %s mum · %s", symbol, len(mumlar), kline_not)
-                # 2026-12-01: retained/vwap zincirine GÜVENME — profili doğrudan
-                # elimizdeki mumlardan üret ve yaz.
-                behave = hft_inline.behavior_from_rows(conn, symbol, mumlar)
-                if behave:
-                    hft_inline.save_behavior_only(conn, symbol, behave)
-                    kline_not += (f" · davranis: tepe %{behave.get('base_tepe_orani')}"
-                                  f" · esik %{behave.get('best_retreat_pct')}"
-                                  f" · {behave.get('events')} olay")
+                hazir = conn.execute(
+                    """select count(*) from historical_candles
+                       where timeframe='1m' and symbol=%s and open_time between %s and %s""",
+                    (symbol, int(t0f * 1000), int(t1f * 1000))).fetchone()[0]
+            except Exception:  # noqa: BLE001
+                conn.rollback()
+                hazir = 0
+            try:
+                if hazir and int(hazir) >= KLINE_HAZIR_MUM:
+                    kline_not = f"kline: mevcut {int(hazir)} mum (yeniden indirilmedi)"
+                    logger.info("hft_worker: %s kline atlandi (mevcut %s mum)",
+                                symbol, int(hazir))
+                    behave = hft_inline.behavior_profile(conn, symbol, t0f, t1f)
+                    if behave:
+                        hft_inline.save_behavior_only(conn, symbol, behave)
+                        kline_not += (f" · davranis: tepe %{behave.get('base_tepe_orani')}"
+                                      f" · esik %{behave.get('best_retreat_pct')}"
+                                      f" · {behave.get('events')} olay")
+                else:
+                    mumlar = kline_backfill.fetch_range(
+                        symbol, days=hft_inline.PRICE_BACKFILL_DAYS)
+                    yazilan = kline_backfill.store_candles(conn, symbol, mumlar)
+                    kline_not = f"{len(mumlar)} mum · {yazilan} yazildi"
+                    logger.info("hft_worker: %s kline %s mum · %s",
+                                symbol, len(mumlar), kline_not)
+                    # retained/vwap zincirine GÜVENME — profili doğrudan
+                    # elimizdeki mumlardan üret ve yaz.
+                    behave = hft_inline.behavior_from_rows(conn, symbol, mumlar)
+                    if behave:
+                        hft_inline.save_behavior_only(conn, symbol, behave)
+                        kline_not += (f" · davranis: tepe %{behave.get('base_tepe_orani')}"
+                                      f" · esik %{behave.get('best_retreat_pct')}"
+                                      f" · {behave.get('events')} olay")
             except Exception as exc:  # noqa: BLE001
                 conn.rollback()
                 kline_not = f"kline hata: {type(exc).__name__}: {exc}"
@@ -253,6 +287,32 @@ def run_once(conn, interval: int) -> bool:
     finish(conn, row_id, status, detail)
     logger.info("hft_worker: %s %s - %s (%.1f sn)", symbol, status, detail, time.time() - started)
     return True
+
+
+def _worker_turn() -> bool:
+    """Bir thread: KENDİ bağlantısıyla bir iş yap (psycopg bağlantısı thread-safe değil)."""
+    try:
+        with connect() as c:
+            return run_once(c, 0)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("hft_worker tur hatasi (%s): %s", type(exc).__name__, exc)
+        return False
+
+
+def run_parallel(n: int) -> bool:
+    """`n` işi PARALEL yap. En az biri iş yaptıysa True.
+
+    Neden paralel: her iş kline indirmesi (21 istek) + kalibrasyon içeriyor;
+    sıralı turda kuyruk 20+ sembolde dakikalar alıyor. Mumlar elde olduğunda
+    iş ~1 sn'ye indiği için paralellik çoğu zaman GEREKMEZ; yine de
+    `HFT_QUEUE_PARALLEL` ile açılabilir (önce `scripts/server_capacity.py`).
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    n = max(1, int(n))
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        sonuclar = [f.result() for f in [ex.submit(_worker_turn) for _ in range(n)]]
+    return any(sonuclar)
 
 
 def _bekle_kapali(interval_sec: int = 300) -> None:
@@ -302,8 +362,10 @@ def main() -> None:
         logger.warning("hft_worker: CRYPTOHFTDATA_API_KEY yok -> UCRETSIZ KATMAN "
                        "(IP basina 60 istek/dk). Indirmeler yavaslatildi.")
 
-    logger.info("hft_worker basladi · aralik=%ss · cache=%s · anahtar=%s",
-                args.interval, hft_inline.CACHE_DIR, "var" if hft_inline.api_key() else "YOK (ucretsiz katman)")
+    logger.info("hft_worker basladi · aralik=%ss · paralel=%s · kline-hazir=%s mum "
+                "· cache=%s · anahtar=%s",
+                args.interval, QUEUE_PARALLEL, KLINE_HAZIR_MUM, hft_inline.CACHE_DIR,
+                "var" if hft_inline.api_key() else "YOK (ucretsiz katman)")
     if not hft_inline.api_key():
         time.sleep(3)   # ücretsiz katmanda ilk tur öncesi kısa nefes
     turns = 0
@@ -315,7 +377,10 @@ def main() -> None:
                     reset_all_running(conn)
                     reset_fixable_errors(conn)   # bug nedeniyle düşen işler
                 reset_stale(conn)
-                busy = run_once(conn, args.interval)
+                if QUEUE_PARALLEL > 1:
+                    busy = run_parallel(QUEUE_PARALLEL)
+                else:
+                    busy = run_once(conn, args.interval)
         except Exception as exc:  # noqa: BLE001
             logger.warning("hft_worker turu basarisiz: %s: %s", type(exc).__name__, exc)
             busy = False
