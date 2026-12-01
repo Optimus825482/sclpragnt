@@ -234,6 +234,13 @@ async def hft_diag():
                 """select count(distinct symbol) as sembol, count(*) as toplam
                    from hft_minute_features""").fetchone()
         try:
+            mum = conn.execute(
+                """select count(*) as adet, count(distinct symbol) as sembol
+                   from historical_candles where timeframe='1m'""").fetchone()
+        except Exception:  # noqa: BLE001
+            conn.rollback()
+            mum = None
+        try:
             prof = conn.execute(
                 "select count(*) as toplam, count(behavior) as davranisli "
                 "from exit_calibration_profiles").fetchone()
@@ -246,17 +253,21 @@ async def hft_diag():
         son = conn.execute(
             """select symbol, status, detail, updated_at from hft_backfill_queue
                order by id desc limit 3""").fetchall()
-        return ozet, prof, q, son
+        return ozet, prof, q, son, mum
 
-    ozet, prof, q, son = await database._run_db(op)
+    ozet, prof, q, son, mum = await database._run_db(op)
     return {
         "ok": True,
         "generated_at": int(time.time()),
         "hft": {
             "symbols": int(ozet.get("sembol") or 0),
             "minutes": int(ozet.get("toplam") or 0),
-            "with_price": int(ozet.get("fiyatli") or 0),   # fiyat backfill ilerlemesi
+            "with_price": int(ozet.get("fiyatli") or 0),   # hft tablosunda vwap dolu
         },
+        # Fiyat artık Binance TR 1m mumlarından (kline) geliyor; etiketleme
+        # bunu kullanır. `candles` = yazılmış 1m mum sayısı.
+        "candles": {"rows": int(mum.get("adet") or 0) if mum else 0,
+                    "symbols": int(mum.get("sembol") or 0) if mum else 0},
         "profiles": {"total": int(prof.get("toplam") or 0),
                      "with_behavior": int(prof.get("davranisli") or 0)},
         "queue_counts": {str(r[0]): int(r[1]) for r in q},

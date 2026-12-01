@@ -164,6 +164,12 @@ def verdict_calibrated(r: dict) -> tuple[str, str]:
     strong = dd_pct >= thr_pct * 1.5
     drivers = (PROFILE.get("drivers") or [])
 
+    # SERT DÜŞÜŞ: sürücü onayı aranmaz. 2026-12-01 canlı: TRUMP 54,30 → 46,95
+    # (-%12,68) iken kural "TUT (sürücü sağlam)" diyordu — çıkış hiç tetiklenmedi.
+    if HARD_RETREAT_PCT > 0 and dd_pct >= HARD_RETREAT_PCT:
+        return "ÇIK", (f"SERT geri çekilme %{dd_pct:.2f} ≥ %{HARD_RETREAT_PCT:.1f} "
+                       f"(sürücü onayı beklenmez · {detail})")
+
     if not drivers:
         if dd_pct >= thr_pct:
             return "ÇIK", f"geri çekilme %{dd_pct:.2f} ≥ eşik %{thr_pct:.2f} (yalnız fiyat)"
@@ -233,7 +239,11 @@ def _color(text: str, key: str) -> str:
 
 
 MODE = "calibrated"
-MIN_RETREAT_PCT = 0.8   # taban geri çekilme (ölçülmüş: gürültü filtresi)
+
+# SERT düşüş: bu seviyede sürücü onayı ARANMAZ (2026-12-01 canlı: TRUMP -%12,68
+# iken 'TUT (sürücü sağlam)' diyordu).
+MIN_RETREAT_PCT = 0.8      # taban geri çekilme (ölçülmüş: gürültü filtresi)
+HARD_RETREAT_PCT = float(os.getenv("EXIT_SIGNAL_HARD_RETREAT_PCT", "5.0"))
 PERSIST_TURNS = 2       # kaç tur üst üste tetiklenirse karar verilir
 _LATCH: dict[str, float] = {}   # CIK kilitliyken o anki tepe
 _STREAK: dict[str, int] = {}    # üst üste tetik sayacı

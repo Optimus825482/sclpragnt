@@ -117,6 +117,14 @@ def _driver_values(s: Snapshot) -> dict[str, float | None]:
     }
 
 
+#: SERT geri çekilme eşiği (%). Bu seviyede sürücü onayı BEKLENMEZ — düşüş o
+#: kadar büyükse çıkılır. ÖLÇÜM: tepe sonrası 15 dk'da medyan geri verme 4,76
+#: puan (MFE'nin %128'i) → %5, "normal gürültü"nün belirgin üstünde.
+#: CANLI ÖRNEK (2026-12-01, TRUMP): fiyat 54,30 → 46,95 (**-%12,68**) iken kural
+#: "TUT (sürücü sağlam)" diyordu; sürücü onayı olmadığı için çıkış hiç tetiklenmedi.
+EXIT_SIGNAL_HARD_RETREAT_PCT = float(os.getenv("EXIT_SIGNAL_HARD_RETREAT_PCT", "5.0"))
+
+
 def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> dict:
     """Karar üret: **yalnız TUT veya CIK** (kullanıcı kararı 2026-12-01).
 
@@ -164,6 +172,13 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
     strong = dd_pct >= thr_pct * 1.5
     confirmed = dd_pct >= thr_pct and len(broken) >= need
     detail = ", ".join(broken) if broken else "sürücü sağlam"
+
+    # SERT GERİ ÇEKİLME: sürücü onayı aranmaz (sürücü "sağlam" görünse bile).
+    if EXIT_SIGNAL_HARD_RETREAT_PCT > 0 and dd_pct >= EXIT_SIGNAL_HARD_RETREAT_PCT:
+        return {"decision": "CIK", "score": len(broken), "need": need,
+                "reason": (f"SERT geri çekilme %{dd_pct:.2f} ≥ %{EXIT_SIGNAL_HARD_RETREAT_PCT:.1f} "
+                           f"(sürücü onayı beklenmez · {detail})"),
+                "drivers": broken, "dd_pct": dd_pct}
 
     if not drivers:
         if dd_pct >= thr_pct:

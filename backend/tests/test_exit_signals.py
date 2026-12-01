@@ -124,3 +124,26 @@ def test_profil_ezme_korumasi():
     assert E.should_replace_profile(iyi, {"drivers": [], "n_tops": 60}) is True
     # mevcut sürücüsüz, yeni sürücülü → değiştir
     assert E.should_replace_profile({"drivers": [], "n_tops": 40}, iyi) is True
+
+
+def test_sert_dususte_surucu_onayi_beklenmez():
+    """CANLI HATA (2026-12-01, TRUMP): fiyat 54,30 → 46,95 (-%12,68) iken kural
+    'TUT (sürücü sağlam)' diyordu; sürücü bozuk olmadığı için çıkış hiç
+    tetiklenmiyordu. Sert düşüşte sürücü onayı ARANMAZ."""
+    from app.exit_signals import EXIT_SIGNAL_HARD_RETREAT_PCT, Snapshot, decide
+
+    assert EXIT_SIGNAL_HARD_RETREAT_PCT == 5.0
+    prof = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10}]}
+    # -%12,68 ve sürücü SAĞLAM (defter +0,29 → bozuk değil)
+    snap = Snapshot(price=46.95, peak_price=53.76, atr_pct=0.5, depth_imbalance=0.29)
+    out = decide(snap, prof)
+    assert out["decision"] == "CIK", "sert düşüşte çıkış zorunlu"
+    assert "SERT" in out["reason"]
+
+
+def test_sert_esik_altinda_surucu_kurali_gecerli():
+    from app.exit_signals import Snapshot, decide
+
+    prof = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10}]}
+    snap = Snapshot(price=53.76, peak_price=54.30, atr_pct=0.5, depth_imbalance=0.29)
+    assert decide(snap, prof)["decision"] == "TUT"      # -%1,0, sürücü sağlam
