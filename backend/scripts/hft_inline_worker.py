@@ -149,6 +149,35 @@ def reset_all_running(conn) -> int:
         return 0
 
 
+def reset_fixable_errors(conn) -> int:
+    """Hatalı ama YENİDEN DENENEBİLİR işleri kuyruğa al (açılışta bir kez).
+
+    2026-12-01 (canlı): `kalibrasyon icin yetersiz veri` hatası, davranış
+    profilinin HFT sürücü satırı istemesinden kaynaklanıyordu (bug). Bug
+    düzeltildi; o satırlar `error` durumunda kaldığı için semboller bir daha
+    denenmiyordu. Burada, yalnız sayılan NEDENLERLE düşmüş ve deneme sayısı
+    düşük satırlar kuyruğa geri alınır. Kod hatası dışındaki hatalar
+    (ağ, kimlik, sembol yok) DOKUNULMAZ.
+    """
+    try:
+        rows = conn.execute(
+            """update hft_backfill_queue
+               set status='queued', attempts=0, detail='bug-fix yeniden deneme',
+                   updated_at=now()
+               where status='error' and attempts < 3
+                 and (detail like '%%yetersiz veri%%'
+                      or detail like '%%davranis verisi az%%')
+               returning id, symbol""").fetchall()
+        conn.commit()
+        for row in rows or []:
+            logger.warning("hft_worker: hatali is yeniden kuyruga alindi - id=%s %s", row[0], row[1])
+        return len(rows or [])
+    except Exception as exc:  # noqa: BLE001
+        conn.rollback()
+        logger.debug("hata kurtarma atlandi: %s", exc)
+        return 0
+
+
 def claim(conn):
     """Kuyruktan bir iş al (atomik: queued → running)."""
     row = conn.execute(
@@ -283,7 +312,8 @@ def main() -> None:
             with connect() as conn:
                 if turns == 0:
                     ensure_schema(conn)
-                    reset_all_running(conn)   # açılışta sahipsiz iş kalmaz
+                    reset_all_running(conn)
+                    reset_fixable_errors(conn)   # bug nedeniyle düşen işler
                 reset_stale(conn)
                 busy = run_once(conn, args.interval)
         except Exception as exc:  # noqa: BLE001

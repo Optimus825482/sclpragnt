@@ -46,6 +46,8 @@ _HEAL_SKIP: dict[str, float] = {}
 #: 30 gün → 14 gün: etiketleme için fazlasıyla yeterli (olaylar 3 dakikada bir
 #: taranıyor), Binance TR kline isteği sayısı yarıya iner (~43 → ~21 istek).
 PRICE_BACKFILL_DAYS = env_int("HFT_PRICE_BACKFILL_DAYS", 14)
+# 2026-12-01: ayni sembolu kac saatte bir yeniden denemeli (sonsuz dongu kilidi).
+PRICE_BACKFILL_RETRY_HOURS = env_num("HFT_PRICE_BACKFILL_RETRY_HOURS", 6.0)
 TOPS_PLAN = [(4.0, 2.0), (3.0, 1.5), (2.0, 1.0)]
 DRIVERS = ["depth_imbalance", "cvd", "buy_ratio", "big_net"]
 GRID = {
@@ -461,11 +463,18 @@ def behavior_profile(conn, symbol: str, t0: float, t1: float) -> dict | None:
             hi_f = float(hi) if hi is not None else float(vwap)
             lo_f = float(lo) if lo is not None else float(vwap)
             px[int(m)] = (hi_f, lo_f, float(vwap))
-    if len(px) < 400 or len(ft) < 400:
+    # 2026-12-01 (canlı sonsuz döngü): burada `ft >= 400` şartı vardı; AMPTRY
+    # gibi HFT sürücü verisi eski/seyrek sembollerde (hft dk=116) fiyat 20160
+    # mum olmasına rağmen davranış profili HİÇ üretilmiyordu. Etiketleme
+    # FİYAT ile yapılır (sürücüler opsiyonel) → yalnız fiyat aranır.
+    if len(px) < 400:
         logger.info(
             "hft worker: %s icin davranis verisi az (1m mum=%s, hft dk=%s) — "
             "fiyat verisi yoksa etiketleme yapilamaz", symbol, len(px), len(ft))
         return None
+    if len(ft) < 400:
+        logger.info("hft worker: %s davranis FIYAT ile etiketleniyor "
+                    "(surucu dk=%s, yetersiz)", symbol, len(ft))
     events = hft_labeling.detect_events(px, ft)
     return hft_labeling.build_behavior_profile(events)
 
@@ -577,17 +586,33 @@ def enqueue_price_backfill(conn, max_symbols: int = 1) -> list[str]:
     sonradan eklendi). Etiketleme fiyat ister; kullanıcı auth'lu backfill ucunu
     tetikleyemediği için işçi bunu KENDİSİ yapar.
     """
+    # 2026-12-01 (canlı sonsuz döngü): seçim yalnız `vwap IS NULL` bakıyordu.
+    # Kline backfill'i fiyatı `historical_candles`'a yazar, `vwap` kolonu eski
+    # satırlarda BOŞ kalır → aynı sembol her turda yeniden kuyruğa giriyordu
+    # (AMPTRY: 20+25+22 sn'lik sonsuz tekrar, kuyruk `error` doluyordu).
+    # Artık: pencere içinde 1m kline VARSA yeniden kuyruğa alınmaz; ayrıca son
+    # HFT_PRICE_BACKFILL_RETRY_HOURS saat içinde denenmiş sembol atlanır.
+    now_ts = time.time()
+    esik_ms = int((now_ts - PRICE_BACKFILL_DAYS * 86400) * 1000)
     try:
         rows = conn.execute(
             """select f.symbol from hft_minute_features f
                group by f.symbol
                having count(*) >= 200 and count(f.vwap) = 0
-               order by count(*) desc limit %s""", (max_symbols,)).fetchall()
+                  and not exists (
+                        select 1 from historical_candles h
+                         where h.symbol = f.symbol and h.timeframe = '1m'
+                           and h.open_time >= %s)
+                  and not exists (
+                        select 1 from hft_backfill_queue q
+                         where q.symbol = f.symbol
+                           and q.updated_at > now() - (%s * interval '1 hour'))
+               order by count(*) desc limit %s""",
+            (esik_ms, PRICE_BACKFILL_RETRY_HOURS, max_symbols)).fetchall()
     except Exception as exc:  # noqa: BLE001
         logger.debug("fiyat backfill sorgusu atlandi: %s", exc)
         return []
     queued: list[str] = []
-    now_ts = time.time()
     for (sym,) in rows:
         aktif = conn.execute(
             "select 1 from hft_backfill_queue where symbol=%s and status in ('queued','running')",
