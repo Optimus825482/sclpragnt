@@ -15,7 +15,6 @@ KAPATMA: `HFT_INLINE_WORKER=false`. Öncelik sırası: kuyruk → iş → boşsa
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -28,9 +27,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app import database
 from app import hft_labeling
-from app.config import config
 
 logger = logging.getLogger("scalper.hft_inline")
 
@@ -437,113 +434,34 @@ def process_row(conn, symbol: str, t0: float, t1: float) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 # Döngü
 # ---------------------------------------------------------------------------
-def heal_behavior(max_symbols: int = 1) -> list[str]:
+def heal_behavior_conn(conn, max_symbols: int = 1) -> list[str]:
     """Davranış profili eksik sembolleri MEVCUT veriden üret (indirme yok).
 
     Neden: kalibrasyon (sürücüler) ile davranış etiketlemesi (düzeltme/tepe) ayrı
     koşuyor; eski sembollerde `behavior` boş kalıyordu ve panel "0 sembol hazır"
     gösteriyordu. Bu fonksiyon kuyruk boşken eksikleri tamamlar.
     """
-    def op(conn):
-        rows = conn.execute(
-            """select f.symbol, count(*) as n
-               from hft_minute_features f
-               left join exit_calibration_profiles p on p.symbol = f.symbol
-               where p.behavior is null
-               group by f.symbol having count(*) >= 600
-               order by count(*) desc limit %s""", (max_symbols,)).fetchall()
-        done = []
-        for sym, n in rows:
-            t1 = time.time()
-            behave = behavior_profile(conn, sym, t1 - 60 * 86400, t1)
-            if not behave:
-                continue
-            conn.execute(
-                """insert into exit_calibration_profiles (symbol, drivers, n_tops, "window", note, source, behavior, updated_at)
-                   values (%s, '[]'::jsonb, %s, '60d', 'davranis-tamamlama', 'inline-heal', %s::jsonb, now())
-                   on conflict (symbol) do update set behavior=excluded.behavior, updated_at=now()""",
-                (sym, int(behave.get("events") or 0), json.dumps(behave)))
-            done.append(sym)
-        if done:
-            conn.commit()
-        return done
-
-    try:
-        out = _run_sync(op)
-        if out:
-            logger.info("hft_inline_worker: davranis profili tamamlandi - %s", ", ".join(out))
-        return out or []
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("heal_behavior atlandi: %s", exc)
-        return []
-
-
-async def hft_inline_worker_loop() -> None:
-    """Kuyruğu backend içinde işler (vars. 45 sn'de bir bakar)."""
-    if not getattr(config, "HFT_INLINE_WORKER", True):
-        logger.info("hft_inline_worker: HFT_INLINE_WORKER=false -> kapali")
-        return
-    if not PYARROW_OK:
-        logger.warning("hft_inline_worker: pyarrow yok -> devre disi (pip install pyarrow)")
-        return
-    if not api_key():
-        logger.info("hft_inline_worker: CRYPTOHFTDATA_API_KEY yok -> devre disi")
-        return
-    await asyncio.sleep(40)
-    interval = float(getattr(config, "HFT_INLINE_INTERVAL_SEC", 45))
-    while True:
-        try:
-            def claim(conn):
-                row = conn.execute(
-                    """select id, symbol, hours_from, hours_to from hft_backfill_queue
-                       where status='queued' order by id limit 1""").fetchone()
-                if not row:
-                    return None
-                conn.execute(
-                    """update hft_backfill_queue
-                       set status='running', attempts=attempts+1, updated_at=now()
-                       where id=%s and status='queued'""", (row[0],))
-                conn.commit()
-                return row
-
-            row = await database._run_db(claim)
-            if not row:
-                # Kuyruk boş → eksik davranış profillerini mevcut veriden tamamla.
-                await asyncio.to_thread(heal_behavior, 1)
-                await asyncio.sleep(interval)
-                continue
-            row_id, symbol, hours_from, hours_to = row
-            t0 = hours_from.timestamp() if hasattr(hours_from, "timestamp") else float(hours_from)
-            t1 = hours_to.timestamp() if hasattr(hours_to, "timestamp") else float(hours_to)
-            logger.info("hft_inline_worker: %s isleniyor (%s -> %s)", symbol, hours_from, hours_to)
-
-            def run(conn):
-                return process_row(conn, symbol, t0, t1)
-
-            status, detail = await asyncio.to_thread(lambda: _with_conn(run))
-
-            def finish(conn):
-                conn.execute(
-                    "update hft_backfill_queue set status=%s, detail=%s, updated_at=now() where id=%s",
-                    (status, detail[:400], row_id))
-                conn.commit()
-
-            await database._run_db(finish)
-            logger.info("hft_inline_worker: %s %s - %s", symbol, status, detail)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("hft_inline_worker hata: %s", exc)
-        await asyncio.sleep(interval)
-
-
-def _with_conn(fn):
-    """Senkron fonksiyonu havuz bağlantısıyla çalıştır (thread içinde)."""
-    def wrapper(conn):
-        return fn(conn)
-    return _run_sync(wrapper)
-
-
-def _run_sync(op):
-    """`database._execute` üzerinden senkron çalıştırma (havuz bağlantısı)."""
-    from app.database import _execute  # yerel import: döngüsel bağımlılık yok
-
-    return _execute(op)
+    rows = conn.execute(
+        """select f.symbol, count(*) as n
+           from hft_minute_features f
+           left join exit_calibration_profiles p on p.symbol = f.symbol
+           where p.behavior is null
+           group by f.symbol having count(*) >= 600
+           order by count(*) desc limit %s""", (max_symbols,)).fetchall()
+    done: list[str] = []
+    for sym, n in rows:
+        t1 = time.time()
+        behave = behavior_profile(conn, sym, t1 - 60 * 86400, t1)
+        if not behave:
+            continue
+        conn.execute(
+            """insert into exit_calibration_profiles (symbol, drivers, n_tops, "window", note, source, behavior, updated_at)
+               values (%s, '[]'::jsonb, %s, '60d', 'davranis-tamamlama', 'hft-worker', %s::jsonb, now())
+               on conflict (symbol) do update set behavior=excluded.behavior, updated_at=now()""",
+            (sym, int(behave.get("events") or 0), json.dumps(behave)))
+        done.append(sym)
+    if done:
+        conn.commit()
+    if done:
+        logger.info("hft worker: davranis profili tamamlandi - %s", ", ".join(done))
+    return done

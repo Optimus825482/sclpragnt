@@ -64,8 +64,18 @@ def test_exit_edge_yoksa_esik_yukselir():
     assert decide(snap2, prof)["decision"] == "CIK"     # %4,2 > 2,5
 
 
-def test_heal_behavior_db_yoksa_patlamaz():
-    """Davranış tamamlama işçisi DB erişimi olmadan sessizce atlar (döngü kırılmaz)."""
+def test_heal_behavior_bos_sonuc_baglanti_ile_calisir():
+    """Davranış tamamlama: veri yoksa boş liste döner (işçi döngüsü kırılmaz)."""
     from app import hft_inline
 
-    assert hft_inline.heal_behavior(1) == []
+    class FakeConn:
+        def execute(self, *a, **k):
+            class R:
+                def fetchall(self_inner):
+                    return []
+            return R()
+
+        def commit(self):
+            return None
+
+    assert hft_inline.heal_behavior_conn(FakeConn(), 1) == []

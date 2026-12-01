@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""HFT veri toplama + kalibrasyon + düzeltme/tepe etiketleme işçisi.
+
+NEDEN AYRI SERVİS (2026-12-01 kararı):
+  Backend imajında `pyarrow` YOK. İlk denemede işçi backend içinde çalıştırıldı
+  ama pyarrow bulunmadığı için sessizce devre dışı kaldı; ayrıca backend
+  startup'ını bozacak şekilde bağlanınca deploy düştü. `cvd-collector` imajında
+  pyarrow + cryptohftdata ZATEN var → işçi oraya taşındı. Backend yalnızca
+  sonuçları (exit_signal_log / exit_calibration_profiles) okur.
+
+NE YAPAR (döngü, vars. 45 sn):
+  1. `hft_backfill_queue`'dan `queued` bir satır alır (running'e çeker)
+  2. Saatlik parquet indirir → `hft_minute_features` (dakikalık sürücüler)
+  3. Sembolün tepelerinden eşikleri seçer → `exit_calibration_profiles.drivers`
+  4. Düzeltme/tepe etiketlemesi → `exit_calibration_profiles.behavior`
+  5. Kuyruk boşsa: `behavior`'ı boş kalmış sembolleri mevcut veriden tamamlar
+
+KAPATMA: HFT_WORKER_ENABLED=false veya servisi durdur.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app import hft_inline  # noqa: E402
+
+logger = logging.getLogger("scalper.hft_worker")
+
+DEFAULT_INTERVAL = 45
+MAX_ATTEMPTS = 3
+
+
+def db_url() -> str:
+    url = os.getenv("DATABASE_URL", "").strip()
+    if not url:
+        raise SystemExit("DATABASE_URL tanimli degil")
+    return url
+
+
+def connect():
+    import psycopg  # yerel import: imajda yoksa net mesaj versin
+
+    return psycopg.connect(db_url(), autocommit=False, connect_timeout=15)
+
+
+def claim(conn):
+    """Kuyruktan bir iş al (atomik: queued → running)."""
+    row = conn.execute(
+        """select id, symbol, hours_from, hours_to from hft_backfill_queue
+           where status='queued' order by id limit 1""").fetchone()
+    if not row:
+        conn.commit()
+        return None
+    conn.execute(
+        """update hft_backfill_queue
+           set status='running', attempts=attempts+1, updated_at=now()
+           where id=%s and status='queued'""", (row[0],))
+    conn.commit()
+    return row
+
+
+def finish(conn, row_id: int, status: str, detail: str) -> None:
+    conn.execute(
+        "update hft_backfill_queue set status=%s, detail=%s, updated_at=now() where id=%s",
+        (status, detail[:400], row_id))
+    conn.commit()
+
+
+def run_once(conn, interval: int) -> bool:
+    """Bir iş (veya boşta tamamlama) yap. İş yapıldıysa True."""
+    row = claim(conn)
+    if row is None:
+        done = hft_inline.heal_behavior_conn(conn, 1)
+        return bool(done)
+    row_id, symbol, t0, t1 = row
+    t0f = t0.timestamp() if hasattr(t0, "timestamp") else float(t0)
+    t1f = t1.timestamp() if hasattr(t1, "timestamp") else float(t1)
+    started = time.time()
+    try:
+        status, detail = hft_inline.process_row(conn, symbol, t0f, t1f)
+    except Exception as exc:  # noqa: BLE001
+        conn.rollback()
+        attempts = conn.execute(
+            "select attempts from hft_backfill_queue where id=%s", (row_id,)).fetchone()
+        n = int(attempts[0]) if attempts else MAX_ATTEMPTS
+        status = "error" if n >= MAX_ATTEMPTS else "queued"
+        detail = f"hata: {type(exc).__name__}: {exc}"
+    finish(conn, row_id, status, detail)
+    logger.info("hft_worker: %s %s - %s (%.1f sn)", symbol, status, detail, time.time() - started)
+    return True
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="HFT veri + kalibrasyon işçisi")
+    ap.add_argument("--interval", type=int, default=int(os.getenv("HFT_INLINE_INTERVAL_SEC", DEFAULT_INTERVAL)))
+    ap.add_argument("--once", action="store_true", help="tek tur çalış ve çık")
+    ap.add_argument("--max-turns", type=int, default=0, help="0 = sonsuz")
+    args = ap.parse_args()
+
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
+                        format="%(asctime)s %(levelname)s %(name)s %(message)s")
+
+    if os.getenv("HFT_WORKER_ENABLED", "true").strip().lower() not in {"1", "true", "yes", "on"}:
+        logger.info("hft_worker: HFT_WORKER_ENABLED=false -> kapali")
+        return
+    if not hft_inline.PYARROW_OK:
+        logger.error("hft_worker: pyarrow yok -> calisamaz (imaj: Dockerfile.collector)")
+        return
+    if not hft_inline.api_key():
+        logger.error("hft_worker: CRYPTOHFTDATA_API_KEY yok -> kapali")
+        return
+
+    logger.info("hft_worker basladi · aralik=%ss · cache=%s", args.interval, hft_inline.CACHE_DIR)
+    turns = 0
+    while True:
+        try:
+            with connect() as conn:
+                busy = run_once(conn, args.interval)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("hft_worker turu basarisiz: %s: %s", type(exc).__name__, exc)
+            busy = False
+        turns += 1
+        if args.once or (args.max_turns and turns >= args.max_turns):
+            return
+        time.sleep(2 if busy else args.interval)
+
+
+if __name__ == "__main__":
+    main()

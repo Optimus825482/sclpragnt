@@ -270,6 +270,32 @@ services:
       - "traefik.enable=false"
     logging: *default-logging
 
+  # HFT veri toplama + kalibrasyon + düzeltme/tepe etiketleme işçisi.
+  # cvd-collector imajını kullanır (pyarrow + psycopg orada kurulu); backend
+  # imajında pyarrow yok. Kuyruk boşken behavior profillerini tamamlar.
+  hft-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.collector
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: 0.5
+    environment:
+      # backend ile BİREBİR aynı ifade (aynı kullanıcı/parola/host/veritabanı)
+      DATABASE_URL: postgresql://${POSTGRES_USER:-scalper}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-scalper}
+      CRYPTOHFTDATA_API_KEY: ${CRYPTOHFTDATA_API_KEY:-}
+      HFT_WORKER_ENABLED: ${HFT_WORKER_ENABLED:-true}
+      HFT_INLINE_INTERVAL_SEC: ${HFT_INLINE_INTERVAL_SEC:-45}
+      HFT_CACHE: /tmp/hftcache
+      TZ: ${TZ:-Europe/Istanbul}
+    volumes:
+      - hft_cache:/tmp/hftcache
+    command: ["python", "scripts/hft_inline_worker.py"]
+    exclude_from_hc: true
+    labels:
+      - "traefik.enable=false"
+    logging: *default-logging
+
   autoheal:
     image: willfarrell/autoheal:1.2.0
     restart: unless-stopped
@@ -422,6 +448,7 @@ volumes:
   scalper_data:
   scalper_postgres_data:
   cvd_store:
+  hft_cache:
 
 # Coolify proxy (Traefik) ağı — compose dışında tanımlı external ağ.
 networks:

@@ -9,9 +9,21 @@ FROM python:3.12-slim
 WORKDIR /app
 
 # Sürüm sabit: cryptohftdata API'si saatlik parquet şemasıyla birlikte değişebilir.
-RUN pip install --no-cache-dir "cryptohftdata==0.8.1"
+# `psycopg[binary]`: HFT işçisi (scripts/hft_inline_worker.py) kuyruğu ve
+# kalibrasyon profillerini doğrudan Postgres'e yazar. Backend imajında pyarrow
+# YOK; bu yüzden işçi burada çalışır (2026-12-01 kararı).
+RUN pip install --no-cache-dir "cryptohftdata==0.8.1" "psycopg[binary]==3.1.18"
 
 COPY scripts/cvd_confirm_collector.py scripts/cvd_confirm_collector.py
+COPY scripts/hft_inline_worker.py scripts/hft_inline_worker.py
+# İşçinin kullandığı saf mantık modülleri (pandas/fastapi bağımlılığı yok):
+#   app/hft_inline.py     → indirme + dakikalık sürücüler + kalibrasyon
+#   app/hft_labeling.py   → düzeltme/tepe etiketlemesi
+#   app/exit_signals.py   → should_replace_profile koruması
+COPY app/__init__.py app/__init__.py
+COPY app/hft_inline.py app/hft_inline.py
+COPY app/hft_labeling.py app/hft_labeling.py
+COPY app/exit_signals.py app/exit_signals.py
 
 # Varsayılan: 10 dakikada bir, CVD_CONFIRMED_SYMBOLS sembollerini yokla.
 CMD ["python", "scripts/cvd_confirm_collector.py", "--daemon", "--interval", "600"]
