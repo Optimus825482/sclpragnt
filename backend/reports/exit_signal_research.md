@@ -19,6 +19,8 @@ Soru (Erkan): "Hedef en az zararla çıkmak değil, **maksimum kârı alıp çı
 
 **Sonuç cümlesi:** Literatür ve kendi ölçümümüz aynı yeri gösteriyor — *daha iyi bir tepe-tespit göstergesi* aramak verimsiz. Kârı büyüten üç gerçek kol: **(a) giriş seçiciliği, (b) ATR'ye ölçekli geniş izleme + rejim değişim tespiti, (c) komisyon/kayma maliyetini düşüren icra (maker limit)**.
 
+> **Bölüm 6 (doğrulanmış gerçek tarife) bu raporun en sert sonucudur:** Bronz tarifede taker+taker gidiş-dönüş **%0,40**. Ölçülen en iyi politika brütte +%0,09, en iyi filtre+çıkış kombinasyonu brütte +%0,28 → maker dışında hiçbir kombinasyon pozitif değil. Yani panelin 180 günlük **−%0,46/işlem** sonucu neredeyse tamamen **komisyondur**; çıkış kuralı değil.
+
 ---
 
 ## 1. Literatür detayı
@@ -105,9 +107,9 @@ Borgards (*NAJEF* 2021): kriptoda momentum dönemleri **hisseye göre daha uzun 
 Zirveden düşüş yerine: her turda (a) geri çekilme derinliği ATR cinsinden, (b) alıcı oranı düşüşü, (c) VWAP60 altına kayma, (d) hacim tükenişi — dördünü **log-olasılık oranı** gibi biriktir; skor eşiği aşınca ÇIK, kanıt azalınca skor sönümlenir (`decay`). Bu, `PERSIST_SEC` filtresinin yerini alır ve "tek titreme kararı çevirmez" garantisini matematiksel hale getirir.
 Ölçüm: aynı 554 işlemde sabit eşik vs birikimli skor; hedef MFE'nin %40'ından fazlasını korumak (şu an ~%30).
 
-### Adım 3 — İcra: maker limit çıkışı (maliyet kaldıracı)
-Tanaka'nın hayatta kalan tek dayanıklı bulgusu. Bugün çıkış piyasa emri kabul edilirse taker ücreti ödenir; **pasif limit + kısa süre bekleme + dolmazsa piyasa** modeli gidiş-dönüş maliyetini ~yarıya indirir. Bizim tablomuzda her politika −%0,2 komisyondan negatife dönüyor; **maliyetin 0,2 → 0,1 olması tüm tabloyu +0,1 puan yukarı kaydırır** ve en iyi politika başabaşa gelir.
-Ölçüm: mevcut `exit_signal_log` + emir defteri spread verisiyle "limit dolar mı" oranı; Binance TR maker/taker oranları doğrulanacak (varsayım yapmıyoruz).
+### Adım 3 — İcra: maker limit giriş+çıkış (maliyet kaldıracı)
+Tanaka'nın hayatta kalan tek dayanıklı bulgusu. **Doğrulanmış tarife (Bronz, 0–10M TRY/30g): maker %0,1000 · taker %0,2000** (BNB %25 indirimle %0,075 / %0,150). Yani gidiş-dönüş: **taker+taker %0,40 · taker/maker %0,30 · maker+maker %0,20 · maker+maker+BNB %0,15**.
+Ölçüm: `exit_signal_log` + emir defteri spread verisiyle "limit dolar mı" oranı. Girişler de maker'a çekilebilirse maliyet **%0,40 → %0,15** düşer; bu tek başına panelin işlem başına kaybının **%0,25'ini** siler.
 
 ### Adım 4 — Giriş seçiciliği (tek gerçek kenar kaynağı)
 SpreadAtlas ve Pindza'nın ortak sonucu: kenar girişte. Bizim ölçümde `taker5` üst yarı +%0,23, `cvd5` üst yarı +%0,20. Bunu **çoklu-test kontrolüyle** yeniden ölçmek gerekir (train/test ayrımı + Bonferroni). Geçerse canlıda "giriş uygun mu" bayrağı olur; geçmezse **kenar yok** deriz ve beklentiyi düşürürüz.
@@ -141,3 +143,56 @@ SpreadAtlas ve Pindza'nın ortak sonucu: kenar girişte. Bizim ölçümde `taker
 15. juitindev, *pump-fade* — look-ahead bias: +%8,01 → −%5,60 (2026) — https://github.com/juitindev/pump-fade
 
 > Not: 5, 6, 7 no.lu çalışmalar tez/doktora seviyesinde; 12 no.lu kohort küçük ve paper — kanıt hiyerarşisinde alt sırada. Buna karşılık 1, 2, 3, 4, 5 hakemli/preprint ve doğrudan bizim sorunumuza cevap veriyor.
+
+---
+
+## 6. Doğrulanmış gerçek tarife ve sonuçları (Erkan'ın ekran görüntüsü, Bronz/Standart)
+
+| Kalem | Tek yön | Gidiş-dönüş |
+|---|---|---|
+| Maker (limit) | %0,1000 | **%0,20** |
+| Taker (piyasa) | %0,2000 | **%0,40** |
+| Taker giriş / maker çıkış | %0,20 + %0,10 | %0,30 |
+| Maker+maker, BNB %25 indirimli | %0,075 | **%0,15** |
+
+> Önceki hesaplarımda %0,20 gidiş-dönüş varsaymıştım. **Gerçek taker+taker %0,40 — iki katı.** Rapor tabloları bu yüzden fazla iyimserdi.
+
+### 6.1 Stop-loss boyutu eklendikten sonra politika tablosu (554 işlem, 10 sembol)
+
+İlk tabloda hiçbir politikada stop yoktu; ortalama kuyruk kayıplarıyla sıfırlanıyordu (TP+1: kazananlar +%1,00, kaybedenler ort. −%2,76). Sert stop + muhafazakâr sıralama (aynı mumda stop, TP'den önce) eklendiğinde:
+
+| Politika | Brüt ort. | Medyan | Kazanma | Net (maker+BNB %0,15) | Net (taker %0,40) |
+|---|---|---|---|---|---|
+| **SL1.0-CANLI** | **+0,09%** | −0,55% | %34 | −0,06% | −0,31% |
+| TP+8 | +0,07% | −0,31% | %44 | −0,08% | −0,33% |
+| SL1.5-CANLI | +0,06% | −0,46% | %36 | −0,09% | −0,34% |
+| SL0.5-CANLI | +0,06% | −0,50% | %23 | −0,09% | −0,34% |
+| CANLI1.2 (bugünkü canlı kural) | +0,04% | −0,46% | %36 | −0,11% | −0,36% |
+| ZAMAN30 | +0,03% | −0,21% | %42 | −0,12% | −0,37% |
+| SL1.0-GV30 | +0,02% | −1,00% | %46 | −0,13% | −0,38% |
+| TP+1 (stopsuz) | −0,09% | +1,00% | %71 | −0,24% | −0,49% |
+| GV30 (stopsuz) | −0,04% | +0,60% | %68 | −0,19% | −0,44% |
+
+Stop eklemek ortalamayı iyileştiriyor (+0,09 vs +0,04) ama **kazanma oranını düşürüyor** (%34). Net sonuç: stop'lu politikalarda medyan negatif, stopsuz politikalarda medyan pozitif ama ortalama negatif. **Hiçbiri %0,20'lik maker maliyetini karşılamıyor.**
+
+### 6.2 Giriş filtresi + stop'lu çıkış + gerçek komisyon (asıl karar tablosu)
+
+| Gösterge (üst yarı) | Brüt | Net maker+BNB | Net taker |
+|---|---|---|---|
+| **cvd5 üst yarı** | **+0,28%** | **+0,13%** | −0,12% |
+| taker5 üst yarı | +0,23% | +0,08% | −0,17% |
+| cvd15 üst yarı | +0,22% | +0,07% | −0,18% |
+| cvd_div üst yarı | +0,14% | −0,01% | −0,26% |
+| vwap_dist üst yarı | +0,07% | −0,08% | −0,33% |
+
+**Tek pozitif hücre: maker+maker+BNB ile cvd5/taker5 filtresi → +0,13% / +0,08% per işlem.** Bu, 1–2 hafta gerçek veriyle doğrulanmadan canlıya alınacak bir kenar değil; ama %0,13'lük bir kenarın bile **komisyon rejimine** bağlı olduğunu gösteriyor.
+
+### 6.3 Panelin gerçek −%0,46/işlem kaybının ayrıştırması
+
+180 gün, 3.396 işlem, ort. −%0,46. Ölçülen komisyon taker+taker **−%0,40**. Kalan **−%0,06** brüt kenar (ölçümümüzdeki ~%0 ile uyumlu).
+**Sonuç: panel para kaybetmiyor, komisyon ödüyor.** Çıkış kuralını değiştirmek bu denklemi çevirmez; **komisyon rejimini değiştirmek** (maker-only + BNB) işlem başına ~%0,25 kazandırır ve stratejiyi başabaşın üstüne taşıyabilir *eğer* brüt kenar +%0,15'i aşarsa.
+
+### 6.4 Karar (ölçüme dayalı)
+1. **Bugünkü haliyle 1 dk scalping TRY paritelerinde yapısal olarak negatif.** Taker ile matematiksel olarak imkânsız (ihtiyaç +%0,40 brüt, ölçülen +%0,09).
+2. Pozitif olma şartı üçlü: **maker giriş + maker çıkış + BNB indirimi** (%0,15) **ve** brüt kenar ≥ %0,15. Filtreli ölçüm +%0,28 veriyor → teorik olarak mümkün, gerçek dolumla kanıtlanmadı.
+3. Bu yüzden sıradaki iş **sinyal iyileştirmek değil, icra modelini değiştirmek**: limit emir dolum oranını ölçmek. Dolum oranı düşükse kenar kayma ile geri gider.

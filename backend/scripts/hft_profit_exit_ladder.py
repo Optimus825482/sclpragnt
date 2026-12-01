@@ -127,55 +127,75 @@ def karlar(rows: list[dict], t: int) -> dict:
     def k(x: float) -> float:
         return (x / giris - 1) * 100
 
-    def sabit_tp(hedef: float) -> float:
-        for r in yol:
+    def stop_kes(y: list[dict], sl: float) -> list[dict]:
+        """Sert stop: mum içinde low, stop seviyesini deliyorsa stop İLK tetiklenir.
+
+        Muhafazakâr sıralama: aynı mumda hem TP hem stop görülürse stop varsayılır
+        (Fonseca 2026 'stop-exit sequencing violation' uyarısı). Stop mumu yola
+        -sl kapanışıyla eklenir; böylece hangi politika olursa olsun o fiyattan çıkar.
+        """
+        alt = giris * (1 - sl / 100.0)
+        for i, r in enumerate(y):
+            if k(r["l"]) <= -sl:
+                return y[:i] + [{"h": alt, "l": alt, "c": alt}]
+        return y
+
+    def sabit_tp(hedef: float, y: list[dict] | None = None) -> float:
+        y = yol if y is None else y
+        for r in y:
             if k(r["h"]) >= hedef:
                 return hedef
-        return k(yol[-1]["c"])
+        return k(y[-1]["c"])
 
-    def canli_kural(esik: float = 1.2) -> float:
+    def canli_kural(esik: float = 1.2, y: list[dict] | None = None) -> float:
         """Mevcut canlı kural: zirveden %esik geri çekilme (yalnız fiyat)."""
+        y = yol if y is None else y
         zirve = giris
-        for r in yol:
+        for r in y:
             zirve = max(zirve, r["h"])
             if (zirve - r["c"]) / r["c"] * 100 >= esik:
                 return k(r["c"])
-        return k(yol[-1]["c"])
+        return k(y[-1]["c"])
 
-    def atr_iz(kat: float) -> float:
+    def atr_iz(kat: float, y: list[dict] | None = None) -> float:
+        y = yol if y is None else y
         zirve = giris
-        for r in yol:
+        for r in y:
             zirve = max(zirve, r["h"])
             if r["c"] <= zirve - kat * atr:
                 return k(r["c"])
-        return k(yol[-1]["c"])
+        return k(y[-1]["c"])
 
-    def geri_verme(oran: float, aktivasyon: float = 1.0) -> float:
+    def geri_verme(oran: float, aktivasyon: float = 1.0,
+                   y: list[dict] | None = None) -> float:
+        y = yol if y is None else y
         tepe_k = 0.0
-        for r in yol:
+        for r in y:
             tepe_k = max(tepe_k, k(r["h"]))
             if tepe_k < aktivasyon:
                 continue
             if k(r["c"]) <= tepe_k * (1 - oran):
                 return k(r["c"])
-        return k(yol[-1]["c"])
+        return k(y[-1]["c"])
 
     def merdiven(kilit_esik: float = 2.0, kilit_oran: float = 0.5,
-                 geri: float = 0.30) -> float:
+                 geri: float = 0.30, y: list[dict] | None = None) -> float:
+        y = yol if y is None else y
         tepe_k = 0.0
-        for r in yol:
+        for r in y:
             tepe_k = max(tepe_k, k(r["h"]))
             kk = k(r["c"])
             if tepe_k >= kilit_esik:
                 kilitli = tepe_k * kilit_oran
                 if kk <= max(kilitli * (1 - geri), kilitli - 3.0):
                     return kk
-        return k(yol[-1]["c"])
+        return k(y[-1]["c"])
 
-    def zaman(dk: int) -> float:
-        return k(yol[min(dk, len(yol)) - 1]["c"])
+    def zaman(dk: int, y: list[dict] | None = None) -> float:
+        y = yol if y is None else y
+        return k(y[min(dk, len(y)) - 1]["c"])
 
-    return {
+    cikti = {
         "MFE": max(k(r["h"]) for r in yol),
         "TP+1": sabit_tp(1), "TP+2": sabit_tp(2), "TP+3": sabit_tp(3),
         "TP+5": sabit_tp(5), "TP+8": sabit_tp(8),
@@ -185,6 +205,17 @@ def karlar(rows: list[dict], t: int) -> dict:
         "MERDIVEN": merdiven(), "ZAMAN15": zaman(15), "ZAMAN30": zaman(30),
         "ZAMAN60": zaman(60), "TUT120": k(yol[-1]["c"]),
     }
+    # STOP-LOSS BOYUTU: politika tek başına değil, sert stop ile birlikte ölçülür.
+    # Tabloda stopsuz politikaların ortalaması kuyruk kayıplarıyla sıfırlanıyordu
+    # (TP+1: kazanan +1.00%, kaybeden ort. -2.76%).
+    for sl in (0.5, 1.0, 1.5):
+        ys = stop_kes(yol, sl)
+        cikti[f"SL{sl}-TP1"] = sabit_tp(1, ys)
+        cikti[f"SL{sl}-TP3"] = sabit_tp(3, ys)
+        cikti[f"SL{sl}-GV30"] = geri_verme(0.30, y=ys)
+        cikti[f"SL{sl}-CANLI"] = canli_kural(1.2, ys)
+        cikti[f"SL{sl}-ATR1"] = atr_iz(1.0, ys)
+    return cikti
 
 
 def metrikler(rows: list[dict], t: int) -> dict:
@@ -262,24 +293,26 @@ def ozet(olaylar: list[tuple[dict, dict]]) -> str:
         L.append(f"| {ad} | {en_iyi[0]:+.3f} | {en_iyi[1]:.3f} |")
     # FİLTRE ÖLÇÜMÜ: hangi GİRİŞ koşulu pozitif beklenti veriyor?
     # Çıkış sabit GV30 (kârın %30'u geri verilince çık) — en sık kazanan politika.
-    L += ["", "## Giriş filtresi (çıkış = GV30)",
-          "| Gösterge | alt yarı | üst yarı | en iyi eşik | o grupta ort. |",
+    # FILTRE + KOMISYON: giris filtresinin NET katkisi.
+    # Gercek Binance TR Bronz tarifesi: maker %0.10 / taker %0.20 (tek yon).
+    CIKIS = "SL1.0-CANLI"
+    MALIYET = {"taker+taker": 0.40, "taker/maker": 0.30,
+               "maker+maker": 0.20, "maker+maker+BNB": 0.15}
+    L += ["", "## Giris filtresi + komisyon (cikis = " + CIKIS + ")",
+          "",
+          "| Gosterge | alt yari brut | ust yari brut | net maker+BNB | net taker+taker |",
           "|---|---|---|---|---|"]
     for ad in mt[0]:
         degerler = sorted(m[ad] for m in mt)
         med = statistics.median(degerler)
-        alt = [kar["GV30"] for kar, m in olaylar if m[ad] <= med]
-        ust = [kar["GV30"] for kar, m in olaylar if m[ad] > med]
-        en_iyi = (-9e9, 0.0, 0)
-        for thr in degerler[::max(1, len(degerler) // 12)]:
-            grup = [kar["GV30"] for kar, m in olaylar if m[ad] <= thr]
-            if len(grup) >= 30:
-                o = statistics.fmean(grup)
-                if o > en_iyi[0]:
-                    en_iyi = (o, thr, len(grup))
-        L.append(f"| {ad} | {statistics.fmean(alt) if alt else 0:+.2f}% | "
-                 f"{statistics.fmean(ust) if ust else 0:+.2f}% | {en_iyi[1]:.3f} | "
-                 f"{en_iyi[0]:+.2f}% (n={en_iyi[2]}) |")
+        alt = [kar[CIKIS] for kar, m in olaylar if m[ad] <= med]
+        ust = [kar[CIKIS] for kar, m in olaylar if m[ad] > med]
+        o_ust = statistics.fmean(ust) if ust else 0.0
+        L.append(f"| {ad} | {statistics.fmean(alt) if alt else 0:+.2f}% | {o_ust:+.2f}% | "
+                 f"{o_ust - MALIYET['maker+maker+BNB']:+.2f}% | "
+                 f"{o_ust - MALIYET['taker+taker']:+.2f}% |")
+    L += ["", "Komisyon (gidis-donus): taker+taker %0.40 · taker/maker %0.30 · "
+          "maker+maker %0.20 · maker+maker+BNB %0.15 — Bronz, 0-10M TRY/30 gun."]
     return "\n".join(L) + "\n"
 
 
