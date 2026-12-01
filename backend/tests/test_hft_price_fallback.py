@@ -93,3 +93,14 @@ def test_zaten_kuyrukta_olan_tekrar_eklenmez():
 
 def test_penceresi_env_ile_ayarlanabilir():
     assert H.PRICE_BACKFILL_DAYS >= 7
+
+
+def test_vwap_backfill_emir_defterini_atlar():
+    """Fiyat backfill'inde orderbook indirmesi yarı süre kaybı — atlanır."""
+    hf = (KOK / "app" / "hft_inline.py").read_text(encoding="utf-8")
+    assert "want_orderbook" in hf
+    assert 'if want_orderbook else None' in hf
+
+    w = (KOK / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
+    assert 'detail_isim != "vwap-backfill"' in w
+    assert "want_orderbook=" in w

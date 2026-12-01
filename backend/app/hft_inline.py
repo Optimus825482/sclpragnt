@@ -252,8 +252,14 @@ def store(conn, symbol: str, source: str, rows: dict[int, dict]) -> int:
     return len(payload)
 
 
-def ingest_symbol(conn, symbol: str, t0: float, t1: float) -> tuple[int, int]:
-    """Aralıktaki saatleri indirir; (yazılan_saat, satır) döner."""
+def ingest_symbol(conn, symbol: str, t0: float, t1: float,
+                  want_orderbook: bool = True) -> tuple[int, int]:
+    """Aralıktaki saatleri indirir; (yazılan_saat, satır) döner.
+
+    `want_orderbook=False`: yalnız trades dosyası indirilir (fiyat + akış).
+    Fiyat backfill'inde emir defteri gereksizdir ve indirme süresini YARILAR
+    (ücretsiz katmanda sembol başına ~25 dk yerine ~13 dk).
+    """
     written = rows = 0
     cur = datetime.fromtimestamp(t0, timezone.utc).replace(minute=0, second=0, microsecond=0)
     end = datetime.fromtimestamp(t1, timezone.utc)
@@ -283,7 +289,7 @@ def ingest_symbol(conn, symbol: str, t0: float, t1: float) -> tuple[int, int]:
                 continue
         else:
             symbol_src = symbol
-        op = fetch(date, hour, symbol_src, "orderbook")
+        op = fetch(date, hour, symbol_src, "orderbook") if want_orderbook else None
         try:
             feats = minute_features(tp, op)
         except Exception as exc:  # noqa: BLE001
@@ -450,8 +456,9 @@ def behavior_profile(conn, symbol: str, t0: float, t1: float) -> dict | None:
     return hft_labeling.build_behavior_profile(events)
 
 
-def process_row(conn, symbol: str, t0: float, t1: float) -> tuple[str, str]:
-    written, rows = ingest_symbol(conn, symbol, t0, t1)
+def process_row(conn, symbol: str, t0: float, t1: float,
+                want_orderbook: bool = True) -> tuple[str, str]:
+    written, rows = ingest_symbol(conn, symbol, t0, t1, want_orderbook)
     prof = calibrate(conn, symbol, t0, t1)
     if prof is None:
         return "error", f"kalibrasyon icin yetersiz veri (saat={written}, satir={rows})"

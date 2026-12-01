@@ -100,7 +100,7 @@ def ensure_schema(conn) -> None:
 def claim(conn):
     """Kuyruktan bir iş al (atomik: queued → running)."""
     row = conn.execute(
-        """select id, symbol, hours_from, hours_to from hft_backfill_queue
+        """select id, symbol, hours_from, hours_to, detail from hft_backfill_queue
            where status='queued' order by id limit 1""").fetchone()
     if not row:
         conn.commit()
@@ -126,12 +126,15 @@ def run_once(conn, interval: int) -> bool:
     if row is None:
         done = hft_inline.heal_behavior_conn(conn, 1)
         return bool(done)
-    row_id, symbol, t0, t1 = row
+    row_id, symbol, t0, t1 = row[0], row[1], row[2], row[3]
+    detail_isim = str(row[4] or "") if len(row) > 4 else ""
     t0f = t0.timestamp() if hasattr(t0, "timestamp") else float(t0)
     t1f = t1.timestamp() if hasattr(t1, "timestamp") else float(t1)
     started = time.time()
     try:
-        status, detail = hft_inline.process_row(conn, symbol, t0f, t1f)
+        # 'vwap-backfill' işlerinde emir defteri indirilmez (süre yarıya iner).
+        status, detail = hft_inline.process_row(
+            conn, symbol, t0f, t1f, want_orderbook=(detail_isim != "vwap-backfill"))
     except Exception as exc:  # noqa: BLE001
         conn.rollback()
         attempts = conn.execute(
