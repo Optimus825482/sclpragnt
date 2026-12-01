@@ -1002,7 +1002,7 @@ async def startup_services():
     _start_background(exit_signals_ensure_schema, "exit-signals-schema")
     _start_background(exit_signal_loop, "exit-signal")
     # HFT veri toplama + kalibrasyon + düzeltme/tepe etiketleme (kuyruk boşken kendini tamamlar)
-    _start_background(hft_inline.hft_inline_worker_loop(), "hft-inline-worker")
+    _start_background(hft_inline.hft_inline_worker_loop, "hft-inline-worker")
     await asyncio.sleep(_yield)
     _start_background(watch_prices_loop, "watch-prices")
     await asyncio.sleep(_yield)
