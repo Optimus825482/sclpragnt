@@ -4589,6 +4589,17 @@ _EXIT_SIGNAL_STREAK: dict[tuple[int, str], int] = {}
 # Kilit: CIK kararı verildiğinde o anki tepe saklanır; fiyat YENİ TEPE yapana kadar
 # karar CIK kalır (gürültüde TUT'a geri dönmez — ölçüm: 18 → 1 karar değişimi).
 _EXIT_SIGNAL_LATCH: dict[tuple[int, str], float] = {}
+# 2026-12-01: "signal_count=0" SESSİZ kalmasın. Döngü her turda neden hiç karar
+# yazmadığını buraya bırakır; /api/hft/pipeline ve /api/diag/hft bunu gösterir.
+# (Canlı: gerçek hesapta açık pozisyon yokken sayaç 0 görünüyor ve sebebi
+#  loglarda INFO seviyesinde olduğu için LOG_LEVEL=warn'da hiç görünmüyordu.)
+_EXIT_SIGNAL_HEALTH: dict = {
+    "tick": 0, "last_tick": None, "users": 0, "with_keys": 0,
+    "holdings": 0, "candidates": 0, "logged": 0, "skip": "başlamadı"}
+
+
+def exit_signal_health() -> dict:
+    return dict(_EXIT_SIGNAL_HEALTH)
 
 
 async def _exit_signal_drivers(symbol: str, price: float) -> dict:
@@ -4768,11 +4779,22 @@ async def exit_signal_loop():
         try:
             metrics.beat("exit_signal_loop")
             users = await database.list_users()
+            _hlt = _EXIT_SIGNAL_HEALTH
+            _hlt["tick"] = int(_hlt.get("tick") or 0) + 1
+            _hlt["last_tick"] = time.time()
+            _hlt["users"] = len(users)
+            _hlt["with_keys"] = 0
+            _hlt["holdings"] = 0
+            _hlt["candidates"] = 0
+            _hlt["logged"] = 0
+            _hlt["skip"] = "pozisyon yok"
             for user in users:
                 uid = int(user["id"])
                 keys = await database.get_user_binance_keys(uid)
                 if not keys or not keys.get("api_key_encrypted"):
+                    _hlt["skip"] = "binance anahtarı yok"
                     continue
+                _hlt["with_keys"] = int(_hlt.get("with_keys") or 0) + 1
                 try:
                     api_key = llm_analysis.decrypt_key(keys["api_key_encrypted"],
                                                        primary_env="BINANCE_ENCRYPTION_KEY",
@@ -4789,16 +4811,23 @@ async def exit_signal_loop():
                     logger.debug("exit_signal user=%s pozisyon okunamadi: %s", uid, exc)
                     continue
                 min_value = float(getattr(config, "EXIT_SIGNAL_MIN_VALUE_TRY", 50))
-                for h in pos.get("holdings") or []:
-                    symbol = str(h.get("symbol") or f"{h.get('asset')}TRY").upper()
-                    value = float(h.get("value_try") or 0)
-                    price = float(h.get("price") or 0)
+                holdings = pos.get("holdings") or []
+                _hlt["holdings"] = int(_hlt.get("holdings") or 0) + len(holdings)
+                if not holdings:
+                    _hlt["skip"] = "gerçek hesapta açık pozisyon yok"
+                for _poz in holdings:
+                    symbol = str(_poz.get("symbol") or f"{_poz.get('asset')}TRY").upper()
+                    value = float(_poz.get("value_try") or 0)
+                    price = float(_poz.get("price") or 0)
                     if value < min_value or price <= 0:
                         continue
                     key = (uid, symbol)
                     now_ts = time.time()
                     _EXIT_SIGNAL_FIRST_SEEN.setdefault(key, now_ts)
-                    entry = h.get("avg_cost") or h.get("cost_price") or h.get("entry_price")
+                    _hlt["candidates"] = int(_hlt.get("candidates") or 0) + 1
+                    _hlt["skip"] = ""
+                    entry = (_poz.get("avg_cost") or _poz.get("cost_price")
+                             or _poz.get("entry_price"))
                     entry = float(entry) if entry else None
                     guard = next((g for g in trailing_guard.all_states()
                                   if g.user_id == uid and g.symbol == symbol), None)
@@ -4845,6 +4874,7 @@ async def exit_signal_loop():
                     if res["decision"] != last_dec or (now_ts - last_ts) >= every:
                         await _exit_signal_log(uid, symbol, price, entry, peak, drivers, res, profile)
                         _EXIT_SIGNAL_LAST[key] = (res["decision"], now_ts)
+                        _hlt["logged"] = int(_hlt.get("logged") or 0) + 1
                         logger.info("exit_signal %s: %s (skor %s/%s - %s)",
                                     symbol, res["decision"], res["score"], res["need"], res["reason"])
                     await _exit_signal_queue(symbol, _EXIT_SIGNAL_FIRST_SEEN[key], now_ts)
@@ -4992,7 +5022,9 @@ async def hft_pipeline_status(request: Request):
                           "with_price": int(r.get("fiyatli") or 0)} for r in cov],
             "last_signal_at": (last[0].isoformat() if last and hasattr(last[0], "isoformat")
                                else (str(last[0]) if last and last[0] else None)),
-            "signal_count": int(last[1]) if last else 0}
+            "signal_count": int(last[1]) if last else 0,
+            # 2026-12-01: "0 sinyal" SESSİZ kalmasın — döngü neden yazmadığını söyler.
+            "signal_loop": exit_signal_health()}
 
 
 @app.post("/api/hft/backfill/{symbol}")

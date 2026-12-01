@@ -274,4 +274,28 @@ async def hft_diag():
         "queue": [{"symbol": _mask(r[0]), "status": r[1], "detail": (r[2] or "")[:60],
                    "updated_at": r[3].isoformat() if hasattr(r[3], "isoformat") else str(r[3])}
                   for r in son],
+        # 2026-12-01: "0 sinyal" neden? Döngü turu, anahtar/pozisyon sayısı ve
+        # atlama nedeni. Sembol/hesap bilgisi YOK (yalnız sayılar).
+        "signal_loop": _signal_loop_public(),
+    }
+
+
+def _signal_loop_public() -> dict:
+    """exit_signal_loop sağlığı (maskeli, auth'suz uç için)."""
+    try:
+        from app.main import exit_signal_health
+        hlt = exit_signal_health()
+    except Exception:  # noqa: BLE001
+        return {"available": False}
+    return {
+        "available": True,
+        "tick": int(hlt.get("tick") or 0),
+        "last_tick_ago_sec": (round(time.time() - float(hlt["last_tick"]))
+                              if hlt.get("last_tick") else None),
+        "users": int(hlt.get("users") or 0),
+        "with_keys": int(hlt.get("with_keys") or 0),
+        "holdings": int(hlt.get("holdings") or 0),
+        "candidates": int(hlt.get("candidates") or 0),
+        "logged": int(hlt.get("logged") or 0),
+        "skip": (hlt.get("skip") or "")[:60],
     }
