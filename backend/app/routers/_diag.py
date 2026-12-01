@@ -221,12 +221,26 @@ async def hft_diag():
     from app import database
 
     def op(conn):
-        ozet = conn.execute(
-            """select count(distinct symbol), count(*),
-                      count(*) filter (where vwap is not null)
-               from hft_minute_features""").fetchone()
-        prof = conn.execute(
-            "select count(*), count(behavior) from exit_calibration_profiles").fetchone()
+        try:
+            ozet = conn.execute(
+            # Alias ZORUNLU: `_HybridRow` sütun adıyla sakladığı için iki
+            # `count(*)` tek anahtara düşüyordu (canlı IndexError).
+            """select count(distinct symbol) as sembol, count(*) as toplam,
+                      count(*) filter (where vwap is not null) as fiyatli
+                   from hft_minute_features""").fetchone()
+        except Exception:  # noqa: BLE001
+            conn.rollback()
+            ozet = conn.execute(
+                """select count(distinct symbol) as sembol, count(*) as toplam
+                   from hft_minute_features""").fetchone()
+        try:
+            prof = conn.execute(
+                "select count(*) as toplam, count(behavior) as davranisli "
+                "from exit_calibration_profiles").fetchone()
+        except Exception:  # noqa: BLE001
+            conn.rollback()
+            prof = conn.execute(
+                "select count(*) as toplam from exit_calibration_profiles").fetchone()
         q = conn.execute(
             "select status, count(*) from hft_backfill_queue group by status").fetchall()
         son = conn.execute(
@@ -239,11 +253,12 @@ async def hft_diag():
         "ok": True,
         "generated_at": int(time.time()),
         "hft": {
-            "symbols": int(ozet[0] or 0),
-            "minutes": int(ozet[1] or 0),
-            "with_price": int(ozet[2] or 0),      # fiyat backfill ilerlemesi
+            "symbols": int(ozet.get("sembol") or 0),
+            "minutes": int(ozet.get("toplam") or 0),
+            "with_price": int(ozet.get("fiyatli") or 0),   # fiyat backfill ilerlemesi
         },
-        "profiles": {"total": int(prof[0] or 0), "with_behavior": int(prof[1] or 0)},
+        "profiles": {"total": int(prof.get("toplam") or 0),
+                     "with_behavior": int(prof.get("davranisli") or 0)},
         "queue_counts": {str(r[0]): int(r[1]) for r in q},
         "queue": [{"symbol": _mask(r[0]), "status": r[1], "detail": (r[2] or "")[:60],
                    "updated_at": r[3].isoformat() if hasattr(r[3], "isoformat") else str(r[3])}

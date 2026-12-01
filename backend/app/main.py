@@ -4945,10 +4945,24 @@ async def hft_pipeline_status(request: Request):
         qrows = conn.execute(
             """select symbol, status, detail, updated_at from hft_backfill_queue
                order by id desc limit 6""").fetchall()
-        cov = conn.execute(
-            """select symbol, count(*), min(minute_ts), max(minute_ts),
-                      count(*) filter (where vwap is not null)
-               from hft_minute_features group by symbol order by count(*) desc limit 12""").fetchall()
+        # 2026-12-01: SÜTUN ALIAS ZORUNLU. `_HybridRow` sütun ADIYLA saklar;
+        # iki `count(*)` ifadesi de "count" adını aldığı için sözlükte
+        # birleşiyordu → r[4] IndexError (canlı 500). Ayrıca vwap kolonu yoksa
+        # (migration gecikmesi) 500 yerine fiyatsız liste döner.
+        try:
+            cov = conn.execute(
+                """select symbol, count(*) as toplam, min(minute_ts) as ilk,
+                          max(minute_ts) as son,
+                          count(*) filter (where vwap is not null) as fiyatli
+                   from hft_minute_features group by symbol
+                   order by toplam desc limit 12""").fetchall()
+        except Exception:  # noqa: BLE001
+            conn.rollback()
+            cov = conn.execute(
+                """select symbol, count(*) as toplam, min(minute_ts) as ilk,
+                          max(minute_ts) as son
+                   from hft_minute_features group by symbol
+                   order by toplam desc limit 12""").fetchall()
         last = conn.execute(
             "select max(ts), count(*) from exit_signal_log").fetchone()
         return prof, q, qrows, cov, last
@@ -4963,10 +4977,10 @@ async def hft_pipeline_status(request: Request):
             "queue": [{"symbol": r[0], "status": r[1], "detail": r[2],
                        "updated_at": r[3].isoformat() if hasattr(r[3], "isoformat") else str(r[3])}
                       for r in qrows],
-            "coverage": [{"symbol": r[0], "minutes": int(r[1]),
-                          "from": str(r[2]), "to": str(r[3]),
+            "coverage": [{"symbol": r.get("symbol"), "minutes": int(r.get("toplam") or 0),
+                          "from": str(r.get("ilk")), "to": str(r.get("son")),
                           # fiyat (vwap) dolan dakika — backfill ilerlemesi
-                          "with_price": int(r[4] or 0)} for r in cov],
+                          "with_price": int(r.get("fiyatli") or 0)} for r in cov],
             "last_signal_at": (last[0].isoformat() if last and hasattr(last[0], "isoformat")
                                else (str(last[0]) if last and last[0] else None)),
             "signal_count": int(last[1]) if last else 0}
