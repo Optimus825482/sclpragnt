@@ -133,8 +133,11 @@ def run_once(conn, interval: int) -> bool:
     started = time.time()
     try:
         # 'vwap-backfill' işlerinde emir defteri indirilmez (süre yarıya iner).
+        # 'vwap-backfill': emir defteri GEREKSİZ + saatler "vwap dolu mu" ölçütüyle
+        # değerlendirilir (aksi halde mevcut satırlar yüzünden hiç indirilmez).
+        is_vwap = detail_isim == "vwap-backfill"
         status, detail = hft_inline.process_row(
-            conn, symbol, t0f, t1f, want_orderbook=(detail_isim != "vwap-backfill"))
+            conn, symbol, t0f, t1f, want_orderbook=not is_vwap, require_vwap=is_vwap)
     except Exception as exc:  # noqa: BLE001
         conn.rollback()
         attempts = conn.execute(

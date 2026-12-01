@@ -141,3 +141,22 @@ def test_aday_var_ama_fiyat_yoksa_kuyruga_alinir(monkeypatch):
     done = H.heal_behavior_conn(c, 1)
     assert done == []
     assert c.queued == ["BMTTRY"], "fiyatı olmayan aday kuyruğa alınmalıydı"
+
+
+def test_vwap_backfill_dolu_saatleri_atlamaz():
+    """2026-12-01 HATA: 'saat=0, satir=0'. Eski satırlar varken (vwap boş) tüm
+    saatler atlanıyordu. require_vwap=True ise ölçüt 'vwap DOLU dakika' olmalı.
+    """
+    hf = (KOK / "app" / "hft_inline.py").read_text(encoding="utf-8")
+    assert "require_vwap" in hf
+    assert "and vwap is not null" in hf
+    isci = (KOK / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
+    assert "require_vwap=is_vwap" in isci
+
+
+def test_ingest_imzasi_geriye_uyumlu():
+    import inspect
+
+    sig = inspect.signature(H.ingest_symbol)
+    assert sig.parameters["want_orderbook"].default is True
+    assert sig.parameters["require_vwap"].default is False

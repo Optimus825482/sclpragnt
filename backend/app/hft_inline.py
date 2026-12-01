@@ -253,7 +253,8 @@ def store(conn, symbol: str, source: str, rows: dict[int, dict]) -> int:
 
 
 def ingest_symbol(conn, symbol: str, t0: float, t1: float,
-                  want_orderbook: bool = True) -> tuple[int, int]:
+                  want_orderbook: bool = True,
+                  require_vwap: bool = False) -> tuple[int, int]:
     """Aralıktaki saatleri indirir; (yazılan_saat, satır) döner.
 
     `want_orderbook=False`: yalnız trades dosyası indirilir (fiyat + akış).
@@ -266,9 +267,19 @@ def ingest_symbol(conn, symbol: str, t0: float, t1: float,
     while cur < end:
         date, hour = cur.strftime("%Y-%m-%d"), cur.hour
         m_from = int(cur.timestamp()) // 60
-        have = conn.execute(
-            "select count(*) from hft_minute_features where symbol=%s and minute_ts between %s and %s",
-            (symbol, m_from, m_from + 58)).fetchone()[0]
+        # 2026-12-01 HATA: yalnız "veri var mı" bakılıyordu. Eski satırlarda
+        # vwap BOŞ olduğu için fiyat backfill'i TÜM saatleri atlıyor ve hiçbir
+        # şey indirmiyordu (queue detail: 'saat=0, satir=0'). Fiyat isteniyorsa
+        # ölçüt "vwap DOLU dakika sayısı" olmalı.
+        if require_vwap:
+            have = conn.execute(
+                """select count(*) from hft_minute_features
+                   where symbol=%s and minute_ts between %s and %s and vwap is not null""",
+                (symbol, m_from, m_from + 58)).fetchone()[0]
+        else:
+            have = conn.execute(
+                "select count(*) from hft_minute_features where symbol=%s and minute_ts between %s and %s",
+                (symbol, m_from, m_from + 58)).fetchone()[0]
         if int(have or 0) >= 30:
             cur += timedelta(hours=1)
             continue
@@ -457,8 +468,9 @@ def behavior_profile(conn, symbol: str, t0: float, t1: float) -> dict | None:
 
 
 def process_row(conn, symbol: str, t0: float, t1: float,
-                want_orderbook: bool = True) -> tuple[str, str]:
-    written, rows = ingest_symbol(conn, symbol, t0, t1, want_orderbook)
+                want_orderbook: bool = True,
+                require_vwap: bool = False) -> tuple[str, str]:
+    written, rows = ingest_symbol(conn, symbol, t0, t1, want_orderbook, require_vwap)
     prof = calibrate(conn, symbol, t0, t1)
     if prof is None:
         return "error", f"kalibrasyon icin yetersiz veri (saat={written}, satir={rows})"
