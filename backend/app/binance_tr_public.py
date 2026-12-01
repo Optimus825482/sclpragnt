@@ -1,6 +1,7 @@
 """Binance TR symbol type 1 public market-data adapter."""
 
 import asyncio
+import logging
 import os
 import json
 import random
@@ -80,6 +81,8 @@ _cooldown_until = 0.0
 # ikinci kez istek ediyordu. Modül düzeyinde TEK önbellek kurulur; sembol
 # listesi günlerce değişmediği için 10 dakikalık TTL fazlasıyla yeterli.
 EXCHANGE_INFO_CACHE_TTL_SEC = 600.0
+
+log = logging.getLogger("scalper.binance_tr_public")
 _exchange_info_cache: dict = {"payload": None, "expires": 0.0}
 _exchange_info_lock = threading.Lock()
 _exchange_info_load_lock = threading.Lock()
@@ -408,19 +411,44 @@ def _exchange_info_payload() -> dict:
         payload = _exchange_info_cache.get("payload")
         if payload is not None and now < float(_exchange_info_cache.get("expires") or 0.0):
             return payload
-    with _exchange_info_load_lock:
+    # 2026-12-01 (canlı "Large-move radar scan failed: TimeoutError"):
+    # Yükleme BLOKLAYICI olmamalı. Radar `wait_for(trading_symbols(), 6)` ile
+    # çağırıyor; `_get_json` retry/backoff/semaphore içerdiği için tek istek
+    # 6 sn'yi aşabiliyor, `to_thread` İPTAL EDİLEMEDİĞİ için her turda
+    # TimeoutError → tarama tamamen duruyordu. Ayrıca ikinci çağrı kilitte
+    # bekleyip o da zaman aşımına uğruyordu (yük sürüsü).
+    # Çözüm: (a) yükleme sürerken ESKİ gövde anında döner (kilit beklemez),
+    #        (b) indirme hatasında ESKİ gövde kullanılır (radar durmaz).
+    if not _exchange_info_load_lock.acquire(blocking=False):
+        with _exchange_info_lock:
+            stale = _exchange_info_cache.get("payload")
+        if stale is not None:
+            return stale
+        _exchange_info_load_lock.acquire()  # eski gövde yoksa beklemek zorundayız
+    try:
         now = time.monotonic()
         with _exchange_info_lock:
             payload = _exchange_info_cache.get("payload")
             if payload is not None and now < float(_exchange_info_cache.get("expires") or 0.0):
                 return payload
-        fetched = _get_json("/api/v3/exchangeInfo", {})
+        try:
+            fetched = _get_json("/api/v3/exchangeInfo", {})
+        except Exception:  # noqa: BLE001
+            with _exchange_info_lock:
+                stale = _exchange_info_cache.get("payload")
+            if stale is not None:
+                log.warning("exchangeInfo yenilenemedi — ESKİ önbellek kullanılıyor "
+                            "(sembol listesi birkaç dakika geriden gelebilir)")
+                return stale
+            raise
         with _exchange_info_lock:
             _exchange_info_cache.update({
                 "payload": fetched,
                 "expires": time.monotonic() + EXCHANGE_INFO_CACHE_TTL_SEC,
             })
         return fetched
+    finally:
+        _exchange_info_load_lock.release()
 
 
 def exchange_info_cache_snapshot() -> dict:

@@ -56,6 +56,13 @@ STABLE = {"USDT", "USDC", "FDUSD", "TUSD", "DAI", "USD1", "USDP", "USDE", "EUR",
 _WALLET_LOCK = 39401157
 logger = logging.getLogger(__name__)
 
+# 2026-12-01: radar sembol listesi bekleme süresi (env ile geri alınabilir).
+from app.env_num import env_num as _env_num  # noqa: E402
+
+_RADAR_SYMBOL_TIMEOUT_SEC = _env_num("RADAR_SYMBOL_TIMEOUT_SEC", 15.0)
+_RADAR_LAST_WARN = {"t": 0.0}
+_RADAR_LAST_ERR = {"t": 0.0}
+
 
 @dataclass(frozen=True)
 class Alert:
@@ -1133,11 +1140,30 @@ async def run(market):
                             continue
                     except Exception:
                         pass
+                    # 2026-12-01 (canlı "Large-move radar scan failed:
+                    # TimeoutError"): 6 sn sabit süre yetersizdi — exchangeInfo
+                    # indirmesi retry/backoff'lı olduğu için ilk (soğuk) turda
+                    # 6 sn aşılıyor ve HER turda traceback basılıyordu.
+                    # Sembol listesi zaten önbellekli; süre env ile ayarlanır.
                     try:
-                        symbols = await asyncio.wait_for(trading_symbols(), timeout=6)
+                        symbols = await asyncio.wait_for(
+                            trading_symbols(), timeout=_RADAR_SYMBOL_TIMEOUT_SEC)
                         await scan_missing_bars(symbols, trackers, accept, close_ms)
+                    except asyncio.TimeoutError:
+                        # Sembol listesi gecikince tarama atlanır — bu beklenen
+                        # bir durum; traceback yerine dakikada bir uyarı.
+                        _now = time.time()
+                        if _now - _RADAR_LAST_WARN.get("t", 0.0) > 60:
+                            _RADAR_LAST_WARN["t"] = _now
+                            logger.warning(
+                                "Large-move radar: sembol listesi %.0f sn içinde "
+                                "gelmedi — bu tur atlandı (önbellek doluysa etkisiz)",
+                                _RADAR_SYMBOL_TIMEOUT_SEC)
                     except Exception:
-                        logger.exception("Large-move radar scan failed")
+                        _now = time.time()
+                        if _now - _RADAR_LAST_ERR.get("t", 0.0) > 60:
+                            _RADAR_LAST_ERR["t"] = _now
+                            logger.exception("Large-move radar scan failed")
                     await asyncio.sleep(1)
 
             for _ in range(8):
