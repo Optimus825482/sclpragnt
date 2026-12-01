@@ -4946,7 +4946,8 @@ async def hft_pipeline_status(request: Request):
             """select symbol, status, detail, updated_at from hft_backfill_queue
                order by id desc limit 6""").fetchall()
         cov = conn.execute(
-            """select symbol, count(*), min(minute_ts), max(minute_ts)
+            """select symbol, count(*), min(minute_ts), max(minute_ts),
+                      count(*) filter (where vwap is not null)
                from hft_minute_features group by symbol order by count(*) desc limit 12""").fetchall()
         last = conn.execute(
             "select max(ts), count(*) from exit_signal_log").fetchone()
@@ -4963,7 +4964,9 @@ async def hft_pipeline_status(request: Request):
                        "updated_at": r[3].isoformat() if hasattr(r[3], "isoformat") else str(r[3])}
                       for r in qrows],
             "coverage": [{"symbol": r[0], "minutes": int(r[1]),
-                          "from": str(r[2]), "to": str(r[3])} for r in cov],
+                          "from": str(r[2]), "to": str(r[3]),
+                          # fiyat (vwap) dolan dakika — backfill ilerlemesi
+                          "with_price": int(r[4] or 0)} for r in cov],
             "last_signal_at": (last[0].isoformat() if last and hasattr(last[0], "isoformat")
                                else (str(last[0]) if last and last[0] else None)),
             "signal_count": int(last[1]) if last else 0}

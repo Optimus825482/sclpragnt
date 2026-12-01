@@ -182,3 +182,10 @@ def test_acilista_tum_running_isler_kuyruga_doner():
     assert "def reset_all_running" in src
     assert "acilis-kurtarma" in src
     assert src.index("reset_all_running(conn)") < src.index("run_once")
+
+
+def test_pipeline_ucu_fiyat_ilerlemesini_gosterir():
+    """/api/hft/pipeline coverage içinde with_price alanı (backfill ilerlemesi)."""
+    src = (KOK / "app" / "main.py").read_text(encoding="utf-8")
+    assert "count(*) filter (where vwap is not null)" in src
+    assert '"with_price"' in src
