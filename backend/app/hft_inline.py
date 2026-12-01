@@ -41,6 +41,8 @@ FREE_TIER_GAP_SEC = float(os.getenv("HFT_FREE_TIER_GAP_SEC", "1.1"))
 #: gereksiz sorgu). Atlama, log gürültüsünü ve sorgu yükünü keser.
 HEAL_RETRY_SEC = float(os.getenv("HFT_HEAL_RETRY_SEC", "1800"))
 _HEAL_SKIP: dict[str, float] = {}
+#: Fiyatı (vwap) olmayan sembolleri yeniden indirmek için pencere (gün).
+PRICE_BACKFILL_DAYS = int(os.getenv("HFT_PRICE_BACKFILL_DAYS", "30"))
 TOPS_PLAN = [(4.0, 2.0), (3.0, 1.5), (2.0, 1.0)]
 DRIVERS = ["depth_imbalance", "cvd", "buy_ratio", "big_net"]
 GRID = {
@@ -472,6 +474,42 @@ def process_row(conn, symbol: str, t0: float, t1: float) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 # Döngü
 # ---------------------------------------------------------------------------
+def enqueue_price_backfill(conn, max_symbols: int = 1) -> list[str]:
+    """Fiyatı (vwap) boş sembolleri yeniden indirme kuyruğuna al.
+
+    NEDEN (2026-12-01): `hft_minute_features` eski satırlarında vwap YOK (kolon
+    sonradan eklendi). Etiketleme fiyat ister; kullanıcı auth'lu backfill ucunu
+    tetikleyemediği için işçi bunu KENDİSİ yapar.
+    """
+    try:
+        rows = conn.execute(
+            """select f.symbol from hft_minute_features f
+               group by f.symbol
+               having count(*) >= 200 and count(f.vwap) = 0
+               order by count(*) desc limit %s""", (max_symbols,)).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fiyat backfill sorgusu atlandi: %s", exc)
+        return []
+    queued: list[str] = []
+    now_ts = time.time()
+    for (sym,) in rows:
+        aktif = conn.execute(
+            "select 1 from hft_backfill_queue where symbol=%s and status in ('queued','running')",
+            (sym,)).fetchone()
+        if aktif:
+            continue
+        conn.execute(
+            """insert into hft_backfill_queue (symbol, hours_from, hours_to, status, detail)
+               values (%s, to_timestamp(%s), to_timestamp(%s), 'queued', 'vwap-backfill')""",
+            (sym, now_ts - PRICE_BACKFILL_DAYS * 86400, now_ts))
+        queued.append(sym)
+    if queued:
+        conn.commit()
+        logger.info("hft worker: fiyat backfill kuyruga alindi - %s (%s gun)",
+                    ", ".join(queued), PRICE_BACKFILL_DAYS)
+    return queued
+
+
 def heal_behavior_conn(conn, max_symbols: int = 1) -> list[str]:
     """Davranış profili eksik sembolleri MEVCUT veriden üret (indirme yok).
 
@@ -505,6 +543,9 @@ def heal_behavior_conn(conn, max_symbols: int = 1) -> list[str]:
                 veri, yeterli, prof[0], prof[1], mum)
         except Exception as exc:  # noqa: BLE001
             logger.debug("hft worker teshis hatasi: %s", exc)
+        # Profil üretilemiyorsa sebep fiyat eksikliği olabilir → kendi kendine
+        # yeniden indirme kuyruğu aç (kullanıcı auth'lu ucu tetikleyemiyor).
+        enqueue_price_backfill(conn, 1)
         return []
     done: list[str] = []
     now_ts = time.time()

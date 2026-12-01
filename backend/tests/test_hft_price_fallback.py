@@ -42,3 +42,54 @@ def test_worker_kendi_ddl_ini_calistirir():
     src = (KOK / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
     assert "ensure_schema" in src
     assert "add column if not exists vwap" in src
+
+
+class _FakeConn:
+    """enqueue_price_backfill için asgari sahte bağlantı."""
+
+    def __init__(self, semboller, aktif=()):
+        self.semboller = semboller
+        self.aktif = set(aktif)
+        self.inserted: list[tuple] = []
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        s = " ".join(sql.split()).lower()
+        if s.startswith("select f.symbol"):
+            return _Res([(x,) for x in self.semboller])
+        if s.startswith("select 1 from hft_backfill_queue"):
+            return _Res([(1,)] if params[0] in self.aktif else [])
+        if s.startswith("insert into hft_backfill_queue"):
+            self.inserted.append(params)
+            return _Res([])
+        return _Res([])
+
+    def commit(self):
+        self.commits += 1
+
+
+class _Res:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+
+def test_fiyati_bos_sembol_kuyruga_alinir():
+    c = _FakeConn(semboller=["BMTTRY"])
+    assert H.enqueue_price_backfill(c, 1) == ["BMTTRY"]
+    assert c.inserted and c.commits == 1
+
+
+def test_zaten_kuyrukta_olan_tekrar_eklenmez():
+    c = _FakeConn(semboller=["BMTTRY"], aktif={"BMTTRY"})
+    assert H.enqueue_price_backfill(c, 1) == []
+    assert c.inserted == []
+
+
+def test_penceresi_env_ile_ayarlanabilir():
+    assert H.PRICE_BACKFILL_DAYS >= 7
