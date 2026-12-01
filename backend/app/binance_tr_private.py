@@ -1711,6 +1711,68 @@ def get_open_orders_partial(api_key: str, api_secret: str) -> bool:
         return bool(cache.get("partial"))
 
 
+#: İşlem geçmişi önbelleği — 2026-12-01 ÖLÇÜMÜ: `/open/v1/orders/trades`
+#: 5 dakikada **409 kez** çağrılıyordu (82/dk) ve ağırlık 1101/1200'e çıkıp
+#: pozisyon korumasını 15 sn bekletiyordu. Aynı sembol için saniyeler içinde
+#: tekrar tekrar aynı geçmiş isteniyordu (panel + maliyet hesabı + günlük K/Z).
+#: Kısa TTL ile tekrarlar birleşir; taze veri ihtiyacı bozulmaz.
+REST_TRADES_CACHE_SEC = float(os.getenv("REST_TRADES_CACHE_SEC", "20"))
+_HISTORY_CACHE: dict[tuple, tuple[float, list[dict]]] = {}
+_HISTORY_LOCK = threading.Lock()
+_HISTORY_MAX_KEYS = 400
+#: Önbellek isabet/ıska sayacı — düzeltmenin işe yaradığını ÖLÇMEK için.
+_HISTORY_STATS = {"hits": 0, "misses": 0}
+
+
+def _history_key(api_key: str, symbol: str, start_time, end_time, limit, offset) -> tuple:
+    tag = hashlib.sha256(str(api_key or "").encode("utf-8")).hexdigest()[:12]
+    return (tag, str(symbol).upper(), start_time, end_time, int(limit), int(offset))
+
+
+def _history_cache_get(key: tuple) -> list[dict] | None:
+    if REST_TRADES_CACHE_SEC <= 0:
+        return None
+    now = time.time()
+    with _HISTORY_LOCK:
+        hit = _HISTORY_CACHE.get(key)
+        if not hit:
+            return None
+        if hit[0] <= now:
+            _HISTORY_CACHE.pop(key, None)
+            return None
+        _HISTORY_STATS["hits"] += 1
+        # Kopya döndür: çağıranlar alan ekliyor (_query_symbol) → önbellek kirlenmesin.
+        return [dict(t) for t in hit[1]]
+
+
+def _history_cache_put(key: tuple, rows: list[dict]) -> None:
+    if REST_TRADES_CACHE_SEC <= 0:
+        return
+    _HISTORY_STATS["misses"] += 1
+    with _HISTORY_LOCK:
+        if len(_HISTORY_CACHE) >= _HISTORY_MAX_KEYS:
+            _HISTORY_CACHE.clear()   # basit ve öngörülebilir tahliye
+        _HISTORY_CACHE[key] = (time.time() + REST_TRADES_CACHE_SEC, [dict(t) for t in rows])
+
+
+def clear_history_cache() -> None:
+    with _HISTORY_LOCK:
+        _HISTORY_CACHE.clear()
+        _HISTORY_STATS.update({"hits": 0, "misses": 0})
+
+
+def history_cache_stats() -> dict:
+    """Önbellek isabet oranı — `REST_TRADES_CACHE_SEC` ayarının etkisini ölçer."""
+    with _HISTORY_LOCK:
+        hits = int(_HISTORY_STATS["hits"])
+        misses = int(_HISTORY_STATS["misses"])
+        size = len(_HISTORY_CACHE)
+    total = hits + misses
+    return {"hits": hits, "misses": misses, "keys": size,
+            "hit_rate": round(100.0 * hits / total, 1) if total else None,
+            "ttl_sec": REST_TRADES_CACHE_SEC}
+
+
 def get_trade_history(api_key: str, api_secret: str, symbol: str,
                       start_time: int | None = None, end_time: int | None = None,
                       limit: int = 100, offset: int = 0) -> list[dict]:
@@ -1720,6 +1782,10 @@ def get_trade_history(api_key: str, api_secret: str, symbol: str,
     yukarı doğru artan sırada döner. UI'nin beklediği alanlara (id, time)
     normalize edilir.
     """
+    key = _history_key(api_key, symbol, start_time, end_time, limit, offset)
+    cached = _history_cache_get(key)
+    if cached is not None:
+        return cached
     params: dict = {
         "symbol": _to_underscore_symbol(symbol),
         "limit": min(max(1, limit), 1000),
@@ -1760,6 +1826,7 @@ def get_trade_history(api_key: str, api_secret: str, symbol: str,
             "isMaker": is_maker,
             "time": int(t.get("time") or 0),
         })
+    _history_cache_put(key, out)
     return out
 
 

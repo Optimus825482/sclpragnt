@@ -199,4 +199,5 @@ async def rest_weight_diag():
         "background_ceiling": int(rest_budget.BG_REST_CEILING),
         "background_allowed": rest_budget.background_allowed(),
         "endpoints": endpoints,
+        "trades_cache": priv.history_cache_stats(),
     }
