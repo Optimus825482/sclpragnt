@@ -165,3 +165,38 @@ async def paper_diag(request: Request, t: str | None = None, days: int = 90):
     except Exception as exc:  # noqa: BLE001
         out["error"] = f"{type(exc).__name__}: {exc}"
     return out
+
+
+# ---------------------------------------------------------------------------
+# AUTH'SUZ AĞIRLIK TEŞHİSİ (2026-12-01)
+# ---------------------------------------------------------------------------
+# NEDEN: canlı logda ağırlık 1101/1200'de takılıydı ve pozisyon koruması her
+# istekte 15 sn bekliyordu. Kullanıcı tarayıcıdan kendi bakmak istedi; token/
+# çerez uğraşı istemedi.
+#
+# GÜVENLİK: yalnız TOPLAM sayaçlar. Bakiye, anahtar, sembol fiyatı, kullanıcı
+# bilgisi YOK. Salt-okunur; DB'ye hiç dokunmaz (havuz payı tüketmez).
+@router.get("/api/diag/rest-weight")
+async def rest_weight_diag():
+    """Binance TR REST ağırlığı: hangi uç bütçeyi yiyor? (auth'suz, salt-okunur)"""
+    from app import binance_tr_private as priv
+    from app import rest_budget
+
+    try:
+        endpoints = priv.endpoint_report()
+    except Exception:  # noqa: BLE001
+        endpoints = {"window_sec": 0, "top": []}
+    headroom = rest_budget.protection_headroom()
+    used = rest_budget.used_weight()
+    return {
+        "ok": True,
+        "generated_at": int(time.time()),
+        "used_weight": used,
+        "limit": int(getattr(priv, "REST_MAX_WEIGHT_1M", 1200) or 1200),
+        "soft_limit": int(getattr(priv, "REST_WEIGHT_SOFT_LIMIT", 950) or 950),
+        "protect_reserve": int(getattr(priv, "REST_PROTECT_RESERVE", 150) or 150),
+        "protection_headroom": headroom,
+        "background_ceiling": int(rest_budget.BG_REST_CEILING),
+        "background_allowed": rest_budget.background_allowed(),
+        "endpoints": endpoints,
+    }
