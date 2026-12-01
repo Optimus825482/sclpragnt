@@ -24,6 +24,7 @@ import statistics
 import sys
 import time
 import urllib.request
+from pathlib import Path
 
 BASE = "https://api.binance.me"
 
@@ -144,6 +145,32 @@ def verdict(r: dict) -> tuple[str, str]:
 
 
 def verdict_calibrated(r: dict) -> tuple[str, str]:
+    """Sembolün KENDİ kalibrasyonuna göre karar (app/data/exit_calibration.json).
+
+    Ölçüm özeti (ACETRY 31 tepe, CHIPTRY 33, PUMPTRY 26 · +%4/−%2):
+      ACETRY  : defter < −0,10      J +0,32
+      CHIPTRY : CVD < −10k          J +0,30 · alıcı < 0,45 J +0,27 · whale J +0,21
+      PUMPTRY : defter < 0          J +0,19
+    Fiyat geri çekilmesi ana tetik; sürücüler **doğrulama** katmanı.
+    """
+    atr = r.get("atr") or 0.0
+    dd = r.get("dd_from_peak")
+    fast_drop = bool(atr and dd is not None and dd >= 0.5 * atr)
+    soft_drop = bool(atr and dd is not None and dd >= 0.25 * atr)
+    broken, need, names = cal_score(r, PROFILE)
+    tag = ", ".join(names) if names else "sürücü sağlam"
+    if fast_drop and broken >= need:
+        return "ÇIK", f"0,5×ATR geri çekilme + {broken}/{need} sürücü bozuk ({tag})"
+    if fast_drop:
+        return "KISMİ ÇIK (yarısını sat)", "0,5×ATR geri çekilme (sürücü doğrulamadı)"
+    if soft_drop and broken >= 1:
+        return "KISMİ ÇIK (yarısını sat)", f"0,25×ATR geri çekilme + {tag}"
+    if r.get("stall") and broken >= need:
+        return "KISMİ ÇIK (yarısını sat)", f"duraklama + {tag}"
+    return "TUT", "geri çekilme yok / sürücüler sağlam"
+
+
+def verdict_calibrated_OLD(r: dict) -> tuple[str, str]:
     """ACETRY kalibrasyonuna göre karar (126/56/31 tepe, Youden J).
 
     ÖLÇÜM: yalnız **emir defteri dengesi < -0,10** tepeleri ayırt ediyor
@@ -199,6 +226,35 @@ def _color(text: str, key: str) -> str:
 
 
 MODE = "calibrated"
+PROFILE: dict = {}
+PROFILE_PATH = Path(__file__).resolve().parents[1] / "app" / "data" / "exit_calibration.json"
+
+
+def load_profile(symbol: str) -> dict:
+    """Sembolün kalibre sürücü profili (yoksa `default`)."""
+    try:
+        data = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {"drivers": [{"name": "depth_imbalance", "threshold": -0.10, "j": 0.32}]}
+    return data.get(symbol) or data.get("default") or {}
+
+
+def cal_score(r: dict, profile: dict) -> tuple[int, int, list[str]]:
+    """Profildeki sürücülere göre bozuk sürücü sayısı ve gereken eşik."""
+    d, f = r["depth"], r["flow"]
+    vals = {"depth_imbalance": d.get("imb"), "cvd": f.get("cvd"),
+            "buy_ratio": f.get("ratio"), "big_net": f.get("big_buy", 0) - f.get("big_sell", 0)}
+    drivers = profile.get("drivers") or []
+    broken, names = 0, []
+    for dr in drivers:
+        v = vals.get(dr["name"])
+        if v is None:
+            continue
+        if float(v) < float(dr["threshold"]):
+            broken += 1
+            names.append(f"{dr['name']}<{dr['threshold']:g}")
+    need = max(1, (len(drivers) + 1) // 2)
+    return broken, need, names
 
 
 def _decide(r: dict) -> tuple[str, str]:
@@ -237,11 +293,13 @@ def main():
     ap.add_argument("--full", action="store_true", help="her turda ayrıntılı blok")
     ap.add_argument("--mode", default="calibrated", choices=["calibrated", "legacy"],
                     help="calibrated: yalnız emir defteri (ACETRY ölçümü) · legacy: 4 sürücü skoru")
+    ap.add_argument("--grace", type=int, default=3, help="ilk N turda geri çekilme kararı verilmez (ısınma)")
     ap.add_argument("--depth-threshold", type=float, default=-0.10,
                     help="defter dengesi eşiği (kalibre: -0.10)")
     args = ap.parse_args()
-    global MODE
+    global MODE, PROFILE
     MODE = args.mode
+    PROFILE = load_profile(args.symbol.upper())
     _enable_ansi()
     sym = args.symbol.upper()
     hist: list[int] = []
@@ -266,6 +324,8 @@ def main():
         elif r["price"] > session_peak:
             session_peak = r["price"]
         r["dd_from_peak"] = session_peak - r["price"]
+        if i <= args.grace:
+            r["dd_from_peak"] = 0.0  # ısınma: geçmiş tepe karar üretmesin
         if not args.full:
             line = _compact(r, sym, args.entry is not None)
             print(line, flush=True)

@@ -1,0 +1,31 @@
+{
+  "_doc": "Sembol bazli cikis kalibrasyonu. Kaynak: scripts/hft_calibrate_symbol.py, CryptoHFTData emir defteri + tick islemler. Kural: driver degeri < threshold ise 'yukselis bitiyor' oyu. j = Youden J (TPR-FPR); j < 0.12 olan surucu kullanilmaz.",
+  "_updated": "2026-12-01",
+  "_method": "1m fiyattan yerel tepeler (+%4 yukselis, sonra 15 dk'da -%2 dusus); tepeye son 5 dk = pozitif, tepeden 15-30 dk once = negatif",
+  "default": {
+    "n_tops": 31,
+    "drivers": [
+      { "name": "depth_imbalance", "threshold": -0.1, "j": 0.323 }
+    ]
+  },
+  "ACETRY": {
+    "n_tops": 31,
+    "drivers": [
+      { "name": "depth_imbalance", "threshold": -0.1, "j": 0.323 }
+    ]
+  },
+  "CHIPTRY": {
+    "n_tops": 33,
+    "drivers": [
+      { "name": "cvd", "threshold": -10000, "j": 0.303 },
+      { "name": "buy_ratio", "threshold": 0.45, "j": 0.273 },
+      { "name": "big_net", "threshold": -20000, "j": 0.212 }
+    ]
+  },
+  "PUMPTRY": {
+    "n_tops": 26,
+    "drivers": [
+      { "name": "depth_imbalance", "threshold": 0.0, "j": 0.192 }
+    ]
+  }
+}
