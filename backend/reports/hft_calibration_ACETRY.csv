@@ -1,0 +1,5 @@
+driver,n_pos,n_neg,threshold,tpr,fpr,j
+depth_imbalance,53,53,0.0,0.585,0.396,0.189
+cvd,53,53,-50000,0.113,0.226,-0.113
+buy_ratio,53,53,0.25,0.0,0.0,0.0
+big_net,53,53,-200000,0.0,0.0,0.0
