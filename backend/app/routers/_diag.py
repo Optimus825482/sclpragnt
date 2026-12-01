@@ -201,3 +201,51 @@ async def rest_weight_diag():
         "endpoints": endpoints,
         "trades_cache": priv.history_cache_stats(),
     }
+
+
+# ---------------------------------------------------------------------------
+# AUTH'SUZ HFT HATTI ÖZETİ (2026-12-01)
+# ---------------------------------------------------------------------------
+# NEDEN: /api/hft/pipeline oturum istiyor; kullanıcı fiyat backfill'inin
+# ilerleyip ilerlemediğini tarayıcıdan görmek istedi.
+# GÜVENLİK: yalnız TOPLAM sayılar + MASKELİ sembol (ilk 2 harf). Pozisyon,
+# bakiye, fiyat, tam sembol adı DÖNMEZ.
+def _mask(sym: str | None) -> str:
+    s = str(sym or "")
+    return (s[:2] + "***") if len(s) > 2 else "***"
+
+
+@router.get("/api/diag/hft")
+async def hft_diag():
+    """HFT veri/kalibrasyon hattının toplam durumu (auth'suz, salt-okunur)."""
+    from app import database
+
+    def op(conn):
+        ozet = conn.execute(
+            """select count(distinct symbol), count(*),
+                      count(*) filter (where vwap is not null)
+               from hft_minute_features""").fetchone()
+        prof = conn.execute(
+            "select count(*), count(behavior) from exit_calibration_profiles").fetchone()
+        q = conn.execute(
+            "select status, count(*) from hft_backfill_queue group by status").fetchall()
+        son = conn.execute(
+            """select symbol, status, detail, updated_at from hft_backfill_queue
+               order by id desc limit 3""").fetchall()
+        return ozet, prof, q, son
+
+    ozet, prof, q, son = await database._run_db(op)
+    return {
+        "ok": True,
+        "generated_at": int(time.time()),
+        "hft": {
+            "symbols": int(ozet[0] or 0),
+            "minutes": int(ozet[1] or 0),
+            "with_price": int(ozet[2] or 0),      # fiyat backfill ilerlemesi
+        },
+        "profiles": {"total": int(prof[0] or 0), "with_behavior": int(prof[1] or 0)},
+        "queue_counts": {str(r[0]): int(r[1]) for r in q},
+        "queue": [{"symbol": _mask(r[0]), "status": r[1], "detail": (r[2] or "")[:60],
+                   "updated_at": r[3].isoformat() if hasattr(r[3], "isoformat") else str(r[3])}
+                  for r in son],
+    }

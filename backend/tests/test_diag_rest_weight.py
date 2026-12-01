@@ -48,3 +48,22 @@ def test_cikti_hassas_veri_sizdirmaz():
     flat = repr(data).lower()
     for yasak in YASAK_ANAHTARLAR:
         assert f'"{yasak}"' not in flat, f"{yasak} sızıyor"
+
+
+def test_hft_diag_ucu_public_ve_maskeli():
+    """Auth'suz /api/diag/hft: toplam sayaçlar + MASKELİ sembol."""
+    src = (KOK / "app" / "main.py").read_text(encoding="utf-8")
+    line = next(l for l in src.splitlines() if "public_paths = {" in l)
+    assert "/api/diag/hft" in line
+
+    dsrc = (KOK / "app" / "routers" / "_diag.py").read_text(encoding="utf-8")
+    assert "def _mask" in dsrc
+    assert '"***"' in dsrc or "'***'" in dsrc
+
+
+def test_mask_gizler():
+    from app.routers._diag import _mask
+
+    assert _mask("BMTTRY") == "BM***"
+    assert _mask("A") == "***"
+    assert _mask(None) == "***"
