@@ -4933,12 +4933,16 @@ async def hft_pipeline_status(request: Request):
     _require_user(request)
 
     def op(conn):
+        # 2026-12-01 (canlı 500): ALIAS ZORUNLU. `_HybridRow` sütunu ADIYLA
+        # saklar; alias'sız ifadeler Postgres'te "?column?" adını alır ve üçü
+        # tek anahtarda birleşir → 7 sütunluk satır 5 değere düşer → r[6]
+        # IndexError. Bu yüzden her ifadeye alias verilir ve okuma .get() ile.
         prof = conn.execute(
-            """select symbol, n_tops, "window",
-                      (behavior->>'best_retreat_pct')::float,
-                      (behavior->>'base_tepe_orani')::float,
-                      (behavior->>'exit_edge')::boolean,
-                      updated_at
+            """select symbol, n_tops, "window" as pencere,
+                      (behavior->>'best_retreat_pct')::float as esik,
+                      (behavior->>'base_tepe_orani')::float as tepe,
+                      (behavior->>'exit_edge')::boolean as kenar,
+                      updated_at as guncel
                from exit_calibration_profiles
                order by updated_at desc limit 12""").fetchall()
         q = conn.execute(
@@ -4970,9 +4974,13 @@ async def hft_pipeline_status(request: Request):
 
     prof, q, qrows, cov, last = await database._run_db(op)
     return {"ok": True,
-            "profiles": [{"symbol": r[0], "n_tops": r[1], "window": r[2],
-                          "retreat_pct": r[3], "tepe_orani": r[4], "exit_edge": r[5],
-                          "updated_at": r[6].isoformat() if hasattr(r[6], "isoformat") else str(r[6])}
+            "profiles": [{"symbol": r.get("symbol"), "n_tops": r.get("n_tops"),
+                          "window": r.get("pencere"),
+                          "retreat_pct": r.get("esik"), "tepe_orani": r.get("tepe"),
+                          "exit_edge": r.get("kenar"),
+                          "updated_at": (r.get("guncel").isoformat()
+                                         if hasattr(r.get("guncel"), "isoformat")
+                                         else str(r.get("guncel")))}
                          for r in prof],
             "queue_counts": {str(r[0]): int(r[1]) for r in q},
             "queue": [{"symbol": r[0], "status": r[1], "detail": r[2],

@@ -212,16 +212,52 @@ class _PostgresCompat:
     # deseninden kalma çağrılar pool'u bozmasın diye). 2026-09-05.
     def close(self): pass
 
+log = logging.getLogger("scalper.database")
+
+
 class _HybridRow(dict):
+    """Sütun ADIYLA ve SIRA NUMARASIYLA erişilebilen satır.
+
+    2026-12-01 (iki canlı 500): `dict(zip(names, values))` AYNI ADA sahip iki
+    sütunu tek anahtarda birleştirir. Postgres alias'sız ifadelere `?column?`
+    adını verdiği için `select symbol, x, (a->>'p')::float, (b->>'p')::float`
+    gibi sorgular 4 sütun döndürürken sözlükte 3 anahtar kalıyor ve `r[3]`
+    `IndexError` fırlatıyordu. Artık çakışma **WARNING** olarak loglanır ve
+    sınır dışı indeks anlaşılır mesajla düşer — sessiz veri kaybı yok.
+    """
+
+    _n_kolon = 0
+
     def __getitem__(self, key):
-        if isinstance(key, int): return list(self.values())[key]
+        if isinstance(key, int):
+            try:
+                return list(self.values())[key]
+            except IndexError:
+                raise IndexError(
+                    f"satırda {len(self)} anahtar var ama indeks {key} istendi "
+                    f"— SQL'de aynı adlı sütunlar birleşmiş olabilir; her ifadeye "
+                    f"ALIAS verin (ör. `... as esik`)"
+                ) from None
         return super().__getitem__(key)
+
 
 def _hybrid_row_factory(cursor):
     if cursor.description is None:
         return lambda values: values
     names = [col.name for col in cursor.description]
-    return lambda values: _HybridRow(zip(names, values))
+    if len(set(names)) != len(names):
+        log.warning(
+            "SQL sütun adı çakışması (%d sütun → %d anahtar): %s — alias verin",
+            len(names), len(set(names)), names,
+        )
+    n = len(names)
+
+    def build(values):
+        row = _HybridRow(zip(names, values))
+        row._n_kolon = n
+        return row
+
+    return build
 
 def _db_timestamp():
     return datetime.now(timezone.utc)

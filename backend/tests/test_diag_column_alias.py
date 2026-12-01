@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 from app.database import _HybridRow
 
 KOK = pathlib.Path(__file__).resolve().parents[1]
@@ -38,3 +40,34 @@ def test_diag_alias_ve_dayaniklilik():
     assert 'ozet.get("toplam")' in src
     # vwap/behavior kolonu yoksa 500 yerine 0 (migration gecikmesi)
     assert "except Exception:" in src
+
+
+def test_cakisan_sutun_warning_ve_anlasilir_hata(caplog):
+    """Alias'sız ifadeler → '?column?' birleşmesi sessiz kalmamalı.
+
+    Canlı 500 (2026-12-01, /api/hft/pipeline): `select symbol, n_tops, "window",
+    (behavior->>'best_retreat_pct')::float, (behavior->>'base_tepe_orani')::float,
+    (behavior->>'exit_edge')::boolean, updated_at` → Postgres alias'sız üç
+    ifadeye aynı adı verdi → 7 sütun 5 anahtara düştü → r[6] IndexError.
+    """
+    import logging
+
+    from app.database import _hybrid_row_factory
+
+    class _D:                      # cursor.description taklidi
+        name = "?column?"
+
+    class _C:
+        description = [type("C", (), {"name": n})()
+                       for n in ("symbol", "n_tops", "?column?", "?column?", "updated_at")]
+
+    build = _hybrid_row_factory(_C())
+    with caplog.at_level(logging.WARNING, logger="scalper.database"):
+        row = build(("TRUMPTRY", 43, 0.8, 16.3, "2026-12-01"))
+    assert "çakışması" in caplog.text
+    assert row["symbol"] == "TRUMPTRY"
+    assert row[0] == "TRUMPTRY"
+    assert row._n_kolon == 5
+    with pytest.raises(IndexError) as e:
+        row[6]
+    assert "ALIAS" in str(e.value)
