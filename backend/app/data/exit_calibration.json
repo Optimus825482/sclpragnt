@@ -5,27 +5,62 @@
   "default": {
     "n_tops": 31,
     "drivers": [
-      { "name": "depth_imbalance", "threshold": -0.1, "j": 0.323 }
+      {
+        "name": "depth_imbalance",
+        "threshold": -0.1,
+        "j": 0.323
+      }
     ]
   },
   "ACETRY": {
     "n_tops": 31,
     "drivers": [
-      { "name": "depth_imbalance", "threshold": -0.1, "j": 0.323 }
+      {
+        "name": "depth_imbalance",
+        "threshold": -0.1,
+        "j": 0.323
+      }
     ]
   },
   "CHIPTRY": {
     "n_tops": 33,
     "drivers": [
-      { "name": "cvd", "threshold": -10000, "j": 0.303 },
-      { "name": "buy_ratio", "threshold": 0.45, "j": 0.273 },
-      { "name": "big_net", "threshold": -20000, "j": 0.212 }
+      {
+        "name": "cvd",
+        "threshold": -10000,
+        "j": 0.303
+      },
+      {
+        "name": "buy_ratio",
+        "threshold": 0.45,
+        "j": 0.273
+      },
+      {
+        "name": "big_net",
+        "threshold": -20000,
+        "j": 0.212
+      }
     ]
   },
   "PUMPTRY": {
     "n_tops": 26,
     "drivers": [
-      { "name": "depth_imbalance", "threshold": 0.0, "j": 0.192 }
+      {
+        "name": "depth_imbalance",
+        "threshold": 0.0,
+        "j": 0.192
+      }
+    ]
+  },
+  "BERATRY": {
+    "n_tops": 65,
+    "window": "+2%/-1%",
+    "drivers": [
+      {
+        "name": "cvd",
+        "threshold": -10000,
+        "j": 0.172
+      }
     ]
   }
 }
