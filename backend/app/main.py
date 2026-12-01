@@ -4574,7 +4574,7 @@ async def _exit_signal_drivers(symbol: str, price: float) -> dict:
 def _exit_signal_profile_row(symbol: str):
     def op(conn):
         return conn.execute(
-            'select drivers, n_tops, "window", note from exit_calibration_profiles where symbol=%s',
+            'select drivers, n_tops, "window", note, behavior from exit_calibration_profiles where symbol=%s',
             (symbol,)).fetchone()
     return op
 

@@ -36,8 +36,10 @@ create table if not exists exit_calibration_profiles (
     "window"     text,   -- Postgres: window rezerve kelime, tirnak zorunlu
     note         text,
     source       text default 'hft',
+    behavior     jsonb,
     updated_at   timestamptz default now()
 );
+alter table exit_calibration_profiles add column if not exists behavior jsonb;
 
 create table if not exists hft_backfill_queue (
     id           bigserial primary key,
@@ -144,7 +146,20 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
     peak = s.peak_price or s.price
     dd = max(0.0, peak - s.price)
     dd_pct = (dd / s.price * 100) if s.price else 0.0
-    floor_pct = 0.8 if min_retreat_pct is None else float(min_retreat_pct)
+    # Taban geri çekilme eşiği — öncelik sırası:
+    #   1) çağıranın açık parametresi  2) sembolün ölçülmüş davranışı
+    #   3) `exit_edge=False` ise yükseltilmiş taban  4) varsayılan %0,8
+    behavior = profile.get("behavior") or {}
+    prof_floor = profile.get("min_retreat_pct")
+    if min_retreat_pct is not None:
+        floor_pct = float(min_retreat_pct)
+    elif behavior.get("exit_edge") is False:
+        # Ölçüm: bu sembolde çekilmede çıkmak kazandırmıyor → yalnız güçlü düşüşte çık.
+        floor_pct = max(2.5, float(behavior.get("best_retreat_pct") or 0) * 2)
+    elif prof_floor is not None:
+        floor_pct = float(prof_floor)
+    else:
+        floor_pct = 0.8
     thr_pct = max(0.5 * float(s.atr_pct or 0.0), floor_pct)
     strong = dd_pct >= thr_pct * 1.5
     confirmed = dd_pct >= thr_pct and len(broken) >= need
@@ -196,8 +211,13 @@ async def load_profile(symbol: str, conn_factory=None) -> dict:
         if conn_factory is not None:
             row = conn_factory(symbol)
             if row:
-                return {"drivers": row[0] or [], "n_tops": row[1],
-                        "window": row[2], "note": row[3], "source": "db"}
+                behavior = row[4] if len(row) > 4 else None
+                prof = {"drivers": row[0] or [], "n_tops": row[1],
+                        "window": row[2], "note": row[3], "source": "db",
+                        "behavior": behavior}
+                if isinstance(behavior, dict) and behavior.get("best_retreat_pct"):
+                    prof["min_retreat_pct"] = float(behavior["best_retreat_pct"])
+                return prof
     except Exception as exc:  # DB yoksa dosyaya düş
         logger.debug("profil DB okunamadı (%s): %s", symbol, exc)
     prof = profile_from_file(symbol)

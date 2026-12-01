@@ -1,0 +1,506 @@
+"""Gömülü (inline) HFT işçisi — backend içinde otomatik çalışır, pandas gerekmez.
+
+NEDEN: kullanıcı gerçek hesabında alım yaptığında eksik HFT verisinin **elle
+kurulum yapılmadan** tamamlanmasını ve bitince otomatik kalibre edilmesini
+istiyor. Sunucuda ayrı bir servis/pip kurulumu istemiyoruz.
+
+NASIL: `pyarrow` yeterli (pandas yok). Saatlik parquet indirilir, sürücüler
+saf Python sözlükleriyle dakikaya indirgenir, `hft_minute_features`'a yazılır,
+ardından sembolün tepelerinden eşikler seçilip `exit_calibration_profiles`'a
+yazılır. `pyarrow` yoksa işçi tek satır uyarı basıp sessizce devre dışı kalır
+(sistem çalışmaya devam eder).
+
+KAPATMA: `HFT_INLINE_WORKER=false`. Öncelik sırası: kuyruk → iş → boşsa uyku.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import statistics
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from app import database
+from app import hft_labeling
+from app.config import config
+
+logger = logging.getLogger("scalper.hft_inline")
+
+BASE = "https://api.cryptohftdata.com/v1"
+CACHE_DIR = Path(os.getenv("HFT_CACHE", "/tmp/hftcache"))
+MIN_TOPS = 12
+TOPS_PLAN = [(4.0, 2.0), (3.0, 1.5), (2.0, 1.0)]
+DRIVERS = ["depth_imbalance", "cvd", "buy_ratio", "big_net"]
+GRID = {
+    "depth_imbalance": [-0.50, -0.40, -0.35, -0.30, -0.25, -0.20, -0.15, -0.10, -0.05, 0.0, 0.10],
+    "cvd": [-100000, -50000, -20000, -10000, -5000, -2000, 0, 2000, 5000],
+    "buy_ratio": [0.25, 0.30, 0.35, 0.40, 0.45, 0.48, 0.50, 0.55, 0.60],
+    "big_net": [-200000, -100000, -50000, -20000, -5000, 0, 5000, 20000],
+}
+
+try:  # pyarrow opsiyonel: yoksa işçi devre dışı
+    import pyarrow.parquet as pq  # type: ignore
+    PYARROW_OK = True
+except Exception:  # noqa: BLE001
+    PYARROW_OK = False
+
+
+def api_key() -> str:
+    key = os.getenv("CRYPTOHFTDATA_API_KEY", "")
+    if key:
+        return key
+    for path in (Path("/app/.env"), Path(__file__).resolve().parents[1] / ".env"):
+        try:
+            for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("CRYPTOHFTDATA_API_KEY="):
+                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+        except Exception:
+            continue
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# İndirme (doğrulamalı, atomik)
+# ---------------------------------------------------------------------------
+def _parquet_ok(path: Path) -> bool:
+    try:
+        if path.stat().st_size < 1024:
+            return False
+        with path.open("rb") as fh:
+            return fh.read(4) == b"PAR1"
+    except OSError:
+        return False
+
+
+def fetch(date: str, hour: int, symbol: str, kind: str) -> Path | None:
+    key = api_key()
+    if not key:
+        return None
+    path = CACHE_DIR / f"{date}_{hour:02d}_{symbol}_{kind}.parquet"
+    if path.exists():
+        if _parquet_ok(path):
+            return path
+        try:
+            path.unlink()
+        except OSError:
+            return None
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    rel = f"binance_spot/{date}/{hour:02d}/{symbol}_{kind}.parquet"
+    url = f"{BASE}/download?api_key={key}&file={urllib.parse.quote(rel)}"
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                data = r.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            if attempt == 1:
+                return None
+            continue
+        except Exception:
+            if attempt == 1:
+                return None
+            continue
+        if len(data) < 1024 or data[:4] != b"PAR1":
+            if attempt == 1:
+                return None
+            continue
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(data)
+            tmp.replace(path)
+        except OSError:
+            return None
+        return path
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Parquet → dakikalık sürücüler (pandas'sız)
+# ---------------------------------------------------------------------------
+def minute_features(trades_path: Path, book_path: Path | None) -> dict[int, dict]:
+    """Tek saatlik dosyadan {dakika: {qv, trades, buy_qv, sell_qv, cvd, buy_ratio,
+    big_net, depth_imbalance}} üretir."""
+    t = pq.read_table(trades_path, columns=["price", "quantity", "trade_time", "is_buyer_maker"])
+    prices = t.column("price").to_pylist()
+    qtys = t.column("quantity").to_pylist()
+    times = t.column("trade_time").to_pylist()
+    makers = t.column("is_buyer_maker").to_pylist()
+    notionals = []
+    for p, q in zip(prices, qtys):
+        try:
+            notionals.append(float(p) * float(q))
+        except (TypeError, ValueError):
+            notionals.append(0.0)
+    big_thr = statistics.quantiles(notionals, n=100)[98] if len(notionals) > 200 else float("inf")
+    out: dict[int, dict] = defaultdict(lambda: {"qv": 0.0, "trades": 0, "buy_qv": 0.0,
+                                                "sell_qv": 0.0, "big_buy": 0.0, "big_sell": 0.0})
+    for n, ts, maker in zip(notionals, times, makers):
+        m = int(ts) // 60_000
+        row = out[m]
+        row["qv"] += n
+        row["trades"] += 1
+        if maker:                    # is_buyer_maker True → agresör SATICI
+            row["sell_qv"] += n
+            if n >= big_thr:
+                row["big_sell"] += n
+        else:                        # agresör ALICI
+            row["buy_qv"] += n
+            if n >= big_thr:
+                row["big_buy"] += n
+    for row in out.values():
+        row["cvd"] = row["buy_qv"] - row["sell_qv"]
+        row["buy_ratio"] = (row["buy_qv"] / row["qv"]) if row["qv"] else None
+        row["big_net"] = row["big_buy"] - row["big_sell"]
+
+    if book_path is not None:
+        try:
+            b = pq.read_table(book_path, columns=["event_time", "event_type", "side", "price", "quantity"])
+            ets = b.column("event_time").to_pylist()
+            types = b.column("event_type").to_pylist()
+            sides = b.column("side").to_pylist()
+            bprices = b.column("price").to_pylist()
+            bqtys = b.column("quantity").to_pylist()
+            bids: dict[float, float] = {}
+            asks: dict[float, float] = {}
+            cur_min = None
+            for et, typ, side, px, qty in zip(ets, types, sides, bprices, bqtys):
+                m = int(et) // 60_000
+                if cur_min is not None and m != cur_min:
+                    out[cur_min]["depth_imbalance"] = _imbalance(bids, asks)
+                cur_min = m
+                try:
+                    px = float(px)
+                    qty = float(qty)
+                except (TypeError, ValueError):
+                    continue
+                book = bids if side == "bid" else asks
+                if qty == 0:
+                    book.pop(px, None)
+                else:
+                    book[px] = qty
+            if cur_min is not None:
+                out[cur_min]["depth_imbalance"] = _imbalance(bids, asks)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("orderbook okunamadi (%s): %s", book_path.name, exc)
+    return dict(out)
+
+
+def _imbalance(bids: dict[float, float], asks: dict[float, float], levels: int = 5) -> float | None:
+    b = sorted(bids.items(), reverse=True)[:levels]
+    a = sorted(asks.items())[:levels]
+    bnot = sum(p * q for p, q in b)
+    anot = sum(p * q for p, q in a)
+    tot = bnot + anot
+    return (bnot - anot) / tot if tot > 0 else None
+
+
+def store(conn, symbol: str, source: str, rows: dict[int, dict]) -> int:
+    if not rows:
+        return 0
+    payload = [
+        (symbol, int(m), r.get("qv"), int(r.get("trades") or 0), r.get("buy_qv"), r.get("sell_qv"),
+         r.get("cvd"), r.get("buy_ratio"), r.get("big_net"), r.get("depth_imbalance"), source)
+        for m, r in rows.items()
+    ]
+    with conn.cursor() as cur:
+        cur.executemany(
+            """insert into hft_minute_features
+               (symbol, minute_ts, qv, trades, buy_qv, sell_qv, cvd, buy_ratio, big_net,
+                depth_imbalance, source_symbol, updated_at)
+               values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, now())
+               on conflict (symbol, minute_ts) do update set
+                 qv=excluded.qv, trades=excluded.trades, buy_qv=excluded.buy_qv,
+                 sell_qv=excluded.sell_qv, cvd=excluded.cvd, buy_ratio=excluded.buy_ratio,
+                 big_net=excluded.big_net, depth_imbalance=excluded.depth_imbalance,
+                 source_symbol=excluded.source_symbol, updated_at=now()""",
+            payload)
+    conn.commit()
+    return len(payload)
+
+
+def ingest_symbol(conn, symbol: str, t0: float, t1: float) -> tuple[int, int]:
+    """Aralıktaki saatleri indirir; (yazılan_saat, satır) döner."""
+    written = rows = 0
+    cur = datetime.fromtimestamp(t0, timezone.utc).replace(minute=0, second=0, microsecond=0)
+    end = datetime.fromtimestamp(t1, timezone.utc)
+    while cur < end:
+        date, hour = cur.strftime("%Y-%m-%d"), cur.hour
+        m_from = int(cur.timestamp()) // 60
+        have = conn.execute(
+            "select count(*) from hft_minute_features where symbol=%s and minute_ts between %s and %s",
+            (symbol, m_from, m_from + 58)).fetchone()[0]
+        if int(have or 0) >= 30:
+            cur += timedelta(hours=1)
+            continue
+        tp = fetch(date, hour, symbol, "trades")
+        if tp is None:                     # parite yok → USDT'ye düş
+            alt = symbol[:-3] + "USDT" if symbol.endswith("TRY") else None
+            if alt:
+                tp = fetch(date, hour, alt, "trades")
+                symbol_src = alt
+            else:
+                symbol_src = symbol
+            if tp is None:
+                cur += timedelta(hours=1)
+                continue
+        else:
+            symbol_src = symbol
+        op = fetch(date, hour, symbol_src, "orderbook")
+        try:
+            feats = minute_features(tp, op)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s %s: ozet cikarilamadi (%s)", symbol, hour, exc)
+            feats = {}
+        finally:
+            for p in (tp, op):
+                try:
+                    if p is not None:
+                        p.unlink()
+                except OSError:
+                    pass
+        feats = {m: r for m, r in feats.items() if m_from <= m <= m_from + 59}
+        if feats:
+            written += 1
+            rows += store(conn, symbol, symbol_src, feats)
+        cur += timedelta(hours=1)
+    return written, rows
+
+
+# ---------------------------------------------------------------------------
+# Kalibrasyon (saf Python)
+# ---------------------------------------------------------------------------
+def find_tops(px: dict[int, tuple], rise_pct: float, drop_pct: float,
+              look: int = 30, after: int = 15) -> list[tuple[int, float]]:
+    ms = sorted(px)
+    tops = []
+    for i in range(look, len(ms) - after, 5):
+        m = ms[i]
+        h = px[m][0]
+        prev = [px[x] for x in ms[i - look:i]]
+        if not prev:
+            continue
+        lo = min(p[1] for p in prev)
+        if (h / lo - 1) * 100 < rise_pct or h < max(p[0] for p in prev):
+            continue
+        nxt = [px[x] for x in ms[i + 1:i + 1 + after]]
+        if not nxt:
+            continue
+        if (h - min(p[1] for p in nxt)) / h * 100 < drop_pct:
+            continue
+        tops.append((m, h))
+    return tops
+
+
+def youden(samples: list[tuple[float, int]], thr: float) -> tuple[float, float, float]:
+    pos = [v for v, y in samples if y == 1]
+    neg = [v for v, y in samples if y == 0]
+    if not pos or not neg:
+        return (0.0, 0.0, 0.0)
+    tp = sum(1 for v, y in samples if y == 1 and v < thr) / len(pos)
+    fp = sum(1 for v, y in samples if y == 0 and v < thr) / len(neg)
+    return (tp, fp, tp - fp)
+
+
+def calibrate(conn, symbol: str, t0: float, t1: float) -> dict | None:
+    px: dict[int, tuple] = {}
+    for m, h, low, c in conn.execute(
+        """select open_time/60000, high, low, close from historical_candles
+           where timeframe='1m' and symbol=%s and open_time between %s and %s
+           order by open_time""", (symbol, int(t0 * 1000), int(t1 * 1000))):
+        px[int(m)] = (float(h), float(low), float(c))
+    ft: dict[int, tuple] = {}
+    for m, imb, cvd, br, bn in conn.execute(
+        """select minute_ts, depth_imbalance, cvd, buy_ratio, big_net
+           from hft_minute_features where symbol=%s and minute_ts between %s and %s""",
+        (symbol, int(t0) // 60, int(t1) // 60)):
+        ft[int(m)] = (imb, cvd, br, bn)
+    if len(px) < 400 or len(ft) < 400:
+        return None
+
+    best = None
+    for rise, drop in TOPS_PLAN:
+        tops = find_tops(px, rise, drop)
+        samples: dict[str, list[tuple[float, int]]] = {d: [] for d in DRIVERS}
+        used = 0
+        for m, _h in tops:
+            pre = [ft[k] for k in range(m - 5, m) if k in ft]
+            base = [ft[k] for k in range(m - 30, m - 15) if k in ft]
+            if len(pre) < 3 or len(base) < 8:
+                continue
+            used += 1
+            for j, d in enumerate(DRIVERS):
+                pv = [x[j] for x in pre if x[j] is not None]
+                bv = [x[j] for x in base if x[j] is not None]
+                if pv and bv:
+                    samples[d].append((float(statistics.mean(pv)), 1))
+                    samples[d].append((float(statistics.mean(bv)), 0))
+        if used >= MIN_TOPS:
+            best = {"rise": rise, "drop": drop, "used": used, "samples": samples}
+            break
+    if best is None:
+        return None
+
+    drivers = []
+    for d in DRIVERS:
+        sm = best["samples"][d]
+        npos = sum(1 for _, y in sm if y == 1)
+        nneg = sum(1 for _, y in sm if y == 0)
+        if npos < 15 or nneg < 15:
+            continue
+        tpr, fpr, j, thr = max((youden(sm, t) + (t,) for t in GRID[d]), key=lambda x: x[2])
+        if j > 0.12:
+            drivers.append({"name": d, "threshold": thr, "j": round(j, 3),
+                            "tpr": round(tpr, 3), "fpr": round(fpr, 3)})
+    drivers.sort(key=lambda x: -x["j"])
+    return {"drivers": drivers, "n_tops": best["used"],
+            "window": f"+{best['rise']:g}%/-{best['drop']:g}%",
+            "note": ("surucu bulunamadi -> yalniz fiyat" if not drivers else
+                     ", ".join(f"{d['name']}={d['threshold']:g} (J {d['j']:+.2f})" for d in drivers))}
+
+
+def _existing(conn, symbol: str) -> dict | None:
+    row = conn.execute(
+        'select drivers, n_tops, "window" from exit_calibration_profiles where symbol=%s',
+        (symbol,)).fetchone()
+    if not row:
+        return None
+    return {"drivers": row[0] or [], "n_tops": row[1], "window": row[2]}
+
+
+def save_profile(conn, symbol: str, prof: dict, behavior: dict | None = None) -> None:
+    conn.execute(
+        """insert into exit_calibration_profiles
+             (symbol, drivers, n_tops, "window", note, source, behavior, updated_at)
+           values (%s, %s::jsonb, %s, %s, %s, 'inline-worker', %s::jsonb, now())
+           on conflict (symbol) do update set
+             drivers=excluded.drivers, n_tops=excluded.n_tops, "window"=excluded."window",
+             note=excluded.note, source=excluded.source, behavior=excluded.behavior,
+             updated_at=now()""",
+        (symbol, json.dumps(prof["drivers"]), prof["n_tops"], prof["window"], prof["note"],
+         json.dumps(behavior) if behavior else None))
+    conn.commit()
+
+
+def behavior_profile(conn, symbol: str, t0: float, t1: float) -> dict | None:
+    """Düzeltme/tepe etiketlemesinden sembol davranış profili (arka plan)."""
+    px: dict[int, tuple] = {}
+    for m, h, l, c in conn.execute(
+        """select open_time/60000, high, low, close from historical_candles
+           where timeframe='1m' and symbol=%s and open_time between %s and %s
+           order by open_time""", (symbol, int(t0 * 1000), int(t1 * 1000))):
+        px[int(m)] = (float(h), float(l), float(c))
+    ft: dict[int, tuple] = {}
+    for m, imb, cvd, br, bn, qv in conn.execute(
+        """select minute_ts, depth_imbalance, cvd, buy_ratio, big_net, qv
+           from hft_minute_features where symbol=%s and minute_ts between %s and %s""",
+        (symbol, int(t0) // 60, int(t1) // 60)):
+        ft[int(m)] = (imb, cvd, br, bn, qv)
+    if len(px) < 400 or len(ft) < 400:
+        return None
+    events = hft_labeling.detect_events(px, ft)
+    return hft_labeling.build_behavior_profile(events)
+
+
+def process_row(conn, symbol: str, t0: float, t1: float) -> tuple[str, str]:
+    written, rows = ingest_symbol(conn, symbol, t0, t1)
+    prof = calibrate(conn, symbol, t0, t1)
+    if prof is None:
+        return "error", f"kalibrasyon icin yetersiz veri (saat={written}, satir={rows})"
+    from app.exit_signals import should_replace_profile
+    old = _existing(conn, symbol)
+    behave = behavior_profile(conn, symbol, t0, t1)
+    if not should_replace_profile(old, prof):
+        if behave:
+            conn.execute(
+                "update exit_calibration_profiles set behavior=%s::jsonb, updated_at=now() where symbol=%s",
+                (json.dumps(behave), symbol))
+            conn.commit()
+        return "done", f"mevcut surucu profili korundu (eski {(old or {}).get('n_tops')} / yeni {prof['n_tops']})"
+    save_profile(conn, symbol, prof, behave)
+    beh = (f" · davranis: tepe %{behave['base_tepe_orani']} · esik %{behave['best_retreat_pct']}"
+           if behave and behave.get("best_retreat_pct") else "")
+    return "done", f"{written} saat / {rows} satir · {len(prof['drivers'])} surucu · {prof['window']}{beh}"
+
+
+# ---------------------------------------------------------------------------
+# Döngü
+# ---------------------------------------------------------------------------
+async def hft_inline_worker_loop() -> None:
+    """Kuyruğu backend içinde işler (vars. 45 sn'de bir bakar)."""
+    if not getattr(config, "HFT_INLINE_WORKER", True):
+        logger.info("hft_inline_worker: HFT_INLINE_WORKER=false -> kapali")
+        return
+    if not PYARROW_OK:
+        logger.warning("hft_inline_worker: pyarrow yok -> devre disi (pip install pyarrow)")
+        return
+    if not api_key():
+        logger.info("hft_inline_worker: CRYPTOHFTDATA_API_KEY yok -> devre disi")
+        return
+    await asyncio.sleep(40)
+    interval = float(getattr(config, "HFT_INLINE_INTERVAL_SEC", 45))
+    while True:
+        try:
+            def claim(conn):
+                row = conn.execute(
+                    """select id, symbol, hours_from, hours_to from hft_backfill_queue
+                       where status='queued' order by id limit 1""").fetchone()
+                if not row:
+                    return None
+                conn.execute(
+                    """update hft_backfill_queue
+                       set status='running', attempts=attempts+1, updated_at=now()
+                       where id=%s and status='queued'""", (row[0],))
+                conn.commit()
+                return row
+
+            row = await database._run_db(claim)
+            if not row:
+                await asyncio.sleep(interval)
+                continue
+            row_id, symbol, hours_from, hours_to = row
+            t0 = hours_from.timestamp() if hasattr(hours_from, "timestamp") else float(hours_from)
+            t1 = hours_to.timestamp() if hasattr(hours_to, "timestamp") else float(hours_to)
+            logger.info("hft_inline_worker: %s isleniyor (%s -> %s)", symbol, hours_from, hours_to)
+
+            def run(conn):
+                return process_row(conn, symbol, t0, t1)
+
+            status, detail = await asyncio.to_thread(lambda: _with_conn(run))
+
+            def finish(conn):
+                conn.execute(
+                    "update hft_backfill_queue set status=%s, detail=%s, updated_at=now() where id=%s",
+                    (status, detail[:400], row_id))
+                conn.commit()
+
+            await database._run_db(finish)
+            logger.info("hft_inline_worker: %s %s - %s", symbol, status, detail)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("hft_inline_worker hata: %s", exc)
+        await asyncio.sleep(interval)
+
+
+def _with_conn(fn):
+    """Senkron fonksiyonu havuz bağlantısıyla çalıştır (thread içinde)."""
+    def wrapper(conn):
+        return fn(conn)
+    return _run_sync(wrapper)
+
+
+def _run_sync(op):
+    """`database._execute` üzerinden senkron çalıştırma (havuz bağlantısı)."""
+    from app.database import _execute  # yerel import: döngüsel bağımlılık yok
+
+    return _execute(op)

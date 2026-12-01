@@ -119,65 +119,7 @@ def evaluate(symbol: str, entry: float | None, depth_thr: float = -0.10) -> dict
             "atr": s.get("atr") or 0.0, "dd_from_peak": None}
 
 
-def verdict(r: dict) -> tuple[str, str]:
-    """Karar. Duraklama (5 × 1m mum) 4-5 dakika geç geldiği için yerine
-    **ölçülebilir geri çekilme** de kabul edilir:
-      hızlı: tepe − 0,5×ATR(1m) · yumuşak: tepe − 0,35×ATR(1m)
-    dd ve ATR aynı birimde (mutlak fiyat) karşılaştırılır.
-    """
-    sc = r["score"]
-    stall = r["stall"]
-    atr = r.get("atr") or 0.0
-    dd = r.get("dd_from_peak")
-    fast_drop = bool(atr and dd is not None and dd >= 0.5 * atr)
-    soft_drop = bool(atr and dd is not None and dd >= 0.35 * atr)
-    if sc >= 3 and (stall or fast_drop):
-        why = "duraklama" if stall else "tepeden hızlı geri çekilme"
-        return "ÇIK", f"3+ sürücü bozuk + {why}"
-    if sc >= 2 and (stall or soft_drop):
-        why = "duraklama" if stall else "geri çekilme"
-        return "KISMİ ÇIK (yarısını sat)", f"2 sürücü bozuk + {why}"
-    if sc >= 2:
-        return "TUT (tetikte kal)", "sürücüler bozuluyor ama yeni tepe geliyor"
-    if sc <= 1 and not stall:
-        return "TUT", "sürücüler sağlam, trend sürüyor"
-    return "TUT (izlemeye al)", "karışık sinyal"
-
-
-def verdict_calibrated(r: dict) -> tuple[str, str]:
-    """Yalnız **TUT / ÇIK** (KISMI kaldırıldı, kullanıcı kararı 2026-12-01).
-
-    GÜRÜLTÜ KORUMASI — ölçüldü (NILTRY son 100 dk, 1m mum):
-      eski "0,5×ATR anında" kuralı → **18 karar değişimi**
-      taban %0,8 + 2 tur ısrar + yeni tepeye kadar kilit → **1 karar değişimi**
-    Eşik = max(0,5×ATR1m, %0,8). Sürücü onayı yoksa CIK verilmez (TUT kalır);
-    eşiğin 1,5 katı aşılırsa **en az 1 sürücü** yeterli (güçlü düşüş).
-    """
-    atr = r.get("atr") or 0.0
-    dd = r.get("dd_from_peak")
-    px = r.get("price") or 0.0
-    broken, need, names = cal_score(r, PROFILE)
-    detail = ", ".join(names) if names else "sürücü sağlam"
-    dd_pct = (dd / px * 100) if (dd is not None and px) else 0.0
-    atr_pct = (atr / px * 100) if px else 0.0
-    thr_pct = max(0.5 * atr_pct, MIN_RETREAT_PCT)
-    strong = dd_pct >= thr_pct * 1.5
-    drivers = (PROFILE.get("drivers") or [])
-
-    if not drivers:
-        if dd_pct >= thr_pct:
-            return "ÇIK", f"geri çekilme %{dd_pct:.2f} ≥ eşik %{thr_pct:.2f} (yalnız fiyat)"
-        return "TUT", f"geri çekilme %{dd_pct:.2f} < eşik %{thr_pct:.2f}"
-    if dd_pct >= thr_pct and broken >= need:
-        return "ÇIK", f"geri çekilme %{dd_pct:.2f} + {broken}/{need} sürücü bozuk ({detail})"
-    if strong and broken >= 1:
-        return "ÇIK", f"güçlü geri çekilme %{dd_pct:.2f} + {detail}"
-    if dd_pct < thr_pct:
-        return "TUT", f"eşik altı (geri çekilme %{dd_pct:.2f} / eşik %{thr_pct:.2f})"
-    return "TUT", f"geri çekilme var ama sürücü onayı yok ({detail})"
-
-
-def verdict(r: dict) -> tuple[str, str]:
+def verdict_legacy(r: dict) -> tuple[str, str]:
     """Karar. Duraklama (5 × 1m mum) 4-5 dakika geç geldiği için yerine
     **ölçülebilir geri çekilme** de kabul edilir:
       hızlı: tepe − 0,5×ATR(1m) · yumuşak: tepe − 0,35×ATR(1m)
@@ -331,7 +273,7 @@ def _decide(r: dict) -> tuple[str, str]:
     forced = r.get("_force")
     if forced:
         return forced
-    return verdict_calibrated(r) if MODE == "calibrated" else verdict(r)
+    return verdict_calibrated(r) if MODE == "calibrated" else verdict_legacy(r)
 
 
 def _compact(r: dict, sym: str, show_pnl: bool) -> str:
