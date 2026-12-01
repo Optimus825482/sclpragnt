@@ -29,7 +29,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from app import hft_inline  # noqa: E402
+import kline_backfill  # noqa: E402  (scripts/kline_backfill.py)
 
 logger = logging.getLogger("scalper.hft_worker")
 
@@ -181,11 +184,26 @@ def run_once(conn, interval: int) -> bool:
     started = time.time()
     try:
         # 'vwap-backfill' işlerinde emir defteri indirilmez (süre yarıya iner).
-        # 'vwap-backfill': emir defteri GEREKSİZ + saatler "vwap dolu mu" ölçütüyle
-        # değerlendirilir (aksi halde mevcut satırlar yüzünden hiç indirilmez).
         is_vwap = detail_isim == "vwap-backfill"
+        kline_not = ""
+        if is_vwap:
+            # 2026-12-01: HFT ücretsiz katmanı 30 gün GERİYE 404 dönüyor
+            # (indirme 20+ dk sürüp 0 satır yazıyordu). Fiyat artık Binance TR
+            # 1m mumlarından alınır: ~43 istek / ~10 sn, güvenilir.
+            try:
+                yazilan, kline_not = kline_backfill.backfill_symbol(
+                    conn, symbol, days=hft_inline.PRICE_BACKFILL_DAYS)
+                logger.info("hft_worker: %s kline %s mum · %s", symbol, yazilan, kline_not)
+            except Exception as exc:  # noqa: BLE001
+                conn.rollback()
+                kline_not = f"kline hata: {type(exc).__name__}: {exc}"
+                logger.warning("hft_worker: %s kline hatasi: %s", symbol, exc)
+        # HFT indirmesi atlanır: sürücüler zaten var, fiyatı kline'dan aldık.
         status, detail = hft_inline.process_row(
-            conn, symbol, t0f, t1f, want_orderbook=not is_vwap, require_vwap=is_vwap)
+            conn, symbol, t0f, t1f, want_orderbook=False,
+            require_vwap=False, skip_ingest=is_vwap)
+        if kline_not:
+            detail = f"{detail} · kline: {kline_not}"
     except Exception as exc:  # noqa: BLE001
         conn.rollback()
         attempts = conn.execute(

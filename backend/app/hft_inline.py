@@ -469,8 +469,18 @@ def behavior_profile(conn, symbol: str, t0: float, t1: float) -> dict | None:
 
 def process_row(conn, symbol: str, t0: float, t1: float,
                 want_orderbook: bool = True,
-                require_vwap: bool = False) -> tuple[str, str]:
-    written, rows = ingest_symbol(conn, symbol, t0, t1, want_orderbook, require_vwap)
+                require_vwap: bool = False,
+                skip_ingest: bool = False) -> tuple[str, str]:
+    """Kuyruk satırını işler.
+
+    `skip_ingest=True`: HFT indirmesi YAPILMAZ; yalnız kalibrasyon + davranış
+    profili üretilir. Fiyat başka kaynaktan (Binance TR 1m mumları) geldiyse
+    ücretsiz katmanda 30 günlük parquet indirmeye gerek yoktur.
+    """
+    if skip_ingest:
+        written, rows = 0, 0
+    else:
+        written, rows = ingest_symbol(conn, symbol, t0, t1, want_orderbook, require_vwap)
     prof = calibrate(conn, symbol, t0, t1)
     if prof is None:
         return "error", f"kalibrasyon icin yetersiz veri (saat={written}, satir={rows})"
