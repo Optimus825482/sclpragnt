@@ -98,15 +98,13 @@ def test_penceresi_env_ile_ayarlanabilir():
     assert H.PRICE_BACKFILL_DAYS >= 7
 
 
-def test_vwap_backfill_emir_defterini_atlar():
-    """Fiyat backfill'inde orderbook indirmesi yarı süre kaybı — atlanır."""
-    hf = (KOK / "app" / "hft_inline.py").read_text(encoding="utf-8")
-    assert "want_orderbook" in hf
-    assert 'if want_orderbook else None' in hf
-
+def test_vwap_backfill_artik_parquet_indirmez():
+    """2026-12-01: HFT ücretsiz katmanı geriye 404 dönüyor → parquet indirme
+    tamamen atlanır, fiyat Binance TR kline'ından alınır."""
     w = (KOK / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
     assert 'is_vwap = detail_isim == "vwap-backfill"' in w
-    assert "want_orderbook=not is_vwap" in w
+    assert "kline_backfill.backfill_symbol" in w
+    assert "skip_ingest=is_vwap" in w
 
 
 class _HealConn:
@@ -143,15 +141,12 @@ def test_aday_var_ama_fiyat_yoksa_kuyruga_alinir(monkeypatch):
     assert c.queued == ["BMTTRY"], "fiyatı olmayan aday kuyruğa alınmalıydı"
 
 
-def test_vwap_backfill_dolu_saatleri_atlamaz():
-    """2026-12-01 HATA: 'saat=0, satir=0'. Eski satırlar varken (vwap boş) tüm
-    saatler atlanıyordu. require_vwap=True ise ölçüt 'vwap DOLU dakika' olmalı.
-    """
+def test_vwap_olcutu_korunuyor():
+    """`require_vwap` hâlâ mevcut: parquet yolu kullanılırsa ölçüt 'vwap DOLU'
+    olmalı (eski hata: dolu saatler atlanıp hiç indirilmemesi)."""
     hf = (KOK / "app" / "hft_inline.py").read_text(encoding="utf-8")
     assert "require_vwap" in hf
     assert "and vwap is not null" in hf
-    isci = (KOK / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
-    assert "require_vwap=is_vwap" in isci
 
 
 def test_ingest_imzasi_geriye_uyumlu():
@@ -189,3 +184,32 @@ def test_pipeline_ucu_fiyat_ilerlemesini_gosterir():
     src = (KOK / "app" / "main.py").read_text(encoding="utf-8")
     assert "count(*) filter (where vwap is not null)" in src
     assert '"with_price"' in src
+
+
+def test_surucu_yoksa_davranis_yine_yazilir():
+    """2026-12-01: kline 43200 mum geldi ama 'kalibrasyon icin yetersiz veri'
+    dönüyordu; kod erken dönüp davranış profilini HİÇ yazmıyordu."""
+    src = (KOK / "app" / "hft_inline.py").read_text(encoding="utf-8")
+    assert "def save_behavior_only" in src
+    blok = src.split("def process_row", 1)[1].split("def heal_behavior_conn", 1)[0]
+    assert "behavior_profile(conn, symbol, t0, t1)" in blok
+    assert "save_behavior_only(conn, symbol, behave)" in blok
+
+
+def test_save_behavior_only_yazar():
+    kaydedildi = {}
+
+    class C:
+        def execute(self, sql, params=()):
+            kaydedildi["params"] = params
+            return _Res([])
+
+        def commit(self):
+            kaydedildi["commit"] = True
+
+    H.save_behavior_only(C(), "BMTTRY", {"events": 44, "base_tepe_orani": 38.6,
+                                        "best_retreat_pct": 0.8})
+    assert kaydedildi["commit"] is True
+    assert kaydedildi["params"][0] == "BMTTRY"
+    assert kaydedildi["params"][1] == 44          # n_tops = olay sayısı
+    assert '"best_retreat_pct": 0.8' in kaydedildi["params"][2]

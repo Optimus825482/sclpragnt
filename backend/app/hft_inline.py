@@ -467,6 +467,20 @@ def behavior_profile(conn, symbol: str, t0: float, t1: float) -> dict | None:
     return hft_labeling.build_behavior_profile(events)
 
 
+def save_behavior_only(conn, symbol: str, behave: dict) -> None:
+    """Sürücü profili üretilemediğinde yalnız davranış profilini yaz."""
+    conn.execute(
+        """insert into exit_calibration_profiles
+             (symbol, drivers, n_tops, "window", note, source, behavior, updated_at)
+           values (%s, '[]'::jsonb, %s, '60d', 'davranis-only', 'hft-worker',
+                   %s::jsonb, now())
+           on conflict (symbol) do update set
+             behavior=excluded.behavior, n_tops=excluded.n_tops, updated_at=now()""",
+        (symbol, int(behave.get("events") or 0), json.dumps(behave)))
+    conn.commit()
+    logger.info("hft worker: davranis profili tamamlandi - %s", symbol)
+
+
 def process_row(conn, symbol: str, t0: float, t1: float,
                 want_orderbook: bool = True,
                 require_vwap: bool = False,
@@ -483,6 +497,17 @@ def process_row(conn, symbol: str, t0: float, t1: float,
         written, rows = ingest_symbol(conn, symbol, t0, t1, want_orderbook, require_vwap)
     prof = calibrate(conn, symbol, t0, t1)
     if prof is None:
+        # 2026-12-01: SÜRÜCÜ kalibrasyonu başarısız olsa bile DAVRANIŞ profili
+        # (düzeltme/tepe eşiği) üretilebilir — panelin "Kalibrasyon hazır"
+        # saydığı şey odur. Eskiden burada erken dönülüyordu ve fiyat/kline
+        # başarıyla gelse bile profiller tabloya HİÇ yazılmıyordu.
+        behave = behavior_profile(conn, symbol, t0, t1)
+        if behave:
+            save_behavior_only(conn, symbol, behave)
+            return "done", (
+                f"sürücü yok · davranış: tepe %{behave.get('base_tepe_orani')} · "
+                f"eşik %{behave.get('best_retreat_pct')} · {behave.get('events')} olay "
+                f"(saat={written}, satir={rows})")
         return "error", f"kalibrasyon icin yetersiz veri (saat={written}, satir={rows})"
     from app.exit_signals import should_replace_profile
     old = _existing(conn, symbol)
