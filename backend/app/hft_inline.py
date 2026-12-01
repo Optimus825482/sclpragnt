@@ -36,6 +36,11 @@ CACHE_DIR = Path(os.getenv("HFT_CACHE", "/tmp/hftcache"))
 MIN_TOPS = 12
 #: Anahtar yokken istekler arası bekleme (60 istek/dk sınırının altında kalmak için).
 FREE_TIER_GAP_SEC = float(os.getenv("HFT_FREE_TIER_GAP_SEC", "1.1"))
+#: Veri yetersizliğinden profil üretilemeyen sembolü ne kadar süre atla (sn).
+#: 2026-12-01: BMTTRY için 45 sn'de bir aynı uyarı basılıyordu (log spam +
+#: gereksiz sorgu). Atlama, log gürültüsünü ve sorgu yükünü keser.
+HEAL_RETRY_SEC = float(os.getenv("HFT_HEAL_RETRY_SEC", "1800"))
+_HEAL_SKIP: dict[str, float] = {}
 TOPS_PLAN = [(4.0, 2.0), (3.0, 1.5), (2.0, 1.0)]
 DRIVERS = ["depth_imbalance", "cvd", "buy_ratio", "big_net"]
 GRID = {
@@ -144,12 +149,24 @@ def minute_features(trades_path: Path, book_path: Path | None) -> dict[int, dict
             notionals.append(0.0)
     big_thr = statistics.quantiles(notionals, n=100)[98] if len(notionals) > 200 else float("inf")
     out: dict[int, dict] = defaultdict(lambda: {"qv": 0.0, "trades": 0, "buy_qv": 0.0,
-                                                "sell_qv": 0.0, "big_buy": 0.0, "big_sell": 0.0})
-    for n, ts, maker in zip(notionals, times, makers):
+                                                "sell_qv": 0.0, "big_buy": 0.0, "big_sell": 0.0,
+                                                "base_qty": 0.0, "hi": None, "lo": None})
+    for n, ts, maker, p, q in zip(notionals, times, makers, prices, qtys):
         m = int(ts) // 60_000
         row = out[m]
         row["qv"] += n
         row["trades"] += 1
+        # 2026-12-01: fiyat verisi (historical_candles boş olabildiği için) AYNI
+        # dosyadan üretilir → düzeltme/tepe etiketlemesi ek istek gerektirmez.
+        try:
+            pxf = float(p)
+            qtyf = float(q)
+        except (TypeError, ValueError):
+            pxf = qtyf = None
+        if pxf is not None and qtyf is not None:
+            row["base_qty"] += qtyf
+            row["hi"] = pxf if row["hi"] is None else max(row["hi"], pxf)
+            row["lo"] = pxf if row["lo"] is None else min(row["lo"], pxf)
         if maker:                    # is_buyer_maker True → agresör SATICI
             row["sell_qv"] += n
             if n >= big_thr:
@@ -159,6 +176,8 @@ def minute_features(trades_path: Path, book_path: Path | None) -> dict[int, dict
             if n >= big_thr:
                 row["big_buy"] += n
     for row in out.values():
+        bq = row.pop("base_qty", 0.0) or 0.0
+        row["vwap"] = (row["qv"] / bq) if bq > 0 else None
         row["cvd"] = row["buy_qv"] - row["sell_qv"]
         row["buy_ratio"] = (row["buy_qv"] / row["qv"]) if row["qv"] else None
         row["big_net"] = row["big_buy"] - row["big_sell"]
@@ -210,20 +229,22 @@ def store(conn, symbol: str, source: str, rows: dict[int, dict]) -> int:
         return 0
     payload = [
         (symbol, int(m), r.get("qv"), int(r.get("trades") or 0), r.get("buy_qv"), r.get("sell_qv"),
-         r.get("cvd"), r.get("buy_ratio"), r.get("big_net"), r.get("depth_imbalance"), source)
+         r.get("cvd"), r.get("buy_ratio"), r.get("big_net"), r.get("depth_imbalance"), source,
+         r.get("vwap"), r.get("hi"), r.get("lo"))
         for m, r in rows.items()
     ]
     with conn.cursor() as cur:
         cur.executemany(
             """insert into hft_minute_features
                (symbol, minute_ts, qv, trades, buy_qv, sell_qv, cvd, buy_ratio, big_net,
-                depth_imbalance, source_symbol, updated_at)
-               values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, now())
+                depth_imbalance, source_symbol, vwap, hi, lo, updated_at)
+               values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, now())
                on conflict (symbol, minute_ts) do update set
                  qv=excluded.qv, trades=excluded.trades, buy_qv=excluded.buy_qv,
                  sell_qv=excluded.sell_qv, cvd=excluded.cvd, buy_ratio=excluded.buy_ratio,
                  big_net=excluded.big_net, depth_imbalance=excluded.depth_imbalance,
-                 source_symbol=excluded.source_symbol, updated_at=now()""",
+                 source_symbol=excluded.source_symbol, vwap=excluded.vwap,
+                 hi=excluded.hi, lo=excluded.lo, updated_at=now()""",
             payload)
     conn.commit()
     return len(payload)
@@ -408,11 +429,16 @@ def behavior_profile(conn, symbol: str, t0: float, t1: float) -> dict | None:
            order by open_time""", (symbol, int(t0 * 1000), int(t1 * 1000))):
         px[int(m)] = (float(h), float(l), float(c))
     ft: dict[int, tuple] = {}
-    for m, imb, cvd, br, bn, qv in conn.execute(
-        """select minute_ts, depth_imbalance, cvd, buy_ratio, big_net, qv
+    for m, imb, cvd, br, bn, qv, vwap, hi, lo in conn.execute(
+        """select minute_ts, depth_imbalance, cvd, buy_ratio, big_net, qv, vwap, hi, lo
            from hft_minute_features where symbol=%s and minute_ts between %s and %s""",
         (symbol, int(t0) // 60, int(t1) // 60)):
         ft[int(m)] = (imb, cvd, br, bn, qv)
+        # MUM YOKSA: hft tablosundaki fiyattan (vwap/hi/lo) mum üret.
+        if int(m) not in px and vwap is not None:
+            hi_f = float(hi) if hi is not None else float(vwap)
+            lo_f = float(lo) if lo is not None else float(vwap)
+            px[int(m)] = (hi_f, lo_f, float(vwap))
     if len(px) < 400 or len(ft) < 400:
         logger.info(
             "hft worker: %s icin davranis verisi az (1m mum=%s, hft dk=%s) — "
@@ -481,11 +507,16 @@ def heal_behavior_conn(conn, max_symbols: int = 1) -> list[str]:
             logger.debug("hft worker teshis hatasi: %s", exc)
         return []
     done: list[str] = []
+    now_ts = time.time()
     for sym, n in rows:
+        if _HEAL_SKIP.get(sym, 0.0) > now_ts:
+            continue          # yakın zamanda başarısız → bu turda atla
         t1 = time.time()
         behave = behavior_profile(conn, sym, t1 - 60 * 86400, t1)
         if not behave:
+            _HEAL_SKIP[sym] = now_ts + HEAL_RETRY_SEC
             continue
+        _HEAL_SKIP.pop(sym, None)
         conn.execute(
             """insert into exit_calibration_profiles (symbol, drivers, n_tops, "window", note, source, behavior, updated_at)
                values (%s, '[]'::jsonb, %s, '60d', 'davranis-tamamlama', 'hft-worker', %s::jsonb, now())

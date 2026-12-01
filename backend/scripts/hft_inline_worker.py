@@ -72,6 +72,31 @@ def connect():
     return psycopg.connect(db_url(), autocommit=False, connect_timeout=15)
 
 
+DDL = """
+create table if not exists hft_minute_features (
+    symbol text not null, minute_ts bigint not null, qv double precision,
+    trades integer, buy_qv double precision, sell_qv double precision,
+    cvd double precision, buy_ratio double precision, big_net double precision,
+    depth_imbalance double precision, depth_try double precision, source_symbol text,
+    vwap double precision, hi double precision, lo double precision,
+    updated_at timestamptz default now(), primary key (symbol, minute_ts)
+);
+alter table hft_minute_features add column if not exists vwap double precision;
+alter table hft_minute_features add column if not exists hi   double precision;
+alter table hft_minute_features add column if not exists lo   double precision;
+"""
+
+
+def ensure_schema(conn) -> None:
+    """Fiyat kolonlarını garanti et (yoksa profil üretilemez)."""
+    try:
+        conn.execute(DDL)
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        conn.rollback()
+        logger.warning("hft_worker: sema hazirlanamadi: %s", exc)
+
+
 def claim(conn):
     """Kuyruktan bir iş al (atomik: queued → running)."""
     row = conn.execute(
@@ -173,6 +198,8 @@ def main() -> None:
     while True:
         try:
             with connect() as conn:
+                if turns == 0:
+                    ensure_schema(conn)
                 busy = run_once(conn, args.interval)
         except Exception as exc:  # noqa: BLE001
             logger.warning("hft_worker turu basarisiz: %s: %s", type(exc).__name__, exc)

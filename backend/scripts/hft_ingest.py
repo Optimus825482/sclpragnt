@@ -48,6 +48,12 @@ create table if not exists hft_minute_features (
     primary key (symbol, minute_ts)
 );
 create index if not exists hft_minute_features_sym_idx on hft_minute_features (symbol, minute_ts);
+-- 2026-12-01: fiyat kolonları. `historical_candles`'da 1m mum olmadığı için
+-- düzeltme/tepe etiketlemesi fiyatsız kalıyordu; fiyat artık AYNI trades
+-- dosyasından üretilir (ek istek yok).
+alter table hft_minute_features add column if not exists vwap double precision;
+alter table hft_minute_features add column if not exists hi   double precision;
+alter table hft_minute_features add column if not exists lo   double precision;
 """
 
 
