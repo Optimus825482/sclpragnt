@@ -36,6 +36,28 @@ logger = logging.getLogger("scalper.hft_worker")
 DEFAULT_INTERVAL = 45
 MAX_ATTEMPTS = 3
 
+# `LOG_LEVEL` uygulamanın geri kalanında farklı yazımlarla gelebiliyor
+# (`warn`, `warning`, `ERROR`...). Python logging yalnızca TAM adları kabul eder;
+# `warn` → ValueError('Unknown level') ile işçi daha ilk satırda ölüyordu
+# (2026-12-01 canlı hata). Eşleme ile toleranslı hale getirildi.
+_LEVELS = {
+    "trace": logging.DEBUG,
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "warn": logging.WARNING,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+    "err": logging.ERROR,
+    "fatal": logging.CRITICAL,
+    "critical": logging.CRITICAL,
+}
+
+
+def log_level() -> int:
+    """Ortam değişkeninden güvenli logging seviyesi (bilinmeyen → INFO)."""
+    raw = (os.getenv("LOG_LEVEL") or "INFO").strip().lower()
+    return _LEVELS.get(raw, logging.INFO)
+
 
 def db_url() -> str:
     url = os.getenv("DATABASE_URL", "").strip()
@@ -104,8 +126,12 @@ def main() -> None:
     ap.add_argument("--max-turns", type=int, default=0, help="0 = sonsuz")
     args = ap.parse_args()
 
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
+    logging.basicConfig(level=log_level(),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # İşçinin kendi satırları LOG_LEVEL=warn/error olsa bile görünsün: ilerleme
+    # (indirme, kalibrasyon, davranış profili) kullanıcı için tek görünür kanıt.
+    logging.getLogger("scalper.hft_worker").setLevel(logging.INFO)
+    logging.getLogger("scalper.hft_inline").setLevel(logging.INFO)
 
     if os.getenv("HFT_WORKER_ENABLED", "true").strip().lower() not in {"1", "true", "yes", "on"}:
         logger.info("hft_worker: HFT_WORKER_ENABLED=false -> kapali")
