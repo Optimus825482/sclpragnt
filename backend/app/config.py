@@ -1573,6 +1573,9 @@ class Config:
     # Pozisyon (bakiye+işlem geçmişi) önbelleği — döngü 5 sn'ye indiği için
     # HER turda borsaya gitmemek adına. Fiyat/karar tazeliğini etkilemez.
     EXIT_SIGNAL_POS_TTL_SEC = env_num("EXIT_SIGNAL_POS_TTL_SEC", 5.0)
+    # Sürücü (defter/CVD/alıcı oranı) son geçerli değerinin ömrü. WS ısınmamışken
+    # null dönüyordu → karar yalnız fiyata düşüyordu (canlı log: hep null).
+    EXIT_SIGNAL_DRIVERS_TTL_SEC = env_num("EXIT_SIGNAL_DRIVERS_TTL_SEC", 90.0)
     # exit_signal_log budama (gün). 5 sn nabızla ~13 MB/gün → 14 gün ≈ 180 MB.
     EXIT_SIGNAL_LOG_RETENTION_DAYS = env_int("EXIT_SIGNAL_LOG_RETENTION_DAYS", 14)
     # 2026-12-01 (ölçüm, NILTRY son 100 dk): "0,5×ATR anında" kuralı **18 karar

@@ -4658,6 +4658,13 @@ def exit_position_fields(poz: dict) -> tuple[str, float, float, float | None]:
     return symbol, price, value, entry
 
 
+# 2026-12-01 (canlı log: depth_imbalance/cvd/buy_ratio hep null → score 0):
+# WS ısınmamışsa veya sembol akışta yoksa sürücüler boş geliyor ve karar yalnız
+# fiyata düşüyordu. Artık son GEÇERLİ değer kısa süre saklanır (vars. 90 sn) ve
+# bayat olsa bile karara girer; tazelik `stale` alanıyla raporlanır.
+_EXIT_SIGNAL_DRV_CACHE: dict[str, tuple[float, dict]] = {}
+
+
 async def _exit_signal_drivers(symbol: str, price: float) -> dict:
     """Canlı sürücüler: defter dengesi, CVD, alıcı oranı, ATR(1m), duraklama.
 
@@ -4693,6 +4700,17 @@ async def _exit_signal_drivers(symbol: str, price: float) -> dict:
             out["stall"] = max(highs[-5:]) < max(highs[-15:-5])
     except Exception:
         pass
+    # Son geçerli değerlerle doldur (boş alanlar karara sokulmaz → skor 0 kalırdı).
+    ttl = float(getattr(config, "EXIT_SIGNAL_DRIVERS_TTL_SEC", 90.0))
+    onceki = _EXIT_SIGNAL_DRV_CACHE.get(symbol)
+    if any(out.get(k) is not None for k in ("depth_imbalance", "cvd", "buy_ratio")):
+        _EXIT_SIGNAL_DRV_CACHE[symbol] = (time.time(), dict(out))
+    elif onceki and (time.time() - onceki[0]) < ttl:
+        for k in ("depth_imbalance", "cvd", "buy_ratio"):
+            if out.get(k) is None:
+                out[k] = onceki[1].get(k)
+        out["stale"] = True
+        out["stale_sec"] = round(time.time() - onceki[0], 1)
     return out
 
 
@@ -4909,6 +4927,25 @@ async def exit_signal_loop():
                                   if g.user_id == uid and g.symbol == symbol), None)
                     if entry is None and guard is not None:
                         entry = float(guard.entry_price or 0) or None
+                    # 2026-12-01 (canlı: fiyat 2.914 → 2.80 düşerken dd_pct 0.00):
+                    # tepe YALNIZ bellekte tutuluyordu; süreç yeniden başlayınca
+                    # (deploy/restart) tepe = o anki fiyat oluyor ve geri çekilme
+                    # SIFIRLANIYORDU — çıkış kuralı hiç tetiklenemezdi.
+                    # Artık ilk görülüşte tepe, son 12 saatteki en yüksek
+                    # kaydedilmiş fiyattan tohumlanır (DB'den).
+                    if key not in _EXIT_SIGNAL_PEAK:
+                        def _gecmis_tepe(conn):
+                            return conn.execute(
+                                """select max(price) from exit_signal_log
+                                   where user_id=%s and symbol=%s
+                                     and ts > now() - interval '12 hours'""",
+                                (uid, symbol)).fetchone()[0]
+                        try:
+                            gecmis = await database._run_db(_gecmis_tepe)
+                        except Exception:  # noqa: BLE001
+                            gecmis = None
+                        if gecmis:
+                            _EXIT_SIGNAL_PEAK[key] = float(gecmis)
                     peak = max(_EXIT_SIGNAL_PEAK.get(key, 0.0), price)
                     _EXIT_SIGNAL_PEAK[key] = peak
                     drivers = await _exit_signal_drivers(symbol, price)
