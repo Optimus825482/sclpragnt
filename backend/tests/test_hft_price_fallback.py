@@ -72,6 +72,9 @@ class _Res:
     def __init__(self, rows):
         self.rows = rows
 
+    def __iter__(self):
+        return iter(self.rows)
+
     def fetchall(self):
         return self.rows
 
@@ -104,3 +107,37 @@ def test_vwap_backfill_emir_defterini_atlar():
     w = (KOK / "scripts" / "hft_inline_worker.py").read_text(encoding="utf-8")
     assert 'detail_isim != "vwap-backfill"' in w
     assert "want_orderbook=" in w
+
+
+class _HealConn:
+    """heal_behavior_conn akışı: aday var, profil üretilemiyor → kuyruğa alınmalı."""
+
+    def __init__(self):
+        self.queued: list[str] = []
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        s = " ".join(sql.split()).lower()
+        if "left join exit_calibration_profiles" in s:
+            return _Res([("BMTTRY", 6272)])
+        if s.startswith("select minute_ts"):
+            return _Res([])             # fiyat/özellik yok → profil üretilemez
+        if s.startswith("select f.symbol"):
+            return _Res([("BMTTRY",)])
+        if s.startswith("select 1 from hft_backfill_queue"):
+            return _Res([(1,)] if self.queued else [])
+        if s.startswith("insert into hft_backfill_queue"):
+            self.queued.append(params[0])
+            return _Res([])
+        return _Res([])
+
+    def commit(self):
+        self.commits += 1
+
+
+def test_aday_var_ama_fiyat_yoksa_kuyruga_alinir(monkeypatch):
+    c = _HealConn()
+    monkeypatch.setattr(H, "_HEAL_SKIP", {})
+    done = H.heal_behavior_conn(c, 1)
+    assert done == []
+    assert c.queued == ["BMTTRY"], "fiyatı olmayan aday kuyruğa alınmalıydı"

@@ -575,4 +575,9 @@ def heal_behavior_conn(conn, max_symbols: int = 1) -> list[str]:
         conn.commit()
     if done:
         logger.info("hft worker: davranis profili tamamlandi - %s", ", ".join(done))
+    else:
+        # Aday VAR ama profilleri üretilemedi (fiyat/veri eksik) → fiyat
+        # backfill kuyruğu aç. 2026-12-01: bu çağrı yalnız "aday yok" dalında
+        # olduğu için BMTTRY hiç kuyruğa alınmadı ve vwap 0 kaldı.
+        enqueue_price_backfill(conn, 1)
     return done
