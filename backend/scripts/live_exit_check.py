@@ -92,10 +92,32 @@ def stall_state(symbol: str, bars: int = 20) -> dict:
             "atr": atr, "high_15m": max(highs[-15:]) if len(highs) >= 15 else max(highs)}
 
 
-def evaluate(symbol: str, entry: float | None, depth_thr: float = -0.10) -> dict:
-    d = depth_state(symbol)
-    f = flow_state(symbol)
-    s = stall_state(symbol)
+_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def _cached(key: str, ttl: float, fn):
+    """TTL önbellek: `ttl<=0` → her zaman taze. (yaş, değer, taze_mi) döner."""
+    now = time.time()
+    hit = _CACHE.get(key)
+    if ttl > 0 and hit is not None and (now - hit[0]) < ttl:
+        return hit[1], False
+    val = fn()
+    _CACHE[key] = (now, val)
+    return val, True
+
+
+def evaluate(symbol: str, entry: float | None, depth_thr: float = -0.10,
+             *, depth: dict | None = None, flow: dict | None = None,
+             stall_d: dict | None = None) -> dict:
+    """Değerlendir. `depth/flow/stall_d` verilirse AĞA ÇIKILMAZ.
+
+    2026-12-01 (kullanıcı: "kontrolü sıklaştır"): üç uç toplam ~1.3 sn sürüyor
+    (defter 0.34 · akış 0.61 · mum 0.32). Türleri ayrı TTL ile önbelleğe alınca
+    döngü ~0.35 sn'ye iner ve defter her turda TAZE kalır.
+    """
+    d = depth if depth is not None else depth_state(symbol)
+    f = flow if flow is not None else flow_state(symbol)
+    s = stall_d if stall_d is not None else stall_state(symbol)
     price = d["mid"]
     pnl = (price / entry - 1) * 100 if entry else None
     score = 0
@@ -248,8 +270,15 @@ MODE = "calibrated"
 MIN_RETREAT_PCT = 0.8      # taban geri çekilme (ölçülmüş: gürültü filtresi)
 HARD_RETREAT_PCT = env_num("EXIT_SIGNAL_HARD_RETREAT_PCT", 5.0)
 PERSIST_TURNS = 2       # kaç tur üst üste tetiklenirse karar verilir
+# 2026-12-01 (kullanıcı: "kontrolü sıklaştır"): ısrar filtresi TUR sayıyordu.
+# Ölçüm 15 sn'lik turla yapıldı → 2 tur = 30 sn. Tur aralığı 5 sn'ye inince
+# 2 tur = 10 sn olur ve kural küçük dalgalanmada döner (gürültü filtresi
+# bozulur). Artık ISRAR SÜRESİ de aranır: tetik en az PERSIST_SEC saniye
+# sürmedikçe karar verilmez (varsayılan 30 sn = eski ölçümün karşılığı).
+PERSIST_SEC = 30.0
 _LATCH: dict[str, float] = {}   # CIK kilitliyken o anki tepe
 _STREAK: dict[str, int] = {}    # üst üste tetik sayacı
+_FIRST_CIK: dict[str, float] = {}  # ısrarın başladığı an (zaman tabanlı filtre)
 PROFILE: dict = {}
 PROFILE_PATH = Path(__file__).resolve().parents[1] / "app" / "data" / "exit_calibration.json"
 
@@ -317,15 +346,33 @@ def main():
     ap.add_argument("symbol")
     ap.add_argument("--entry", type=float, default=None)
     ap.add_argument("--samples", type=int, default=0, help="0 = Ctrl+C'ye kadar sürekli")
-    ap.add_argument("--gap", type=int, default=15, help="örnekler arası saniye")
+    ap.add_argument("--gap", type=float, default=5.0,
+                    help="örnekler arası bekleme (sn, ondalık olabilir)")
+    ap.add_argument("--flow-refresh", type=float, default=10.0,
+                    help="akış (CVD/alıcı oranı) kaç saniyede bir yenilensin")
+    ap.add_argument("--stall-refresh", type=float, default=15.0,
+                    help="1m mum/duraklama kaç saniyede bir yenilensin")
+    ap.add_argument("--turbo", action="store_true",
+                    help="en sık: gap 2 sn, defter her tur, akış 20 sn, mum 30 sn")
     ap.add_argument("--full", action="store_true", help="her turda ayrıntılı blok")
     ap.add_argument("--mode", default="calibrated", choices=["calibrated", "legacy"],
                     help="calibrated: yalnız emir defteri (ACETRY ölçümü) · legacy: 4 sürücü skoru")
     ap.add_argument("--grace", type=int, default=1, help="ilk N turda karar verilmez (oturum tepesi tohumlanır)")
     ap.add_argument("--depth-threshold", type=float, default=-0.10,
                     help="defter dengesi eşiği (kalibre: -0.10)")
+    ap.add_argument("--persist-sec", type=float, default=None,
+                    help="ısrar için gereken ASGARİ süre (sn). Tur aralığı küçültülünce "
+                         "gürültü filtresi bozulmasın diye tur değil SÜRE aranır.")
     args = ap.parse_args()
-    global MODE, PROFILE
+    if args.turbo:
+        args.gap = min(args.gap, 2.0)
+        args.flow_refresh = max(args.flow_refresh, 20.0)
+        args.stall_refresh = max(args.stall_refresh, 30.0)
+    global MODE, PROFILE, PERSIST_SEC
+    # Boş/geçersiz değerde varsayılana döner (bkz. app/env_num.py).
+    PERSIST_SEC = env_num("EXIT_SIGNAL_PERSIST_SEC", 30.0)
+    if args.persist_sec is not None and args.persist_sec >= 0:
+        PERSIST_SEC = float(args.persist_sec)
     MODE = args.mode
     PROFILE = load_profile(args.symbol.upper())
     _enable_ansi()
@@ -339,8 +386,16 @@ def main():
         if args.samples and i >= args.samples:
             break
         i += 1
+        t0 = time.time()
         try:
-            r = evaluate(sym, args.entry, args.depth_threshold)
+            # Defter HER turda taze (0.34 sn); akış/mum TTL ile seyrek.
+            dep = depth_state(sym)
+            flw, _flw_yeni = _cached(f"{sym}:flow", args.flow_refresh,
+                                     lambda: flow_state(sym))
+            stl, _stl_yeni = _cached(f"{sym}:stall", args.stall_refresh,
+                                     lambda: stall_state(sym))
+            r = evaluate(sym, args.entry, args.depth_threshold,
+                         depth=dep, flow=flw, stall_d=stl)
         except Exception as exc:
             print(_color(f"[{time.strftime('%H:%M:%S')}] veri hatası: {exc} — tekrar deniyorum", "RED"), flush=True)
             time.sleep(args.gap)
@@ -360,6 +415,7 @@ def main():
                 if r["price"] > _LATCH[sym]:
                     _LATCH.pop(sym, None)
                     _STREAK[sym] = 0
+                    _FIRST_CIK.pop(sym, None)
                     r["_force"] = ("TUT", "yeni tepe geldi, kilit açıldı")
                 else:
                     r["_force"] = ("ÇIK", "kilitli (yeni tepe gelmedi)")
@@ -367,14 +423,24 @@ def main():
                 karar0, _ = _decide(r)
                 if karar0.startswith("ÇIK"):
                     _STREAK[sym] = _STREAK.get(sym, 0) + 1
-                    if _STREAK[sym] >= PERSIST_TURNS:
+                    _FIRST_CIK.setdefault(sym, time.time())
+                    sure = time.time() - _FIRST_CIK[sym]
+                    if _STREAK[sym] >= PERSIST_TURNS and sure >= PERSIST_SEC:
                         _LATCH[sym] = r["price"]
                     else:
-                        r["_force"] = ("TUT", f"ısrar bekleniyor ({_STREAK[sym]}/{PERSIST_TURNS})")
+                        r["_force"] = ("TUT", f"ısrar bekleniyor "
+                                               f"({_STREAK[sym]}/{PERSIST_TURNS} tur · "
+                                               f"{sure:.0f}/{PERSIST_SEC:.0f} sn)")
                 else:
                     _STREAK[sym] = 0
+                    _FIRST_CIK.pop(sym, None)
             line = _compact(r, sym, args.entry is not None)
-            print(line, flush=True)
+            gecen = time.time() - t0
+            yas = ""
+            hit = _CACHE.get(f"{sym}:flow")
+            if hit:
+                yas = f" · akış {time.time() - hit[0]:.0f}sn"
+            print(f"{line} · {gecen:.2f}sn{yas}", flush=True)
             tag = _tag(_decide(r)[0])
             if last_tag is not None and tag != last_tag:
                 print(_color(f"  >>> KARAR DEĞİŞTİ: {last_tag} → {tag}", "BOLD"), flush=True)
