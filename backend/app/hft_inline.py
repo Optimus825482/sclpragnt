@@ -42,7 +42,9 @@ FREE_TIER_GAP_SEC = float(os.getenv("HFT_FREE_TIER_GAP_SEC", "1.1"))
 HEAL_RETRY_SEC = float(os.getenv("HFT_HEAL_RETRY_SEC", "1800"))
 _HEAL_SKIP: dict[str, float] = {}
 #: Fiyatı (vwap) olmayan sembolleri yeniden indirmek için pencere (gün).
-PRICE_BACKFILL_DAYS = int(os.getenv("HFT_PRICE_BACKFILL_DAYS", "30"))
+#: 30 gün → 14 gün: etiketleme için fazlasıyla yeterli (olaylar 3 dakikada bir
+#: taranıyor), Binance TR kline isteği sayısı yarıya iner (~43 → ~21 istek).
+PRICE_BACKFILL_DAYS = int(os.getenv("HFT_PRICE_BACKFILL_DAYS", "14"))
 TOPS_PLAN = [(4.0, 2.0), (3.0, 1.5), (2.0, 1.0)]
 DRIVERS = ["depth_imbalance", "cvd", "buy_ratio", "big_net"]
 GRID = {

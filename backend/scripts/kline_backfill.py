@@ -62,10 +62,12 @@ def fetch_range(symbol: str, days: int = 30, interval: str = "1m") -> list[tuple
             except (TypeError, ValueError, IndexError):
                 continue
         first = int(rows[0][0])
+        if len(out) % 10000 < 1000:      # her ~10 bin mumda ilerleme satırı
+            logger.info("kline %s: %s mum toplandi", symbol, len(out))
         if first <= horizon_ms or len(rows) < 2:
             break
         end_ms = first - 1        # geriye doğru
-        time.sleep(0.15)          # ağırlık dostu
+        time.sleep(0.12)          # ağırlık dostu
     out.sort(key=lambda x: x[0])
     return [r for r in out if r[0] >= horizon_ms]
 
