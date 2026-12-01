@@ -19,14 +19,17 @@ services:
     image: pgvector/pgvector:pg17-bookworm
     restart: unless-stopped
     stop_grace_period: 10s
-    # #74: pgvector indeksleri + 3 aylık trade geçmişi. 1G.
-    mem_limit: 1g
-    cpus: 1.0
+    # #74: pgvector indeksleri + 3 aylık trade geçmişi.
+    # 2026-12-01 (canlı ölçüm, ubuntu-8gb-hel1-1): postgres 932 MiB / 1 GiB
+    # = %91 dolu, sunucuda 1.7 GB swap kullanımda. 1G limit bellek baskısı
+    # yaratıyordu → 1.5G. (Toplam limitler 2560+1536+1024+256+512 ≈ 5.9G < 7.7G.)
+    mem_limit: 1536m
+    cpus: 1.5
     deploy:
       resources:
         limits:
-          memory: 1G
-          cpus: "1.0"
+          memory: 1536M
+          cpus: "1.5"
     # 2026-10-14 (RAM/performans): 1G konteyner bütçesine göre ayarlanmış
     # Postgres bellek profili. shared_buffers 256MB (RGZ: konteyner cap'inin
     # ~%25'i), work_mem 8MB (sorgu başına sıralama/hash bütçesi),
@@ -36,13 +39,16 @@ services:
     command:
       - postgres
       - -c
-      - shared_buffers=256MB
+      # 2026-12-01: limit 1G -> 1.5G olduğu için tamponlar da ölçeklendi
+      # (shared_buffers ≈ limitin %25'i). Amaç: sorgu sırasında diske/swap'e
+      # düşmeyi azaltmak (canlı: swap 1692 MiB doluydu).
+      - shared_buffers=384MB
       - -c
-      - effective_cache_size=768MB
+      - effective_cache_size=1GB
       - -c
-      - work_mem=8MB
+      - work_mem=10MB
       - -c
-      - maintenance_work_mem=64MB
+      - maintenance_work_mem=96MB
       - -c
       - wal_compression=on
     environment:
@@ -76,13 +82,16 @@ services:
     ports:
       - "127.0.0.1:8004:8004"
     # #74: en yüksek tüketici — 309 sembollük evrende scanner + LLM + WS
-    # yayıncısı aynı süreçte. 2G / 2 CPU.
-    mem_limit: 2g
+    # yayıncısı aynı süreçte.
+    # 2026-12-01 (canlı ölçüm): backend 1.648 GiB / 2 GiB = **%82**, sunucuda
+    # 1.7 GB swap kullanımda. Etiketleme/backfill döngüleri eklendikçe limit
+    # sıkışıyordu → 2.5G.
+    mem_limit: 2560m
     cpus: 2.0
     deploy:
       resources:
         limits:
-          memory: 2G
+          memory: 2560M
           cpus: "2.0"
     depends_on:
       postgres:
