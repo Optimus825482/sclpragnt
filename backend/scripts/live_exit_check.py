@@ -72,13 +72,20 @@ def flow_state(symbol: str, minutes: int = 10) -> dict:
             "big_thr": big_thr}
 
 
-def stall_state(symbol: str, bars: int = 15) -> dict:
+def stall_state(symbol: str, bars: int = 20) -> dict:
+    """1m mumlardan duraklama + ATR1m (geri çekilme eşiği için)."""
     k = api("/api/v3/klines", symbol=symbol, interval="1m", limit=bars)
     highs = [float(x[2]) for x in k]
+    lows = [float(x[3]) for x in k]
+    closes = [float(x[4]) for x in k]
     vols = [float(x[7]) for x in k]
+    trs = [max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+           for i in range(1, len(k))]
+    atr = statistics.mean(trs[-14:]) if len(trs) >= 14 else statistics.mean(trs or [0])
     return {"high5": max(highs[-5:]), "high_prev": max(highs[:-5]) if len(highs) > 5 else max(highs),
             "stall": max(highs[-5:]) < max(highs[:-5]) if len(highs) > 5 else False,
-            "vol_last5": statistics.mean(vols[-5:]), "vol_prev": statistics.mean(vols[:-5]) if len(vols) > 5 else statistics.mean(vols)}
+            "vol_last5": statistics.mean(vols[-5:]), "vol_prev": statistics.mean(vols[:-5]) if len(vols) > 5 else statistics.mean(vols),
+            "atr": atr, "high_15m": max(highs[-15:]) if len(highs) >= 15 else max(highs)}
 
 
 def evaluate(symbol: str, entry: float | None) -> dict:
@@ -105,7 +112,8 @@ def evaluate(symbol: str, entry: float | None) -> dict:
     if vol_dry:
         reasons.append("hacim kuruyor")
     return {"price": price, "pnl": pnl, "score": score, "reasons": reasons,
-            "stall": s["stall"], "vol_dry": vol_dry, "depth": d, "flow": f, "stall_d": s}
+            "stall": s["stall"], "vol_dry": vol_dry, "depth": d, "flow": f, "stall_d": s,
+            "atr": s.get("atr") or 0.0, "dd_from_peak": None}
 
 
 def verdict(r: dict) -> tuple[str, str]:
@@ -186,6 +194,7 @@ def main():
     sym = args.symbol.upper()
     hist: list[int] = []
     last_tag = None
+    session_peak = None
     print(_color(f"{sym} canlı çıkış takibi — çıkış için Ctrl+C", "BOLD"), flush=True)
     i = 0
     while True:
@@ -198,6 +207,9 @@ def main():
             print(_color(f"[{time.strftime('%H:%M:%S')}] veri hatası: {exc} — tekrar deniyorum", "RED"), flush=True)
             time.sleep(args.gap)
             continue
+        if session_peak is None or r["price"] > session_peak:
+            session_peak = r["price"]
+        r["dd_from_peak"] = session_peak - r["price"]
         if not args.full:
             line = _compact(r, sym, args.entry is not None)
             print(line, flush=True)
