@@ -117,12 +117,24 @@ def evaluate(symbol: str, entry: float | None) -> dict:
 
 
 def verdict(r: dict) -> tuple[str, str]:
-    sc, stall = r["score"], r["stall"]
-    if sc >= 3 and stall:
-        return "ÇIK", "3+ sürücü bozuk + fiyat durakladı"
-    if sc >= 2 and stall:
-        return "KISMİ ÇIK (yarısını sat)", "2 sürücü bozuk + duraklama"
-    if sc >= 2 and not stall:
+    """Karar. Duraklama (5 × 1m mum) 4-5 dakika geç geldiği için yerine
+    **ölçülebilir geri çekilme** de kabul edilir:
+      hızlı: tepe − 0,5×ATR(1m) · yumuşak: tepe − 0,35×ATR(1m)
+    dd ve ATR aynı birimde (mutlak fiyat) karşılaştırılır.
+    """
+    sc = r["score"]
+    stall = r["stall"]
+    atr = r.get("atr") or 0.0
+    dd = r.get("dd_from_peak")
+    fast_drop = bool(atr and dd is not None and dd >= 0.5 * atr)
+    soft_drop = bool(atr and dd is not None and dd >= 0.35 * atr)
+    if sc >= 3 and (stall or fast_drop):
+        why = "duraklama" if stall else "tepeden hızlı geri çekilme"
+        return "ÇIK", f"3+ sürücü bozuk + {why}"
+    if sc >= 2 and (stall or soft_drop):
+        why = "duraklama" if stall else "geri çekilme"
+        return "KISMİ ÇIK (yarısını sat)", f"2 sürücü bozuk + {why}"
+    if sc >= 2:
         return "TUT (tetikte kal)", "sürücüler bozuluyor ama yeni tepe geliyor"
     if sc <= 1 and not stall:
         return "TUT", "sürücüler sağlam, trend sürüyor"
