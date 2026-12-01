@@ -24,7 +24,8 @@ def test_negatif_ttl_eskisinden_uzun():
     import re
 
     src = (KOK / "app" / "main.py").read_text(encoding="utf-8")
-    m = re.search(r'_COST_NEGATIVE_TTL_SEC = float\(os\.getenv\("BINANCE_COST_NEGATIVE_TTL_SEC", "(\d+)"\)\)', src)
+    # 2026-12-01: env okumaları `env_num` üzerinden yapılır (boş değer çökmesin).
+    m = re.search(r'_COST_NEGATIVE_TTL_SEC = env_num\("BINANCE_COST_NEGATIVE_TTL_SEC", (\d+)', src)
     assert m, "TTL env tanımı bulunamadı"
     assert int(m.group(1)) >= 180
 

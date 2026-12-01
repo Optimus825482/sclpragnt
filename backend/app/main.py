@@ -3574,7 +3574,9 @@ _COST_NEGATIVE_TTL_SEC = env_num("BINANCE_COST_NEGATIVE_TTL_SEC", 300.0)
 #: Bu TRY değerinin altındaki varlıklar için işlem geçmişi HİÇ sorgulanmaz.
 #: Panelde zaten "50 TL altını gizle" var; toz bakiyeler için geçmiş taraması
 #: ağırlık bütçesini boşa harcıyordu. 0 = kapalı (eski davranış).
-_COST_DUST_SKIP_TRY = env_num("BINANCE_COST_DUST_SKIP_TRY", 25.0)
+# 2026-12-01 (Erkan): 50 TRY altındaki bakiyelerle HİÇ uğraşılmaz — maliyet,
+# K/Z ve fiyat hesabı yapılmaz (env ile değiştirilebilir).
+_COST_DUST_SKIP_TRY = env_num("BINANCE_COST_DUST_SKIP_TRY", 50.0)
 # 2026-10-18 (Binance TR sayfası geç yükleniyor): TTL dolduktan sonra en çok bu kadar saniye "bayat" yanıt
 # HEMEN döner ve arka planda tek-uçuş tazeleme başlar (stale-while-revalidate). Emir/dolum sonrası
 # `_invalidate_positions_cache` kaydı düşürdüğü ve bakiye cache kimliği değiştiği için bayat yanıt
@@ -3761,6 +3763,11 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
     async def _cost_for(h: dict):
         if h["asset"] == "TRY":
             return None
+        if h.get("dust"):
+            # 2026-12-01 (Erkan): eşiğin altındaki bakiyeler için HİÇBİR hesap
+            # yapılmaz (geçmiş sorgusu, maliyet, K/Z). Ayrıca tekrar fiyat
+            # çekilmez; değer zaten toz sayıldı.
+            return {"avg_price": None, "quote": "TRY", "dust_skipped": True}
         if _COST_DUST_SKIP_TRY > 0:
             # Toz varlık: geçmiş sorgusu yapmadan "maliyet yok" dön ve uzun süre önbelle.
             px = price_map.get(f"{h['asset']}TRY") or price_map.get(f"{h['asset']}USDT") or 0.0
@@ -3813,7 +3820,18 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
                 price_try = None
                 symbol_concat = None
             h["price_try"] = price_try
-            h["value_try"] = round(h["total"] * price_try, 2) if price_try is not None else None
+            deger = round(h["total"] * price_try, 2) if price_try is not None else None
+            # 2026-12-01 (Erkan): 50 TRY altı bakiyeler TOZ sayılır — maliyet ve
+            # K/Z hesaplanmaz, toplamlara sokulmaz. Eskiden yalnız maliyet
+            # sorgusu atlanıyordu; fiyat/değer/K-Z yine hesaplanıyordu.
+            toz = (_COST_DUST_SKIP_TRY > 0 and deger is not None
+                   and deger < _COST_DUST_SKIP_TRY and asset != "TRY")
+            h["dust"] = toz
+            if toz:
+                h["value_try"] = None
+                h["price_try"] = None
+            else:
+                h["value_try"] = deger
             h["_cost_symbol"] = symbol_concat
             holdings.append(h)
         costs = await asyncio.gather(*[_cost_for(h) for h in held]) if held else []
@@ -3830,6 +3848,13 @@ async def _binance_positions_uncached(principal: dict, user_id: int, api_key: st
 
     (usdt_try, costs), open_orders = await asyncio.gather(_prices_then_costs(), _open_orders_for_held())
     for h, cost in zip(held, costs):
+        if h.get("dust"):
+            # Toz bakiye: maliyet, K/Z, yüzde — hiçbiri hesaplanmaz.
+            h["avg_cost_try"] = None
+            h["pnl_try"] = None
+            h["pnl_pct"] = None
+            h.pop("_cost_symbol", None)
+            continue
         price_try = h.get("price_try")
         avg_cost_try = None
         if cost and cost.get("avg_price"):
@@ -3985,28 +4010,25 @@ def _avg_buy_cost(
             if accum_qty > 1e-12:
                 avg_price_try = accum_cost / accum_qty
 
-        # 2. Adım (Fallback): FIFO sıfırlanmış veya yetersizse, en son gerçekleşen alışlardan bakiye kadarını topla
+        # 2. Adım (Fallback) — AĞIRLIKLI ORTALAMA, "son alış" DEĞİL.
+        # 2026-12-01 (Erkan): aynı sembolden iki kez farklı fiyattan alınca K/Z
+        # SON ALIŞA göre çıkıyordu. Sebep: bu adım en YENİ alışlardan başlayıp
+        # bakiye dolunca DURUYORDU; bakiye tek lotla karşılanınca maliyet = son
+        # alış fiyatı oluyordu. Artık açık miktarın maliyeti TÜM alışların
+        # ağırlıklı ortalamasıdır (sum(adet×fiyat)/sum(adet)).
+        # Not: kısmi satış sonrası bu, satılan lotları da içerebilir; FIFO'nun
+        # kullanılabildiği durumlarda (1. adım) FIFO kalanı esas alınır.
         if (avg_price_try is None or avg_price_try <= 0) and all_buys:
-            accum_qty = 0.0
-            accum_cost = 0.0
-            for p, q, _ in reversed(all_buys):
-                take = min(q, max(0.0, total_qty - accum_qty)) if total_qty > 0 else q
-                if take > 0:
-                    accum_qty += take
-                    accum_cost += p * take
-                if total_qty > 0 and accum_qty >= total_qty - 1e-12:
-                    break
-            if accum_qty > 1e-12:
-                avg_price_try = accum_cost / accum_qty
-            else:
-                total_buy_q = sum(q for _, q, _ in all_buys)
-                if total_buy_q > 0:
-                    avg_price_try = sum(p * q for p, q, _ in all_buys) / total_buy_q
+            total_buy_q = sum(q for _, q, _ in all_buys)
+            if total_buy_q > 1e-12:
+                avg_price_try = sum(p * q for p, q, _ in all_buys) / total_buy_q
+                info["cost_mode"] = "vwap_all"
 
         if avg_price_try and avg_price_try > 0:
             info["avg_price"] = avg_price_try
             info["quote"] = "TRY"
             info["held_quantity"] = held_qty if held_qty > 0 else total_qty
+            info.setdefault("cost_mode", "fifo")
     except Exception as exc:
         logger.warning("Binance TR alım geçmişi okunamadı (%s): %s", asset, exc)
     _binance_cost_cache[(user_id, asset)] = (now + 300.0, info)
