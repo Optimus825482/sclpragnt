@@ -88,7 +88,7 @@ def stall_state(symbol: str, bars: int = 20) -> dict:
             "atr": atr, "high_15m": max(highs[-15:]) if len(highs) >= 15 else max(highs)}
 
 
-def evaluate(symbol: str, entry: float | None) -> dict:
+def evaluate(symbol: str, entry: float | None, depth_thr: float = -0.10) -> dict:
     d = depth_state(symbol)
     f = flow_state(symbol)
     s = stall_state(symbol)
@@ -111,7 +111,9 @@ def evaluate(symbol: str, entry: float | None) -> dict:
     vol_dry = s["vol_prev"] > 0 and s["vol_last5"] < 0.7 * s["vol_prev"]
     if vol_dry:
         reasons.append("hacim kuruyor")
+    depth_bad = bool(d["imb"] is not None and d["imb"] < depth_thr)
     return {"price": price, "pnl": pnl, "score": score, "reasons": reasons,
+            "depth_bad": depth_bad, "depth_thr": depth_thr,
             "stall": s["stall"], "vol_dry": vol_dry, "depth": d, "flow": f, "stall_d": s,
             "atr": s.get("atr") or 0.0, "dd_from_peak": None}
 
@@ -139,6 +141,31 @@ def verdict(r: dict) -> tuple[str, str]:
     if sc <= 1 and not stall:
         return "TUT", "sürücüler sağlam, trend sürüyor"
     return "TUT (izlemeye al)", "karışık sinyal"
+
+
+def verdict_calibrated(r: dict) -> tuple[str, str]:
+    """ACETRY kalibrasyonuna göre karar (126/56/31 tepe, Youden J).
+
+    ÖLÇÜM: yalnız **emir defteri dengesi < -0,10** tepeleri ayırt ediyor
+    (+%4/−%2 tepelerde TPR 0,48 / FPR 0,16 · J +0,323). CVD, alıcı oranı ve
+    büyük işlem J≈0 → karara SOKULMAZ (bilgi olarak gösterilir).
+
+    Karar: fiyat geri çekilmesi ana tetik; defter bunu **doğrular**.
+    """
+    atr = r.get("atr") or 0.0
+    dd = r.get("dd_from_peak")
+    fast_drop = bool(atr and dd is not None and dd >= 0.5 * atr)
+    soft_drop = bool(atr and dd is not None and dd >= 0.25 * atr)
+    defter = r.get("depth_bad", False)
+    if fast_drop and defter:
+        return "ÇIK", "tepeden 0,5×ATR geri çekilme + defter satıcıda (kalibre)"
+    if fast_drop:
+        return "KISMİ ÇIK (yarısını sat)", "tepeden 0,5×ATR geri çekilme (defter desteklemiyor)"
+    if soft_drop and defter:
+        return "KISMİ ÇIK (yarısını sat)", "geri çekilme + defter satıcıda"
+    if defter and r.get("stall"):
+        return "KISMİ ÇIK (yarısını sat)", "defter satıcıda + duraklama"
+    return "TUT", "geri çekilme yok / defter satıcıda değil"
 
 
 C = {
@@ -171,10 +198,17 @@ def _color(text: str, key: str) -> str:
     return f"{C.get(key, '')}{text}{C['R']}"
 
 
+MODE = "calibrated"
+
+
+def _decide(r: dict) -> tuple[str, str]:
+    return verdict_calibrated(r) if MODE == "calibrated" else verdict(r)
+
+
 def _compact(r: dict, sym: str, show_pnl: bool) -> str:
     """Tek satırlık canlı özet (renkli)."""
     d, f, s = r["depth"], r["flow"], r["stall_d"]
-    karar, gerekce = verdict(r)
+    karar, gerekce = _decide(r)
     tag = _tag(karar)
     pnl_txt = ""
     if show_pnl and r["pnl"] is not None:
@@ -185,7 +219,7 @@ def _compact(r: dict, sym: str, show_pnl: bool) -> str:
         _color(time.strftime("%H:%M:%S"), "DIM"),
         f"{r['price']:.4f}{pnl_txt}",
         f"skor {_color(str(r['score']) + '/4', score_col)}",
-        f"defter {d['imb']:+.2f}",
+        ("defter " + _color(f"{d['imb']:+.2f}", "RED" if r.get("depth_bad") else "GREEN")),
         f"CVD {f['cvd']:+,.0f}",
         (f"oran {f['ratio']:.2f}" if f["ratio"] is not None else "oran -"),
         f"buyuk {f['big_buy']:,.0f}/{f['big_sell']:,.0f}",
@@ -201,7 +235,13 @@ def main():
     ap.add_argument("--samples", type=int, default=0, help="0 = Ctrl+C'ye kadar sürekli")
     ap.add_argument("--gap", type=int, default=15, help="örnekler arası saniye")
     ap.add_argument("--full", action="store_true", help="her turda ayrıntılı blok")
+    ap.add_argument("--mode", default="calibrated", choices=["calibrated", "legacy"],
+                    help="calibrated: yalnız emir defteri (ACETRY ölçümü) · legacy: 4 sürücü skoru")
+    ap.add_argument("--depth-threshold", type=float, default=-0.10,
+                    help="defter dengesi eşiği (kalibre: -0.10)")
     args = ap.parse_args()
+    global MODE
+    MODE = args.mode
     _enable_ansi()
     sym = args.symbol.upper()
     hist: list[int] = []
@@ -214,18 +254,22 @@ def main():
             break
         i += 1
         try:
-            r = evaluate(sym, args.entry)
+            r = evaluate(sym, args.entry, args.depth_threshold)
         except Exception as exc:
             print(_color(f"[{time.strftime('%H:%M:%S')}] veri hatası: {exc} — tekrar deniyorum", "RED"), flush=True)
             time.sleep(args.gap)
             continue
-        if session_peak is None or r["price"] > session_peak:
+        # Oturum tepesi: monitör yeniden başlasa da son 15 dk tepesini tohumla
+        # (aksi halde geri çekilme ölçümü sıfırdan başlıyordu).
+        if session_peak is None:
+            session_peak = max(r["price"], r["stall_d"].get("high_15m") or r["price"])
+        elif r["price"] > session_peak:
             session_peak = r["price"]
         r["dd_from_peak"] = session_peak - r["price"]
         if not args.full:
             line = _compact(r, sym, args.entry is not None)
             print(line, flush=True)
-            tag = _tag(verdict(r)[0])
+            tag = _tag(_decide(r)[0])
             if last_tag is not None and tag != last_tag:
                 print(_color(f"  >>> KARAR DEĞİŞTİ: {last_tag} → {tag}", "BOLD"), flush=True)
             last_tag = tag
@@ -244,7 +288,7 @@ def main():
         print(f"1m MUM  son5 tepe {s['high5']:.4f} vs önceki {s['high_prev']:.4f}"
               f" → duraklama={'EVET' if s['stall'] else 'hayır'} · hacim son5/önceki "
               f"{s['vol_last5']/s['vol_prev']:.2f}x" if s["vol_prev"] else "")
-        karar, gerekce = verdict(r)
+        karar, gerekce = _decide(r)
         print("SÜRÜCÜ SKORU " + str(r["score"]) + "/4 → " + _color(karar, _tag(karar)) + _color(" — " + gerekce, "DIM"))
         if r["reasons"]:
             print("  bozulan: " + ", ".join(r["reasons"]))
