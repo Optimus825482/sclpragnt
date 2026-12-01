@@ -79,3 +79,37 @@ def test_evaluate_ag_cagrisi_yapmadan_calisir():
                               "high_15m": 4.6})
     assert r["price"] == 4.5
     assert abs(r["pnl"] - 0.96) < 0.05
+
+
+def test_vwap60_gercekten_60_mum_kullanir(monkeypatch):
+    """Kusur (canlı log): fonksiyon 20 mum çekiyordu ama etiketi 'vwap60'tı.
+
+    Log: vwap60 +2.70 → +0.99 → −0.09 (dakikalar içinde işaret değiştiriyordu).
+    Artık 60 mum çekilir; VWAP 60 mumdan, duraklama/ATR son 20 mumdan hesaplanır.
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lec_vwap", KAYNAK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 60 mum: ilk 40 tanesi 100 fiyat/hacim 1, son 20 tanesi 200 fiyat/hacim 1
+    mumlar = []
+    base = 1_700_000_000_000
+    for i in range(60):
+        fiyat = 100.0 if i < 40 else 200.0
+        mumlar.append([base + i * 60_000, str(fiyat), str(fiyat + 0.5),
+                       str(fiyat - 0.5), str(fiyat), "1", 0, "1000", 10, "0.5", "500", "0"])
+    cagrilar = {}
+
+    def sahte_api(path, **q):
+        cagrilar["limit"] = q.get("limit")
+        return mumlar
+
+    monkeypatch.setattr(mod, "api", sahte_api)
+    r = mod.stall_state("TEST")
+    assert cagrilar["limit"] == 60, "60 mum istenmeli"
+    # 60 mumun VWAP'ı: (40*100 + 20*200)/60 = 133.33 ; 20 mumun VWAP'ı 200 olurdu
+    assert abs(r["vwap60"] - (40 * 100 + 20 * 200) / 60) < 0.01, \
+        f"vwap60 60 mumdan hesaplanmalı, bulunan {r['vwap60']}"
+    # duraklama/ATR son 20 mumla (200 seviyesi)
+    assert r["high5"] == 200.5

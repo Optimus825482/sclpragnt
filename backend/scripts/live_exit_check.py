@@ -76,22 +76,32 @@ def flow_state(symbol: str, minutes: int = 10) -> dict:
             "big_thr": big_thr}
 
 
-def stall_state(symbol: str, bars: int = 20) -> dict:
-    """1m mumlardan duraklama + ATR1m (geri çekilme eşiği için)."""
-    k = api("/api/v3/klines", symbol=symbol, interval="1m", limit=bars)
-    highs = [float(x[2]) for x in k]
-    lows = [float(x[3]) for x in k]
-    closes = [float(x[4]) for x in k]
-    vols = [float(x[7]) for x in k]
+def stall_state(symbol: str, bars: int = 20, vwap_bars: int = 60) -> dict:
+    """1m mumlardan duraklama + ATR1m + 60 dk VWAP.
+
+    2026-12-01 (canlı log kusuru): fonksiyon yalnız 20 mum çekiyordu ama
+    etikette "vwap60" yazıyordu → ölçülen aslında **20 dakikalık** VWAP'tı ve
+    gösterge sürekli işaret değiştiriyordu (log: +2.70 → +0.99 → −0.09).
+    Ölçüm 60 dk VWAP ile yapıldığı için artık 60 mum çekilir; duraklama/ATR
+    ise eski davranışı korumak için SON `bars` (20) mumla hesaplanır.
+    """
+    k = api("/api/v3/klines", symbol=symbol, interval="1m",
+            limit=max(bars, vwap_bars))
+    k_son = k[-bars:]
+    highs = [float(x[2]) for x in k_son]
+    lows = [float(x[3]) for x in k_son]
+    closes = [float(x[4]) for x in k_son]
+    vols = [float(x[7]) for x in k_son]
     trs = [max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
-           for i in range(1, len(k))]
+           for i in range(1, len(k_son))]
     atr = statistics.mean(trs[-14:]) if len(trs) >= 14 else statistics.mean(trs or [0])
     # 2026-12-01 (ölçüm, 382 olay / 10 sembol): 60 dk VWAP'ın ALTINDA olmak
     # tepe riskini ayırt eden 2. en güçlü gösterge (Youden J +0.32, yarıya
     # bölmede +0.36/+0.28). CVD büyüklüğü ise J ~0.01 (işe yaramıyor).
-    qv = [float(x[7]) for x in k]
+    k_vwap = k[-vwap_bars:]
+    qv = [float(x[7]) for x in k_vwap]
     qv_top = sum(qv) or 1.0
-    vwap60 = sum(float(x[4]) * float(x[7]) for x in k) / qv_top
+    vwap60 = sum(float(x[4]) * float(x[7]) for x in k_vwap) / qv_top
     son = closes[-1] if closes else 0.0
     vwap_dist = ((son - vwap60) / vwap60 * 100.0) if vwap60 else 0.0
     return {"high5": max(highs[-5:]), "high_prev": max(highs[:-5]) if len(highs) > 5 else max(highs),
@@ -446,7 +456,8 @@ def main():
                         _LATCH[sym] = r["price"]
                     else:
                         r["_force"] = ("TUT", f"ısrar bekleniyor "
-                                               f"({_STREAK[sym]}/{PERSIST_TURNS} tur · "
+                                               f"({min(_STREAK[sym], PERSIST_TURNS)}/"
+                                               f"{PERSIST_TURNS} tur · "
                                                f"{sure:.0f}/{PERSIST_SEC:.0f} sn)")
                 else:
                     _STREAK[sym] = 0
