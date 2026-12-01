@@ -259,38 +259,21 @@ services:
     mem_limit: 1g
     cpus: 0.5
     environment:
-      CRYPTOHFTDATA_API_KEY: ${CRYPTOHFTDATA_API_KEY:-}
-      CVD_CONFIRMED_SYMBOLS: ${CVD_CONFIRMED_SYMBOLS:-TLMTRY,NIGHTTRY,ACETRY}
-      TZ: ${TZ:-Europe/Istanbul}
-    volumes:
-      - cvd_store:/app/work
-    command: ["python", "scripts/cvd_confirm_collector.py", "--daemon", "--interval", "600"]
-    exclude_from_hc: true
-    labels:
-      - "traefik.enable=false"
-    logging: *default-logging
-
-  # HFT veri toplama + kalibrasyon + düzeltme/tepe etiketleme işçisi.
-  # cvd-collector imajını kullanır (pyarrow + psycopg orada kurulu); backend
-  # imajında pyarrow yok. Kuyruk boşken behavior profillerini tamamlar.
-  hft-worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile.collector
-    restart: unless-stopped
-    mem_limit: 1g
-    cpus: 0.5
-    environment:
-      # backend ile BİREBİR aynı ifade (aynı kullanıcı/parola/host/veritabanı)
+      # HFT işçisi kalibrasyon profillerini doğrudan Postgres'e yazar.
       DATABASE_URL: postgresql://${POSTGRES_USER:-scalper}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-scalper}
       CRYPTOHFTDATA_API_KEY: ${CRYPTOHFTDATA_API_KEY:-}
+      CVD_CONFIRMED_SYMBOLS: ${CVD_CONFIRMED_SYMBOLS:-TLMTRY,NIGHTTRY,ACETRY}
+      # 2026-12-01: HFT veri/kalibrasyon işçisi de BU konteynerde çalışır —
+      # CRYPTOHFTDATA_API_KEY yalnız burada tanımlı olduğu için ayrı servis
+      # anahtarsız kalıp hiç çalışmıyordu (hft-worker -> api_key=False).
       HFT_WORKER_ENABLED: ${HFT_WORKER_ENABLED:-true}
       HFT_INLINE_INTERVAL_SEC: ${HFT_INLINE_INTERVAL_SEC:-45}
       HFT_CACHE: /tmp/hftcache
       TZ: ${TZ:-Europe/Istanbul}
     volumes:
+      - cvd_store:/app/work
       - hft_cache:/tmp/hftcache
-    command: ["python", "scripts/hft_inline_worker.py"]
+    command: ["python", "scripts/supervise_collector.py"]
     exclude_from_hc: true
     labels:
       - "traefik.enable=false"

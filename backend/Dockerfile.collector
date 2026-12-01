@@ -16,6 +16,7 @@ RUN pip install --no-cache-dir "cryptohftdata==0.8.1" "psycopg[binary]==3.1.18"
 
 COPY scripts/cvd_confirm_collector.py scripts/cvd_confirm_collector.py
 COPY scripts/hft_inline_worker.py scripts/hft_inline_worker.py
+COPY scripts/supervise_collector.py scripts/supervise_collector.py
 # İşçinin kullandığı saf mantık modülleri (pandas/fastapi bağımlılığı yok):
 #   app/hft_inline.py     → indirme + dakikalık sürücüler + kalibrasyon
 #   app/hft_labeling.py   → düzeltme/tepe etiketlemesi
