@@ -191,9 +191,18 @@ def run_once(conn, interval: int) -> bool:
             # (indirme 20+ dk sürüp 0 satır yazıyordu). Fiyat artık Binance TR
             # 1m mumlarından alınır: ~43 istek / ~10 sn, güvenilir.
             try:
-                yazilan, kline_not = kline_backfill.backfill_symbol(
-                    conn, symbol, days=hft_inline.PRICE_BACKFILL_DAYS)
-                logger.info("hft_worker: %s kline %s mum · %s", symbol, yazilan, kline_not)
+                mumlar = kline_backfill.fetch_range(symbol, days=hft_inline.PRICE_BACKFILL_DAYS)
+                yazilan, _not = kline_backfill.store_candles(conn, symbol, mumlar), ""
+                kline_not = f"{len(mumlar)} mum · {yazilan} yazildi"
+                logger.info("hft_worker: %s kline %s mum · %s", symbol, len(mumlar), kline_not)
+                # 2026-12-01: retained/vwap zincirine GÜVENME — profili doğrudan
+                # elimizdeki mumlardan üret ve yaz.
+                behave = hft_inline.behavior_from_rows(conn, symbol, mumlar)
+                if behave:
+                    hft_inline.save_behavior_only(conn, symbol, behave)
+                    kline_not += (f" · davranis: tepe %{behave.get('base_tepe_orani')}"
+                                  f" · esik %{behave.get('best_retreat_pct')}"
+                                  f" · {behave.get('events')} olay")
             except Exception as exc:  # noqa: BLE001
                 conn.rollback()
                 kline_not = f"kline hata: {type(exc).__name__}: {exc}"

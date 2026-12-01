@@ -79,3 +79,31 @@ def test_heal_behavior_bos_sonuc_baglanti_ile_calisir():
             return None
 
     assert hft_inline.heal_behavior_conn(FakeConn(), 1) == []
+
+
+def _testere_serisi(n_dk: int = 60 * 40) -> dict:
+    """Deterministik testere: 60 dk periyot, ~3% genlik (30 dk pencerede %2+ koşu)."""
+    import math
+
+    px = {}
+    for i in range(n_dk):
+        p = 100 + 1.5 * math.sin(2 * math.pi * i / 60.0)
+        px[i] = (p + 0.005, p - 0.005, p)
+    return px
+
+
+def test_surucu_verisi_yokken_de_fiyatla_etiketlenir():
+    """2026-12-01: `hft_minute_features` SEYREK (20.160 dakikada 3.978 satır) →
+    '5 dakikada 3 özellik' şartı hiç sağlanmıyor, hiç olay bulunamıyordu.
+    Etiketleme fiyatla yapılmalı; sürücüler yalnız varsa eklenir."""
+    ev = L.detect_events(_testere_serisi(), {})   # sürücü YOK
+    assert len(ev) > 10, "fiyat varsa olay bulunmalı"
+    assert ev[0]["cvd_5m"] is None, "sürücü yoksa alan None olmalı"
+
+
+def test_fiyat_only_profil_uretici_yok():
+    ev = L.detect_events(_testere_serisi(), {})
+    prof = L.build_behavior_profile(ev)
+    assert prof is not None
+    assert prof["driver"] is None, "sürücü verisi yokken driver None olmalı"
+    assert prof["base_tepe_orani"] is not None

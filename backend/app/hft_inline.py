@@ -469,6 +469,45 @@ def behavior_profile(conn, symbol: str, t0: float, t1: float) -> dict | None:
     return hft_labeling.build_behavior_profile(events)
 
 
+def behavior_from_rows(conn, symbol: str, rows: list[tuple]) -> dict | None:
+    """Elde TUTULAN mumlardan davranış profili üret (DB'ye bağımlı değil).
+
+    NEDEN (2026-12-01): `historical_candles` + retention + vwap kolonu zinciri
+    kırılgan; kline verisi yazılsa bile profil üretilemiyordu. Burada mumlar
+    doğrudan `hft_labeling`'e verilir; sürücüler `hft_minute_features`'tan gelir.
+
+    rows: (open_ms, close_ms, open, high, low, close, volume, quote_volume, trades)
+    """
+    if not rows or len(rows) < 500:
+        return None
+    px: dict[int, tuple] = {}
+    for r in rows:
+        try:
+            px[int(r[0]) // 60_000] = (float(r[3]), float(r[4]), float(r[5]))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if len(px) < 500:
+        return None
+    t0 = min(px) * 60
+    t1 = max(px) * 60 + 60
+    ft: dict[int, tuple] = {}
+    try:
+        for m, imb, cvd, br, bn, qv in conn.execute(
+            """select minute_ts, depth_imbalance, cvd, buy_ratio, big_net, qv
+               from hft_minute_features where symbol=%s and minute_ts between %s and %s""",
+            (symbol, int(t0) // 60, int(t1) // 60)):
+            ft[int(m)] = (imb, cvd, br, bn, qv)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("%s: hft ozellikleri okunamadi (%s)", symbol, exc)
+    # Sürücü verisi seyrekse de etiketlenir (yalnız fiyat) — bkz. hft_labeling.
+    events = hft_labeling.detect_events(px, ft)
+    if not events:
+        logger.info("hft worker: %s icin olay bulunamadi (mum=%s, hft dk=%s)",
+                    symbol, len(px), len(ft))
+        return None
+    return hft_labeling.build_behavior_profile(events)
+
+
 def save_behavior_only(conn, symbol: str, behave: dict) -> None:
     """Sürücü profili üretilemediğinde yalnız davranış profilini yaz."""
     conn.execute(

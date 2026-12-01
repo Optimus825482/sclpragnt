@@ -56,10 +56,12 @@ def detect_events(px: dict[int, tuple], ft: dict[int, tuple]) -> list[dict]:
         if j is None:
             continue
         mk = ms[j]
-        wins = [ft[x] for x in ms[j - 5:j] if x in ft]
-        base = [ft[x] for x in ms[j - 30:j - 5] if x in ft]
-        if len(wins) < 3 or len(base) < 10:
-            continue
+        wins = [ft[x] for x in ms[j - 5:j] if x in ft] if ft else []
+        base = [ft[x] for x in ms[j - 30:j - 5] if x in ft] if ft else []
+        # 2026-12-01: sürücü verisi SEYREK olabiliyor (20.160 dakikada 3.978 satır)
+        # → "5 dakikada 3 özellik" şartı hiç sağlanmıyor ve HİÇ olay bulunamıyordu.
+        # Etiketleme FİYAT ile yapılır; sürücüler yalnız elde varsa eklenir
+        # (yoksa None → profil "yalnız fiyat" olur).
         fut = [px[x] for x in ms[j + 1:j + 1 + HORIZON]]
         if not fut:
             continue
@@ -72,11 +74,11 @@ def detect_events(px: dict[int, tuple], ft: dict[int, tuple]) -> list[dict]:
         if label is None:
             continue
         hold_ret = (px[ms[min(j + HORIZON, len(ms) - 1)]][2] / px[mk][2] - 1) * 100
-        cvd5 = sum((w[1] or 0) for w in wins)
+        cvd5 = sum((w[1] or 0) for w in wins) if wins else None
         br = [w[2] for w in wins if w[2] is not None]
         imb = [w[0] for w in wins if w[0] is not None]
-        v5 = sum((w[4] or 0) for w in wins)
-        vb = sum((w[4] or 0) for w in base) / max(1, len(base)) * 5
+        v5 = sum((w[4] or 0) for w in wins) if wins else None
+        vb = (sum((w[4] or 0) for w in base) / max(1, len(base)) * 5) if base else 0.0
         out.append({
             "minute": mk, "peak": high, "label": label, "hold_ret": hold_ret,
             "run_pct": run_pct,
@@ -84,8 +86,8 @@ def detect_events(px: dict[int, tuple], ft: dict[int, tuple]) -> list[dict]:
             "cvd_5m": cvd5,
             "buy_ratio": statistics.mean(br) if br else None,
             "depth_imbalance": statistics.mean(imb) if imb else None,
-            "big_net_5m": sum((w[3] or 0) for w in wins),
-            "vol_ratio": (v5 / vb) if vb else None,
+            "big_net_5m": sum((w[3] or 0) for w in wins) if wins else None,
+            "vol_ratio": (v5 / vb) if (vb and v5 is not None) else None,
         })
     return out
 
