@@ -158,7 +158,7 @@ export function normalizeBand(raw: BandResponse | null | undefined): PortfolioBa
 
 /**
  * 2026-10-17: Binance bandını WS `binance_price` tikleriyle (2 sn) canlı günceller.
- * Kural backend ile aynı (`main.binance_positions`): varlık K/Z = (fiyat − ortalama maliyet) × adet,
+ * Kural backend bandı ve Binance TR sayfasıyla aynı: varlık K/Z = NET (`netOpenPnlTry`, komisyon düşülmüş),
  * toplam değer = REST toplamı + Σ (canlı fiyat − REST fiyatı) × adet. Her tikte REST TABANINDAN yeniden
  * hesaplanır (birikimli hata yok). Tik gelmeyen varlık REST fiyatıyla kalır. Günlük K/Z (gerçekleşen)
  * ve açık işlem sayısı REST'ten gelir, değişmez. Paper bantta / taban yokken `null` (değişiklik yok).
@@ -192,7 +192,13 @@ export function applyBinanceTicks(
       unmeasured += 1;
       continue;
     }
-    pnl += (price - avg) * qty;
+    // 2026-12-02: Binance TR sayfasıyla aynı kanonik NET formül (gidiş-dönüş komisyonu düşülür).
+    const net = netOpenPnlTry(avg, price, qty);
+    if (net === null) {
+      unmeasured += 1;
+      continue;
+    }
+    pnl += net;
     cost += avg * qty;
     measured += 1;
   }

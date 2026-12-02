@@ -127,9 +127,10 @@ describe("applyBinanceTicks", () => {
     const next = applyBinanceTicks(band(), { SAGA: { price: 33 }, ABCTRY: { price: 38 }, DUST: { price: 0.06 } }, 123)!;
     // toplam: 1000 + (33−30)*10 + (38−40)*5 + (0.06−0.05)*100 = 1000 + 30 − 10 + 1 = 1021
     expect(next.totalTry).toBeCloseTo(1021, 9);
-    // K/Z yalnız maliyeti bilinen sayılan varlıktan: (33−27)*10 = 60; maliyet 270 → %22,22
-    expect(next.unrealizedTry).toBeCloseTo(60, 9);
-    expect(next.unrealizedPct).toBeCloseTo(60 / 270 * 100, 9);
+    // K/Z yalnız maliyeti bilinen sayılan varlıktan, NET (Binance TR sayfasıyla aynı formül):
+    // (33−27)*10 − 0.001*10*(27+33) = 60 − 0.6 = 59.4; maliyet 270
+    expect(next.unrealizedTry).toBeCloseTo(59.4, 9);
+    expect(next.unrealizedPct).toBeCloseTo(59.4 / 270 * 100, 9);
     expect(next.openCount).toBe(2);
     expect(next.dailyPnlTry).toBe(-5);
     expect(next.liveAt).toBe(123);

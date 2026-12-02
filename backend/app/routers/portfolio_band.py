@@ -14,6 +14,7 @@ olduğu gibi çağrılır (yeni Binance ucu yok). Sonuç kullanıcı başına k�
 (`_BINANCE_TTL_SEC`) önbelleğe alınır; birden çok sekme/istemci borsaya ek
 yük bindirmez. `binance_trades_day` kendi 120 sn önbelleğini zaten kullanır.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -47,6 +48,7 @@ _binance_refresh_tasks: dict[str, asyncio.Task] = {}
 def _main():
     # Dairesel içe aktarmayı önlemek için fonksiyon düzeyinde (binance_trade.py ile aynı desen).
     from app import main
+
     return main
 
 
@@ -65,6 +67,16 @@ def _round(value: float | None, digits: int = 2) -> float | None:
     return None if value is None else round(value, digits)
 
 
+def _net_open_pnl(entry, current, qty, side, commission_pct: float) -> tuple[float, float] | None:
+    """Kanonik net açık K/Z (gidiş-dönüş komisyon düşülmüş) — `frontend/app/lib/pnl.ts` ile aynı kural."""
+    e, c, q = _num(entry), _num(current), _num(qty)
+    if not e or not c or not q or e <= 0 or c <= 0 or q <= 0:
+        return None
+    sign = -1.0 if str(side or "").upper() == "SHORT" else 1.0
+    net = (c - e) * q * sign - commission_pct * q * (e + c)
+    return net, e * q
+
+
 def build_binance_band(positions: dict, daily: dict | None, now: float | None = None) -> dict:
     """`/api/binance/positions` + `/api/binance/trades-day` yanıtlarından bant özeti."""
     holdings = [h for h in (positions.get("holdings") or []) if isinstance(h, dict)]
@@ -80,7 +92,10 @@ def build_binance_band(positions: dict, daily: dict | None, now: float | None = 
     measured = 0
     # 2026-10-17: istemci `binance_price` WS tikleriyle (2 sn) toplam değeri ve anlık K/Z'yi
     # canlı yeniden hesaplasın diye varlık başına taban değerler (fiyat · adet · maliyet).
-    # K/Z kuralı `main.binance_positions` ile aynı: (fiyat − ortalama maliyet) × adet.
+    # 2026-12-02: K/Z kuralı Binance TR sayfasıyla AYNI — kanonik NET (gidiş-dönüş komisyonu
+    # düşülmüş, `lib/pnl.ts::netOpenPnlTry`). Eskiden bant brüt `pnl_try` topluyordu; aynı
+    # pozisyon için bant ile sayfa farklı rakam gösteriyordu.
+    pct = float(getattr(config, "COMMISSION_PCT", 0.0015) or 0.0015)
     live_holdings: list[dict] = []
     for h in holdings:
         asset_u = str(h.get("asset") or "").upper()
@@ -90,24 +105,26 @@ def build_binance_band(positions: dict, daily: dict | None, now: float | None = 
         price = _num(h.get("price_try"))
         qty_all = _num(h.get("total"))
         if price and qty_all:
-            live_holdings.append({
-                "asset": asset_u,
-                "symbol": str(h.get("symbol") or f"{asset_u}TRY").replace("_", "").upper(),
-                "qty": qty_all,
-                "price_try": price,
-                "avg_cost_try": _num(h.get("avg_cost_try")),
-                "counted": bool(value is not None and value >= DUST_TRY),
-            })
+            live_holdings.append(
+                {
+                    "asset": asset_u,
+                    "symbol": str(h.get("symbol") or f"{asset_u}TRY").replace("_", "").upper(),
+                    "qty": qty_all,
+                    "price_try": price,
+                    "avg_cost_try": _num(h.get("avg_cost_try")),
+                    "counted": bool(value is not None and value >= DUST_TRY),
+                }
+            )
         if value is None or value < DUST_TRY:
             continue
         open_count += 1
-        pnl = _num(h.get("pnl_try"))
-        avg_cost = _num(h.get("avg_cost_try"))
-        qty = _num(h.get("total"))
-        if pnl is None or not avg_cost or not qty:
+        # Fiyat alanı yoksa değer/adet'ten türetilir (aynı sayı; eski yanıt biçimine dayanıklılık).
+        cur = price if price else (value / qty_all if qty_all else None)
+        net = _net_open_pnl(h.get("avg_cost_try"), cur, qty_all, None, pct)
+        if net is None:
             continue
-        unrealized += pnl
-        cost_basis += avg_cost * qty
+        unrealized += net[0]
+        cost_basis += net[1]
         measured += 1
 
     # Pozisyon var ama hiçbirinin maliyeti bilinmiyorsa "veri yok" (None);
@@ -133,17 +150,8 @@ def build_binance_band(positions: dict, daily: dict | None, now: float | None = 
         "daily_pnl_try": _round(daily_pnl),
         "updated_at": time.time() if now is None else now,
         "holdings": live_holdings,
+        "commission_pct": pct,
     }
-
-
-def _net_open_pnl(entry, current, qty, side, commission_pct: float) -> tuple[float, float] | None:
-    """Kanonik net açık K/Z (gidiş-dönüş komisyon düşülmüş) — `frontend/app/lib/pnl.ts` ile aynı kural."""
-    e, c, q = _num(entry), _num(current), _num(qty)
-    if not e or not c or not q or e <= 0 or c <= 0 or q <= 0:
-        return None
-    sign = -1.0 if str(side or "").upper() == "SHORT" else 1.0
-    net = (c - e) * q * sign - commission_pct * q * (e + c)
-    return net, e * q
 
 
 def build_paper_band(snapshot: dict | None, daily_pnl: float | None, now: float | None = None) -> dict:
@@ -187,8 +195,13 @@ def build_paper_band(snapshot: dict | None, daily_pnl: float | None, now: float 
         "daily_pnl_try": _round(daily_pnl),
         "updated_at": time.time() if now is None else now,
         "positions": [
-            {"symbol": p.get("symbol"), "side": p.get("side"), "entry": _num(p.get("entry")),
-             "current": _num(p.get("current")), "quantity": _num(p.get("quantity"))}
+            {
+                "symbol": p.get("symbol"),
+                "side": p.get("side"),
+                "entry": _num(p.get("entry")),
+                "current": _num(p.get("current")),
+                "quantity": _num(p.get("quantity")),
+            }
             for p in raw
         ],
         "commission_pct": pct,
@@ -209,8 +222,7 @@ async def _paper_daily_pnl() -> float | None:
     got = False
     try:
         trades = await database.get_trades(limit=500)
-        total += sum(float(t.get("pnl") or 0.0) for t in trades
-                     if float(t.get("exit_time") or 0.0) >= day_start)
+        total += sum(float(t.get("pnl") or 0.0) for t in trades if float(t.get("exit_time") or 0.0) >= day_start)
         got = True
     except Exception as exc:
         logger.warning("Band: ana paper günlük K/Z okunamadı: %s", exc)
@@ -230,6 +242,7 @@ async def _paper_snapshot_fallback() -> dict:
     try:
         from app.routers.runtime import _cached_try_balance
         from app.state import analyzer, market
+
         try_bal = float(await _cached_try_balance() or 0.0)
         positions = []
         total = try_bal
@@ -240,11 +253,24 @@ async def _paper_snapshot_fallback() -> dict:
             current = float((ticker or {}).get("last_price") or entry)
             value = qty * current
             total += value
-            positions.append({"symbol": sym, "entry": entry, "current": current, "quantity": qty,
-                              "value": value, "side": pos.get("side", "LONG"),
-                              "strategy": pos.get("strategy", "UT")})
-        return {"try": try_bal, "total_value": total, "positions": positions,
-                "auto_paper_positions": [], "fallback": True}
+            positions.append(
+                {
+                    "symbol": sym,
+                    "entry": entry,
+                    "current": current,
+                    "quantity": qty,
+                    "value": value,
+                    "side": pos.get("side", "LONG"),
+                    "strategy": pos.get("strategy", "UT"),
+                }
+            )
+        return {
+            "try": try_bal,
+            "total_value": total,
+            "positions": positions,
+            "auto_paper_positions": [],
+            "fallback": True,
+        }
     except Exception as exc:  # fail-open: bant yine "—" gösterir, uç çökmez
         logger.debug("paper band fallback başarısız: %s", exc)
         return {}
@@ -252,6 +278,7 @@ async def _paper_snapshot_fallback() -> dict:
 
 async def _paper_band() -> dict:
     from app.routers.runtime import _ws_snapshot_cache
+
     snapshot = _ws_snapshot_cache.get("portfolio") or {}
     if not snapshot or snapshot.get("total_value") is None:
         snapshot = await _paper_snapshot_fallback()
@@ -293,8 +320,7 @@ async def _binance_band(request: Request, username: str) -> dict:
         if day_task.cancelled():
             pass
         elif day_task.exception() is not None:
-            logger.warning("Band: Binance günlük işlemler alınamadı (kullanıcı=%s): %s",
-                           username, day_task.exception())
+            logger.warning("Band: Binance günlük işlemler alınamadı (kullanıcı=%s): %s", username, day_task.exception())
         else:
             daily = day_task.result()
     else:

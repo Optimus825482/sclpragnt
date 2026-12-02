@@ -28,9 +28,12 @@ class BuildBinanceBandTests(unittest.TestCase):
         self.assertEqual(out["free_try"], 1200.5)
         # TRY ve toz hariç: SAGA, ABC, NOCOST
         self.assertEqual(out["open_count"], 3)
-        # maliyeti bilinenler: +100 -20 = 80; maliyet tabanı 10*50 + 5*84 = 920
-        self.assertEqual(out["unrealized_try"], 80.0)
-        self.assertAlmostEqual(out["unrealized_pct"], 80 / 920 * 100, places=3)
+        # 2026-12-02: bant NET gösterir (Binance TR sayfasıyla aynı formül).
+        # brüt +100 −20 = 80; gidiş-dönüş komisyonu = oran × (10×(50+60) + 5×(84+80)) = oran × 1920
+        net = 80.0 - pb.config.COMMISSION_PCT * 1920
+        self.assertEqual(out["unrealized_try"], round(net, 2))
+        self.assertAlmostEqual(out["unrealized_pct"], net / 920 * 100, places=3)
+        self.assertEqual(out["commission_pct"], pb.config.COMMISSION_PCT)
         self.assertEqual(out["daily_pnl_try"], 35.26)
         self.assertEqual(out["updated_at"], 1.0)
 
@@ -56,17 +59,23 @@ class BuildBinanceBandTests(unittest.TestCase):
         self.assertEqual(out["holdings"], [])
 
     def test_no_positions_is_zero_pnl_not_none(self):
-        out = pb.build_binance_band({"holdings": [{"asset": "TRY", "total": 5, "value_try": 5}],
-                                     "balances": [], "total_value_try": 5.0}, None)
+        out = pb.build_binance_band(
+            {"holdings": [{"asset": "TRY", "total": 5, "value_try": 5}], "balances": [], "total_value_try": 5.0}, None
+        )
         self.assertEqual(out["open_count"], 0)
         self.assertEqual(out["unrealized_try"], 0.0)
         self.assertEqual(out["free_try"], 0.0)
         self.assertIsNone(out["daily_pnl_try"])
 
     def test_positions_without_cost_basis_give_none(self):
-        out = pb.build_binance_band({"holdings": [
-            {"asset": "XYZ", "total": 2, "value_try": 100.0, "pnl_try": None, "avg_cost_try": None}],
-            "balances": [], "total_value_try": 100.0}, {"daily": {}})
+        out = pb.build_binance_band(
+            {
+                "holdings": [{"asset": "XYZ", "total": 2, "value_try": 100.0, "pnl_try": None, "avg_cost_try": None}],
+                "balances": [],
+                "total_value_try": 100.0,
+            },
+            {"daily": {}},
+        )
         self.assertEqual(out["open_count"], 1)
         self.assertIsNone(out["unrealized_try"])
         self.assertIsNone(out["unrealized_pct"])
@@ -76,7 +85,9 @@ class BuildBinanceBandTests(unittest.TestCase):
 class BuildPaperBandTests(unittest.TestCase):
     def test_net_round_trip_unrealized_over_main_and_auto_positions(self):
         snap = {
-            "try": 4000.0, "total_value": 5100.0, "commission_pct": 0.001,
+            "try": 4000.0,
+            "total_value": 5100.0,
+            "commission_pct": 0.001,
             "positions": [{"symbol": "AAATRY", "entry": 100.0, "current": 110.0, "quantity": 5.0, "side": "LONG"}],
             "auto_paper_positions": [{"symbol": "BBBTRY", "entry": 10.0, "current": 9.0, "quantity": 10.0}],
         }
@@ -101,9 +112,13 @@ class BuildPaperBandTests(unittest.TestCase):
         self.assertIsNone(out["daily_pnl_try"])
 
     def test_short_side_and_missing_price(self):
-        snap = {"commission_pct": 0.001, "positions": [
-            {"entry": 100.0, "current": 90.0, "quantity": 1.0, "side": "SHORT"},
-            {"entry": 100.0, "current": None, "quantity": 1.0}]}
+        snap = {
+            "commission_pct": 0.001,
+            "positions": [
+                {"entry": 100.0, "current": 90.0, "quantity": 1.0, "side": "SHORT"},
+                {"entry": 100.0, "current": None, "quantity": 1.0},
+            ],
+        }
         out = pb.build_paper_band(snap, 0.0)
         self.assertEqual(out["open_count"], 2)
         self.assertAlmostEqual(out["unrealized_try"], 10.0 - 0.001 * 190, places=2)
@@ -117,10 +132,12 @@ class BandEndpointTests(unittest.IsolatedAsyncioTestCase):
         req = MagicMock()
         positions = AsyncMock(return_value=_positions_payload())
         day = AsyncMock(return_value={"daily": {"realized_pnl_try": 10}})
-        with patch("app.main._require_user", return_value={"username": "Erkan"}), \
-             patch("app.main.get_binance_settings", new=AsyncMock(return_value={"configured": True})), \
-             patch("app.main.binance_positions", new=positions), \
-             patch("app.main.binance_trades_day", new=day):
+        with (
+            patch("app.main._require_user", return_value={"username": "Erkan"}),
+            patch("app.main.get_binance_settings", new=AsyncMock(return_value={"configured": True})),
+            patch("app.main.binance_positions", new=positions),
+            patch("app.main.binance_trades_day", new=day),
+        ):
             first = await pb.portfolio_band(req)
             second = await pb.portfolio_band(req)
         self.assertEqual(first["source"], "binance")
@@ -131,20 +148,24 @@ class BandEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_binance_failure_does_not_fall_back_to_paper(self):
         req = MagicMock()
-        with patch("app.main._require_user", return_value={"username": "u2"}), \
-             patch("app.main.get_binance_settings", new=AsyncMock(return_value={"configured": True})), \
-             patch("app.main.binance_positions", new=AsyncMock(side_effect=HTTPException(status_code=502, detail="x"))), \
-             patch("app.main.binance_trades_day", new=AsyncMock(return_value={})):
+        with (
+            patch("app.main._require_user", return_value={"username": "u2"}),
+            patch("app.main.get_binance_settings", new=AsyncMock(return_value={"configured": True})),
+            patch("app.main.binance_positions", new=AsyncMock(side_effect=HTTPException(status_code=502, detail="x"))),
+            patch("app.main.binance_trades_day", new=AsyncMock(return_value={})),
+        ):
             with self.assertRaises(HTTPException) as ctx:
                 await pb.portfolio_band(req)
         self.assertEqual(ctx.exception.status_code, 502)
 
     async def test_daily_failure_keeps_binance_values(self):
         req = MagicMock()
-        with patch("app.main._require_user", return_value={"username": "u3"}), \
-             patch("app.main.get_binance_settings", new=AsyncMock(return_value={"configured": True})), \
-             patch("app.main.binance_positions", new=AsyncMock(return_value=_positions_payload())), \
-             patch("app.main.binance_trades_day", new=AsyncMock(side_effect=RuntimeError("boom"))):
+        with (
+            patch("app.main._require_user", return_value={"username": "u3"}),
+            patch("app.main.get_binance_settings", new=AsyncMock(return_value={"configured": True})),
+            patch("app.main.binance_positions", new=AsyncMock(return_value=_positions_payload())),
+            patch("app.main.binance_trades_day", new=AsyncMock(side_effect=RuntimeError("boom"))),
+        ):
             out = await pb.portfolio_band(req)
         self.assertEqual(out["source"], "binance")
         self.assertIsNone(out["daily_pnl_try"])
@@ -152,12 +173,16 @@ class BandEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_paper_when_no_keys(self):
         req = MagicMock()
         snap = {"try": 100.0, "total_value": 100.0, "positions": [], "auto_paper_positions": []}
-        with patch("app.main._require_user", return_value={"username": "u4"}), \
-             patch("app.main.get_binance_settings", new=AsyncMock(return_value={"configured": False})), \
-             patch.dict("app.routers.runtime._ws_snapshot_cache", {"portfolio": snap}), \
-             patch("app.routers.portfolio_band.database.get_trades", new=AsyncMock(return_value=[])), \
-             patch("app.routers.portfolio_band.database.get_auto_paper_stats",
-                   new=AsyncMock(return_value={"total_pnl_try": 7.5})):
+        with (
+            patch("app.main._require_user", return_value={"username": "u4"}),
+            patch("app.main.get_binance_settings", new=AsyncMock(return_value={"configured": False})),
+            patch.dict("app.routers.runtime._ws_snapshot_cache", {"portfolio": snap}),
+            patch("app.routers.portfolio_band.database.get_trades", new=AsyncMock(return_value=[])),
+            patch(
+                "app.routers.portfolio_band.database.get_auto_paper_stats",
+                new=AsyncMock(return_value={"total_pnl_try": 7.5}),
+            ),
+        ):
             out = await pb.portfolio_band(req)
         self.assertEqual(out["source"], "paper")
         self.assertEqual(out["total_try"], 100.0)

@@ -37,7 +37,7 @@ function Tile({ label, children, title }: { label: string; children: React.React
 function SkeletonTiles() {
   return (
     <>
-      {["TOPLAM DEĞER", "SERBEST TL", "AÇIK İŞLEM", "ANLIK K/Z", "GÜNLÜK K/Z"].map((l) => (
+      {["TOPLAM DEĞER", "SERBEST TL", "AÇIK İŞLEM", "ANLIK K/Z"].map((l) => (
         <div className="pband-tile" key={l} aria-hidden="true">
           <span className="pband-label">{l}</span>
           <span className="pband-skeleton" />
@@ -53,12 +53,9 @@ function Tiles({ d }: { d: PortfolioBandData }) {
       <Tile label="TOPLAM DEĞER">{formatTL(d.totalTry)}</Tile>
       <Tile label="SERBEST TL">{formatTL(d.freeTry)}</Tile>
       <Tile label="AÇIK İŞLEM">{d.openCount == null ? "—" : String(d.openCount)}</Tile>
-      <Tile label="ANLIK K/Z" title="Açık pozisyonların anlık kâr/zararı (komisyon dahil)">
+      <Tile label="ANLIK K/Z" title="Açık pozisyonların anlık net kâr/zararı (alış + satış komisyonu düşülmüş)">
         <span className={toneClass(d.unrealizedTry)}>{formatSignedTL(d.unrealizedTry)}</span>
         <span className={`pband-sub ${toneClass(d.unrealizedPct)}`}>{formatSignedPct(d.unrealizedPct)}</span>
-      </Tile>
-      <Tile label="GÜNLÜK K/Z" title="Bugün gerçekleşen (kapanan) işlemlerin toplam kâr/zararı">
-        <span className={toneClass(d.dailyPnlTry)}>{formatSignedTL(d.dailyPnlTry)}</span>
       </Tile>
     </>
   );
