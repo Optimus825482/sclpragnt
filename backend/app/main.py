@@ -5178,9 +5178,100 @@ async def _trailing_guard_price(asset: str) -> float | None:
     return None
 
 
-async def _execute_trailing_sell(state, price: float) -> dict:
-    """Tetik: açık emirleri iptal et → tüm bakiyeyi MARKET SELL ile sat."""
-    api_key, api_secret = await _binance_creds_for_user_id(state.user_id)
+class TrailingNoPosition(RuntimeError):
+    """Satılacak bakiye yok: pozisyon kapanmış (borsadaki stop dolmuş ya da elle satılmış)."""
+
+
+def _trailing_guard_price_age(asset: str) -> tuple[float, float | None] | None:
+    """(fiyat, yaş_sn) — yaş bilinmiyorsa None. Bayat fiyatla karar verilmesin diye."""
+    try:
+        memory = _memory_price_rows()
+    except Exception:
+        memory = {}
+    for pair in (f"{asset}TRY", f"{asset}USDT"):
+        row = memory.get(pair) or memory.get(pair.replace("TRY", "_TRY"))
+        if row and float(row.get("price") or 0) > 0:
+            ts_ms = float(row.get("ts_ms") or 0)
+            return float(row["price"]), (max(0.0, time.time() - ts_ms / 1000.0) if ts_ms > 0 else None)
+    return None
+
+
+async def trailing_guard_ensure_schema() -> None:
+    def op(conn):
+        conn.execute(trailing_guard.DDL)
+        conn.commit()
+
+    try:
+        await database._run_db(op)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("trailing: sema kurulamadi (koruma yeniden baslatmada kaybolur): %s", exc)
+
+
+async def _trailing_persist(state) -> None:
+    """Koruma durumunu veritabanına yaz (yeniden başlatmada geri yüklenir)."""
+    payload = json.dumps(trailing_guard.to_record(state))
+
+    def op(conn):
+        conn.execute(
+            """insert into trailing_guard_state (user_id, symbol, payload, updated_at)
+               values (%s, %s, %s, now())
+               on conflict (user_id, symbol) do update set payload=excluded.payload, updated_at=now()""",
+            (int(state.user_id), state.symbol, payload),
+        )
+        conn.commit()
+
+    try:
+        await database._run_db(op)
+        state.saved_at = time.time()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("trailing %s: durum kaydedilemedi: %s", state.symbol, exc)
+
+
+async def _trailing_forget(user_id: int, symbol: str) -> None:
+    def op(conn):
+        conn.execute(
+            "delete from trailing_guard_state where user_id=%s and symbol=%s",
+            (int(user_id), str(symbol or "").strip().upper()),
+        )
+        conn.commit()
+
+    try:
+        await database._run_db(op)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("trailing %s: kayit silinemedi: %s", symbol, exc)
+
+
+async def _trailing_restore_all() -> int:
+    """Süreç açılışında kayıtlı korumaları geri yükle."""
+
+    def op(conn):
+        return conn.execute("select payload from trailing_guard_state").fetchall()
+
+    try:
+        rows = await database._run_db(op)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("trailing: kayitli korumalar okunamadi: %s", exc)
+        return 0
+    n = 0
+    for row in rows or []:
+        try:
+            st = trailing_guard.restore(json.loads(row[0]))
+        except Exception:  # noqa: BLE001
+            st = None
+        if st is not None:
+            n += 1
+            logger.warning(
+                "trailing GERI YUKLENDI %s: giris=%.8f tepe=%.8f borsadaki stop=%s",
+                st.symbol,
+                st.entry_price,
+                st.peak_price,
+                st.stop_price or "yok",
+            )
+    return n
+
+
+async def _trailing_pair(state, api_key: str, api_secret: str) -> tuple[str, dict]:
+    """(işlem çifti, filtreler). Filtre listesi 6 saat önbellekli → borsaya gitmez."""
     symbol_u = state.symbol if "_" in state.symbol else f"{state.asset}_TRY"
     filters = await asyncio.to_thread(get_symbol_filters, api_key, api_secret, symbol_u)
     if not filters:
@@ -5190,12 +5281,103 @@ async def _execute_trailing_sell(state, price: float) -> dict:
             symbol_u, filters = alt, alt_filters
     if not filters:
         raise RuntimeError(f"{state.symbol} için işlem çifti bulunamadı")
+    return symbol_u, filters
+
+
+async def _trailing_sellable_qty(state, api_key: str, api_secret: str, filters: dict) -> tuple[float, float, float]:
+    """(satılabilir miktar, serbest bakiye, min miktar) — bakiye TAZE okunur."""
+    balances = await asyncio.to_thread(get_account_balance, api_key, api_secret, True)
+    free = 0.0
+    for b in balances or []:
+        if str(b.get("asset") or "").upper() == state.asset.upper():
+            free = float(b.get("free") or 0)
+            break
+    step = float((filters or {}).get("step_size") or 0)
+    min_qty = float((filters or {}).get("min_qty") or 0)
+    qty = floor_to_step(free, step) if step > 0 else free
+    return float(f"{qty:.8f}"), free, min_qty
+
+
+async def _trailing_position_gone(state) -> bool:
+    """Varlığın serbest + kilitli toplamı asgari miktarın altında mı (pozisyon kapanmış)?"""
+    api_key, api_secret = await _binance_creds_for_user_id(state.user_id)
+    _symbol_u, filters = await _trailing_pair(state, api_key, api_secret)
+    balances = await asyncio.to_thread(get_account_balance, api_key, api_secret, True)
+    toplam = 0.0
+    for b in balances or []:
+        if str(b.get("asset") or "").upper() == state.asset.upper():
+            toplam = float(b.get("free") or 0) + float(b.get("locked") or 0)
+            break
+    return toplam < max(float((filters or {}).get("min_qty") or 0), 1e-12)
+
+
+async def _trailing_sync_stop(state, price: float) -> None:
+    """Borsadaki zarar-kes emrini kur / basamaklı yukarı taşı (iptal + yeni emir).
+
+    Sıra: eski emri iptal et → taze bakiye → yeni STOP_LOSS_LIMIT. Yeni emir
+    gitmezse ESKİ seviye geri kurulur; o da gitmezse hata state'e yazılır ve
+    sunucu tetiği tek koruma olarak kalır (panelde görünür).
+    """
+    hedef = trailing_guard.stop_move_target(state, price)
+    if hedef is None:
+        return
+    state.stop_moved_at = time.time()  # başarısız deneme de sayılır (borsayı dövme)
+    api_key, api_secret = await _binance_creds_for_user_id(state.user_id)
+    symbol_u, filters = await _trailing_pair(state, api_key, api_secret)
+    eski_id, eski_seviye = state.stop_order_id, state.stop_price
+    if eski_id:
+        try:
+            await asyncio.to_thread(cancel_order, api_key, api_secret, eski_id, symbol_u)
+        except Exception as exc:  # noqa: BLE001
+            # İptal edilemiyorsa emir dolmuş/iptal edilmiş olabilir: taşıma YAPMA,
+            # bakiye kontrolü sonraki turda pozisyonun durumunu ortaya çıkarır.
+            state.stop_error = f"stop iptal edilemedi: {exc}"
+            logger.warning("trailing %s: stop iptal edilemedi (%s): %s", symbol_u, eski_id, exc)
+            qty, _free, min_qty = await _trailing_sellable_qty(state, api_key, api_secret, filters)
+            if qty <= 0 or qty < min_qty:
+                return
+            state.stop_order_id = None  # emir yok ama bakiye serbest → aşağıda yeniden kur
+        else:
+            state.stop_order_id = None
+    qty, free, min_qty = await _trailing_sellable_qty(state, api_key, api_secret, filters)
+    if qty <= 0 or qty < min_qty:
+        state.stop_error = f"stop kurulamadı: satılabilir miktar yok (serbest={free})"
+        return
+    limit_carpan = 1 - trailing_guard.STOP_LIMIT_OFFSET_PCT / 100.0
+    for seviye in [hedef] + ([eski_seviye] if eski_id and eski_seviye > 0 and eski_seviye != hedef else []):
+        try:
+            res = await asyncio.to_thread(
+                place_stop_loss_sell, api_key, api_secret, symbol_u, qty, seviye, seviye * limit_carpan
+            )
+            state.stop_order_id = str(res.get("order_id") or "") or None
+            state.stop_price = float(seviye)
+            state.stop_error = "" if state.stop_order_id else "stop emri kimliği alınamadı"
+            logger.warning(
+                "trailing %s: borsadaki stop %s -> %.8f (emir %s)",
+                symbol_u,
+                f"{eski_seviye:.8f}" if eski_seviye else "yok",
+                seviye,
+                state.stop_order_id,
+            )
+            break
+        except Exception as exc:  # noqa: BLE001
+            state.stop_error = f"stop kurulamadı ({seviye:.8g}): {exc}"
+            logger.error("trailing %s: stop kurulamadi seviye=%.8f: %s", symbol_u, seviye, exc)
+    await _trailing_persist(state)
+
+
+async def _execute_trailing_sell(state, price: float) -> dict:
+    """Tetik: açık emirleri iptal et → tüm bakiyeyi MARKET SELL ile sat."""
+    api_key, api_secret = await _binance_creds_for_user_id(state.user_id)
+    symbol_u, filters = await _trailing_pair(state, api_key, api_secret)
     # OCO/bekleyen emirler bakiyeyi kilitler → önce iptal.
     try:
         orders = await asyncio.to_thread(get_open_orders, api_key, api_secret, symbol_u, [symbol_u])
     except Exception as exc:
         logger.warning("trailing %s: açık emirler okunamadı: %s", symbol_u, exc)
-        orders = []
+        # Liste okunamasa da KENDİ stop emrimizi biliyoruz: onu iptal et, yoksa
+        # bakiye kilitli kalır ve satış "miktar yok" diye düşer.
+        orders = [{"orderId": state.stop_order_id}] if getattr(state, "stop_order_id", None) else []
     # İptal ÖNCESİ koruma parametreleri saklanır: satış başarısız olursa OCO
     # geri kurulabilsin (aksi hâlde pozisyon KORUMASIZ kalırdı).
     fallback_tp = 0.0
@@ -5219,18 +5401,13 @@ async def _execute_trailing_sell(state, price: float) -> dict:
             cancelled.append(str(oid))
         except Exception as exc:
             logger.warning("trailing %s: emir iptal edilemedi (%s): %s", symbol_u, oid, exc)
-    balances = await asyncio.to_thread(get_account_balance, api_key, api_secret)
-    free = 0.0
-    for b in balances or []:
-        if str(b.get("asset") or "").upper() == state.asset.upper():
-            free = float(b.get("free") or 0)
-            break
-    step = float((filters or {}).get("step_size") or 0)
-    min_qty = float((filters or {}).get("min_qty") or 0)
-    qty = floor_to_step(free, step) if step > 0 else free
-    qty = float(f"{qty:.8f}")
+    if cancelled:
+        state.stop_order_id = None  # kendi stop emrimiz de iptal edildi
+    # Bakiye TAZE okunur: 15 sn'lik önbellek, az önce iptal edilen emrin kilitlediği
+    # miktarı hâlâ "kilitli" gösterebilirdi.
+    qty, free, min_qty = await _trailing_sellable_qty(state, api_key, api_secret, filters)
     if qty <= 0 or qty < min_qty:
-        raise RuntimeError(f"satılabilir miktar yok (free={free}, min={min_qty})")
+        raise TrailingNoPosition(f"satılabilir miktar yok (free={free}, min={min_qty})")
     # 2026-11-30: emirler AÇILIŞTA iptal edildiği için yedek parametreler
     # guard state'inde taşınır (tetik anında okunan emir listesi boş olabilir).
     fallback_tp = fallback_tp or float(getattr(state, "fallback_tp", 0) or 0)
@@ -5256,6 +5433,29 @@ async def _execute_trailing_sell(state, price: float) -> dict:
                     exc,
                     oco_exc,
                 )
+        elif float(getattr(state, "stop_price", 0) or 0) > 0:
+            # OCO yoktu ama kendi zarar-kes emrimiz vardı ve az önce iptal ettik → geri kur.
+            try:
+                res = await asyncio.to_thread(
+                    place_stop_loss_sell,
+                    api_key,
+                    api_secret,
+                    symbol_u,
+                    qty,
+                    state.stop_price,
+                    state.stop_price * (1 - trailing_guard.STOP_LIMIT_OFFSET_PCT / 100.0),
+                )
+                state.stop_order_id = str(res.get("order_id") or "") or None
+                logger.error(
+                    "trailing %s: satış başarısız (%s) — STOP GERİ KURULDU (%.8f)", symbol_u, exc, state.stop_price
+                )
+            except Exception as stop_exc:
+                logger.critical(
+                    "trailing %s: satış başarısız VE stop geri kurulamadı — pozisyon korumasız! (%s / %s)",
+                    symbol_u,
+                    exc,
+                    stop_exc,
+                )
         else:
             logger.critical(
                 "trailing %s: satış başarısız ve geri kurulacak OCO yok (pozisyon zaten korumasızdı): %s", symbol_u, exc
@@ -5276,23 +5476,73 @@ async def _execute_trailing_sell(state, price: float) -> dict:
 async def binance_trailing_guard_loop():
     """5 sn'de bir aktif korumaları fiyatla besle; tetikte satış yap."""
     await asyncio.sleep(10)
+    await trailing_guard_ensure_schema()
+    await _trailing_restore_all()
     while True:
         try:
             metrics.beat("binance_trailing_guard_loop")
             for state in trailing_guard.all_states():
                 try:
-                    price = await _trailing_guard_price(state.asset)
-                    if price is None:
+                    okunan = _trailing_guard_price_age(state.asset)
+                    if okunan is None:
+                        state.stale_price = True
                         continue
-                    if trailing_guard.evaluate(state, price) != trailing_guard.STATE_TRIGGER:
+                    price, yas = okunan
+                    # Bayat fiyatla karar VERME (akış koptuysa eski fiyat "her şey yolunda"
+                    # gösterir). Bu sırada pozisyonu borsadaki zarar-kes emri korur.
+                    if yas is not None and yas > trailing_guard.PRICE_MAX_AGE_SEC:
+                        if not state.stale_price:
+                            logger.warning("trailing %s: fiyat bayat (%.0f sn) — karar verilmiyor", state.symbol, yas)
+                        state.stale_price = True
+                        continue
+                    state.stale_price = False
+                    onceki = (state.peak_price, state.armed)
+                    tetik = trailing_guard.evaluate(state, price) == trailing_guard.STATE_TRIGGER
+                    # Yedek: fiyat borsadaki stop'un belirgin altında → emir dolmamış
+                    # olabilir (limit fiyatı atlanmış); sunucu kendisi satar.
+                    if not tetik and trailing_guard.backup_sell_needed(state, price):
+                        logger.warning(
+                            "trailing %s: fiyat %.8f borsadaki stop'un (%.8f) altinda — yedek satis",
+                            state.symbol,
+                            price,
+                            state.stop_price,
+                        )
+                        state.triggered_at = time.time()
+                        tetik = True
+                    if not tetik:
+                        # Fiyat stop seviyesine değdiyse emir dolmuş olabilir: pozisyon
+                        # kalmadıysa korumayı kaldır. Aksi halde koruma açık kalır ve aynı
+                        # coin yeniden alındığında ESKİ girişle yeni pozisyonu satabilirdi.
+                        if state.stop_order_id and price <= state.stop_price and time.time() - state.pos_check_at >= 15:
+                            state.pos_check_at = time.time()
+                            if await _trailing_position_gone(state):
+                                logger.warning(
+                                    "trailing %s: borsadaki stop dolmus (%.8f), koruma kaldirildi",
+                                    state.symbol,
+                                    state.stop_price,
+                                )
+                                trailing_guard.disable(state.user_id, state.symbol)
+                                await _trailing_forget(state.user_id, state.symbol)
+                                continue
+                        await _trailing_sync_stop(state, price)
+                        # Tepe/silahlanma değiştiyse kaydet (en çok 30 sn'de bir).
+                        if (state.peak_price, state.armed) != onceki and time.time() - state.saved_at >= 30:
+                            await _trailing_persist(state)
                         continue
                     try:
                         await _execute_trailing_sell(state, price)
+                        await _trailing_forget(state.user_id, state.symbol)
+                    except TrailingNoPosition as exc:
+                        # Pozisyon yok: borsadaki stop dolmuş ya da elle satılmış.
+                        # Eskiden her 5 sn'de sonsuza dek yeniden deneniyordu.
+                        logger.warning("trailing %s: pozisyon kapanmis, koruma kaldirildi (%s)", state.symbol, exc)
+                        trailing_guard.disable(state.user_id, state.symbol)
+                        await _trailing_forget(state.user_id, state.symbol)
                     except Exception as exc:
                         logger.error("trailing satis basarisiz (%s): %s", state.symbol, exc)
                         state.triggered_at = None  # sonraki turda yeniden denenir
                 except Exception as exc:  # noqa: BLE001
-                    logger.debug("trailing turu (%s): %s", state.symbol, exc)
+                    logger.warning("trailing turu (%s): %s", state.symbol, exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("binance_trailing_guard_loop hata: %s", exc)
             try:
@@ -5312,10 +5562,28 @@ async def binance_trailing_guard_loop():
 _EXIT_SIGNAL_PEAK: dict[tuple[int, str], float] = {}
 _EXIT_SIGNAL_FIRST_SEEN: dict[tuple[int, str], float] = {}
 _EXIT_SIGNAL_LAST: dict[tuple[int, str], tuple[str, float]] = {}
-_EXIT_SIGNAL_STREAK: dict[tuple[int, str], int] = {}
-# Kilit: CIK kararı verildiğinde o anki tepe saklanır; fiyat YENİ TEPE yapana kadar
-# karar CIK kalır (gürültüde TUT'a geri dönmez — ölçüm: 18 → 1 karar değişimi).
-_EXIT_SIGNAL_LATCH: dict[tuple[int, str], float] = {}
+# Israr + kilit durumu (bkz. exit_signals.apply_persistence): tetik sayısı, ısrarın
+# başladığı an ve kilitlenen tepe. Kilit: CIK verildiğinde o anki tepe saklanır;
+# fiyat YENİ TEPE yapana kadar karar CIK kalır (ölçüm: 18 → 1 karar değişimi).
+_EXIT_SIGNAL_PERSIST_STATE: dict[tuple[int, str], dict] = {}
+
+
+def exit_signal_forget_closed(uid: int, aktif: set[tuple[int, str]]) -> int:
+    """Kullanıcının ARTIK tutmadığı sembollerin tepe/ısrar/kilit durumunu sil.
+
+    2026-12-02 KUSUR: durum (uid, sembol) anahtarıyla tutuluyor ve pozisyon
+    kapanınca HİÇ silinmiyordu. Aynı sembol yeniden alındığında yeni pozisyon
+    ESKİ pozisyonun tepesini ve kilidini miras alıyordu → hiç görmediği bir
+    tepeden "geri çekilmiş" sayılıp anında "CIK kilitli" üretebiliyordu.
+    """
+    silinen = 0
+    for depo in (_EXIT_SIGNAL_PEAK, _EXIT_SIGNAL_FIRST_SEEN, _EXIT_SIGNAL_LAST, _EXIT_SIGNAL_PERSIST_STATE):
+        for k in [k for k in depo if k[0] == uid and k not in aktif]:
+            depo.pop(k, None)
+            silinen += 1
+    return silinen
+
+
 # 2026-12-01: "signal_count=0" SESSİZ kalmasın. Döngü her turda neden hiç karar
 # yazmadığını buraya bırakır; /api/hft/pipeline ve /api/diag/hft bunu gösterir.
 # (Canlı: gerçek hesapta açık pozisyon yokken sayaç 0 görünüyor ve sebebi
@@ -5652,6 +5920,11 @@ async def exit_signal_loop():
                 if not holdings:
                     if "gerçek hesapta açık pozisyon yok" not in _hlt["reasons"]:
                         _hlt["reasons"].append("gerçek hesapta açık pozisyon yok")
+                # Kapanan pozisyonların durumu yenisine miras kalmasın.
+                exit_signal_forget_closed(
+                    uid,
+                    {(uid, _s) for _s, _p, _v, _e in map(exit_position_fields, holdings) if _v >= min_value and _p > 0},
+                )
                 for _poz in holdings:
                     symbol, price, value, entry_poz = exit_position_fields(_poz)
                     _hlt["max_value_try"] = max(float(_hlt.get("max_value_try") or 0.0), value)
@@ -5675,15 +5948,20 @@ async def exit_signal_loop():
                     # SIFIRLANIYORDU — çıkış kuralı hiç tetiklenemezdi.
                     # Artık ilk görülüşte tepe, son 12 saatteki en yüksek
                     # kaydedilmiş fiyattan tohumlanır (DB'den).
+                    # 2026-12-02: yalnız AYNI pozisyonun kayıtları sayılır (ortalama
+                    # maliyet eşleşmesi). Aksi halde son 12 saatte aynı sembolde
+                    # kapatılmış ESKİ bir işlemin tepesi yeni pozisyona yazılıyordu.
                     if key not in _EXIT_SIGNAL_PEAK:
 
-                        def _gecmis_tepe(conn):
-                            return conn.execute(
-                                """select max(price) from exit_signal_log
+                        def _gecmis_tepe(conn, _entry=entry):
+                            sql = """select max(price) from exit_signal_log
                                    where user_id=%s and symbol=%s
-                                     and ts > now() - interval '12 hours'""",
-                                (uid, symbol),
-                            ).fetchone()[0]
+                                     and ts > now() - interval '12 hours'"""
+                            args: tuple = (uid, symbol)
+                            if _entry:
+                                sql += " and abs(entry_price - %s) <= %s"
+                                args += (_entry, abs(_entry) * 1e-4)
+                            return conn.execute(sql, args).fetchone()[0]
 
                         try:
                             gecmis = await database._run_db(_gecmis_tepe)
@@ -5709,25 +5987,21 @@ async def exit_signal_loop():
                     res = exit_signals.decide(
                         snap, profile, min_retreat_pct=float(getattr(config, "EXIT_SIGNAL_MIN_RETREAT_PCT", 0.8))
                     )
-                    persist = max(1, int(getattr(config, "EXIT_SIGNAL_PERSIST", 2)))
-                    latch_peak = _EXIT_SIGNAL_LATCH.get(key)
-                    if latch_peak is not None:
-                        if peak > latch_peak:  # yeni tepe → kilit açılır
-                            _EXIT_SIGNAL_LATCH.pop(key, None)
-                            _EXIT_SIGNAL_STREAK[key] = 0
-                            res = dict(res, decision="TUT", reason="yeni tepe geldi, kilit açıldı")
-                        else:
-                            res = dict(res, decision="CIK", reason=f"kilitli: {res.get('reason')}")
-                    elif res["decision"] == "CIK":
-                        streak = _EXIT_SIGNAL_STREAK.get(key, 0) + 1
-                        _EXIT_SIGNAL_STREAK[key] = streak
-                        if streak >= persist:
-                            _EXIT_SIGNAL_LATCH[key] = peak
-                            res = dict(res, reason=f"kilit açıldı: {res.get('reason')}")
-                        else:
-                            res = dict(res, decision="TUT", reason=f"ısrar bekleniyor ({streak}/{persist})")
-                    else:
-                        _EXIT_SIGNAL_STREAK[key] = 0
+                    # Israr: TUR + SÜRE (döngü 5 sn'ye inince 2 tur = 10 sn olmuştu;
+                    # ölçülen filtre 30 sn). Tek tur kaçırma toleransı tur aralığına
+                    # göre ölçeklenir (döngü gecikmesi sayacı sıfırlamasın).
+                    res = exit_signals.apply_persistence(
+                        res,
+                        _EXIT_SIGNAL_PERSIST_STATE.setdefault(key, {}),
+                        peak,
+                        now_ts,
+                        persist_turns=max(1, int(getattr(config, "EXIT_SIGNAL_PERSIST", 2))),
+                        persist_sec=float(getattr(config, "EXIT_SIGNAL_PERSIST_SEC", 30.0)),
+                        miss_tol_sec=max(6.0, 1.5 * interval),
+                    )
+                    _seviye = exit_signals.next_level_note(res, peak)
+                    if _seviye:
+                        res = dict(res, reason=f"{res.get('reason')} · {_seviye}")
                     last_dec, last_ts = _EXIT_SIGNAL_LAST.get(key, ("", 0.0))
                     every = float(getattr(config, "EXIT_SIGNAL_LOG_EVERY_SEC", 60))
                     if res["decision"] != last_dec or (now_ts - last_ts) >= every:
@@ -6108,6 +6382,25 @@ async def binance_trailing_enable(payload: dict, request: Request):
     else:
         state.giveback_source = "manual"
 
+    # GÜVENLİK KATMANI: emirler iptal edildi → borsaya HEMEN zarar-kes emri koy.
+    # Kurulamazsa koruma yine başlar ama hata panele döner (kullanıcı bilsin).
+    try:
+        okunan = _trailing_guard_price_age(state.asset)
+        if okunan is None:
+            state.stop_error = "fiyat okunamadı — borsaya stop konamadı (döngü yeniden dener)"
+        else:
+            state.stop_moved_at = 0.0
+            await _trailing_sync_stop(state, okunan[0])
+            if not state.stop_order_id and not state.stop_error:
+                state.stop_error = (
+                    f"fiyat zarar-kes seviyesine ({trailing_guard.desired_stop_price(state):.8g}) çok yakın "
+                    "ya da altında — borsaya stop konamadı"
+                )
+    except Exception as exc:  # noqa: BLE001
+        state.stop_error = f"stop kurulamadı: {exc}"
+        logger.error("trailing acilis %s: stop kurulamadi: %s", state.symbol, exc)
+    await _trailing_persist(state)
+
     logger.info(
         "trailing koruma ACILDI user=%s %s giris=%.8f giveback=%.1f%% iptal_edilen=%s",
         user["username"],
@@ -6129,8 +6422,19 @@ async def binance_trailing_disable(payload: dict, request: Request):
     if not user:
         raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
     symbol = str(payload.get("symbol") or "").strip().upper()
+    # Borsadaki zarar-kes emri BİLEREK yerinde bırakılır: korumayı kapatmak
+    # pozisyonu stopsuz bırakmamalı. Kullanıcı isterse açık emirlerden iptal eder.
+    onceki = trailing_guard.get(int(user["id"]), symbol) if symbol else None
+    kalan_stop = onceki.stop_price if (onceki and onceki.stop_order_id) else None
     removed = trailing_guard.disable(int(user["id"]), symbol) if symbol else False
-    return {"ok": True, "removed": removed, "guards": trailing_guard.snapshot(int(user["id"]))}
+    if symbol:
+        await _trailing_forget(int(user["id"]), symbol)
+    return {
+        "ok": True,
+        "removed": removed,
+        "stop_left_on_exchange": kalan_stop,
+        "guards": trailing_guard.snapshot(int(user["id"])),
+    }
 
 
 @app.post("/api/binance/cancel-order")

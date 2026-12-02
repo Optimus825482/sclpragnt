@@ -134,26 +134,50 @@ class Config:
     # Global (USDT) evreni — tarama genişliği. Env (`GLOBAL_SYMBOLS=BTCUSDT,...`)
     # verilirse o kullanılır. Tohum: TR majörlerinin USDT karşılıkları (taban
     # varlıklar birebir aynı) ki iki tarama aynı sembol kümesini görsün.
-    _env_global_symbols = [
-        s.strip().upper() for s in os.getenv("GLOBAL_SYMBOLS", "").split(",") if s.strip()
-    ]
+    _env_global_symbols = [s.strip().upper() for s in os.getenv("GLOBAL_SYMBOLS", "").split(",") if s.strip()]
     GLOBAL_SYMBOLS = _env_global_symbols or [
-        "BTCUSDT", "ETHUSDT", "SOLUSDT",
-        "XRPUSDT", "ADAUSDT", "AVAXUSDT",
-        "LINKUSDT", "NEARUSDT", "APTUSDT",
-        "ARBUSDT", "OPUSDT", "SUIUSDT",
-        "DOGEUSDT", "LTCUSDT", "BNBUSDT",
-        "INJUSDT", "WLDUSDT", "DOTUSDT",
+        "BTCUSDT",
+        "ETHUSDT",
+        "SOLUSDT",
+        "XRPUSDT",
+        "ADAUSDT",
+        "AVAXUSDT",
+        "LINKUSDT",
+        "NEARUSDT",
+        "APTUSDT",
+        "ARBUSDT",
+        "OPUSDT",
+        "SUIUSDT",
+        "DOGEUSDT",
+        "LTCUSDT",
+        "BNBUSDT",
+        "INJUSDT",
+        "WLDUSDT",
+        "DOTUSDT",
     ]
 
     SYMBOLS = [
-    "BTCTRY", "SOLTRY", "AVAXTRY", "NEARTRY", "DOGETRY", "ETHTRY", # En Yüksek Getirili Top Liderler (VectorBT Testli)
-    "XRPTRY", "ADATRY", "GTRY",
-    "LINKTRY", "APTTRY",
-    "ARBTRY", "OPTRY", "SUITRY",    # Yeni Nesil L2'ler (Hızlı Hareket)
-    "DOGETRY", "LTCTRY","BNBTRY",         # Memecoinler (Hacim Patlaması Kralları)
-    "INJTRY", "WLDTRY", "DOTTRY"               # Yüksek Volatilite (Agresif Skalp)
-]
+        "BTCTRY",
+        "SOLTRY",
+        "AVAXTRY",
+        "NEARTRY",
+        "DOGETRY",
+        "ETHTRY",  # En Yüksek Getirili Top Liderler (VectorBT Testli)
+        "XRPTRY",
+        "ADATRY",
+        "GTRY",
+        "LINKTRY",
+        "APTTRY",
+        "ARBTRY",
+        "OPTRY",
+        "SUITRY",  # Yeni Nesil L2'ler (Hızlı Hareket)
+        "DOGETRY",
+        "LTCTRY",
+        "BNBTRY",  # Memecoinler (Hacim Patlaması Kralları)
+        "INJTRY",
+        "WLDTRY",
+        "DOTTRY",  # Yüksek Volatilite (Agresif Skalp)
+    ]
     MIN_NOTIONAL = 10.0
     # Env (`INITIAL_BALANCE`) verilirse o kazanır; varsayılan TR ölçeği.
     INITIAL_BALANCE_TRY = float(os.getenv("INITIAL_BALANCE", "10000.0"))
@@ -191,9 +215,7 @@ class Config:
     HARD_STOP_REENTRY_BLOCK_SEC = 2 * 60 * 60
     # Short-horizon velocity paper entries get a shorter, still non-zero
     # hard-stop lock. Classic strategy protection remains unchanged.
-    VELOCITY_HARD_STOP_REENTRY_BLOCK_SEC = max(
-        60, int(os.getenv("VELOCITY_HARD_STOP_REENTRY_BLOCK_SEC", str(15 * 60)))
-    )
+    VELOCITY_HARD_STOP_REENTRY_BLOCK_SEC = max(60, int(os.getenv("VELOCITY_HARD_STOP_REENTRY_BLOCK_SEC", str(15 * 60))))
     # Not: MAX_POSITION_LAYERS kaldırıldı (Madde 21) — sembol başına katman
     # sınırı hiçbir kod yolunda okunmuyordu; tek-sembol-tek-pozisyon zaten
     # commit_open_position'ın "already_open" korumasıyla uygulanıyor.
@@ -237,7 +259,9 @@ class Config:
     CHAT_PREDICTION_MAX_HOLD_SEC = max(300, int(os.getenv("CHAT_PREDICTION_MAX_HOLD_SEC", "900")))
     # Otomatik paper açılış: yüksek güven + LLM paper trade ayarı açık olmalı.
     CHAT_PREDICTION_AUTO_TRADE_ENABLED = os.getenv("CHAT_PREDICTION_AUTO_TRADE_ENABLED", "false").lower() == "true"
-    CHAT_PREDICTION_MAX_OPEN_POSITIONS = max(0, int(os.getenv("CHAT_PREDICTION_MAX_OPEN_POSITIONS", "0")))  # 0 = sınırsız
+    CHAT_PREDICTION_MAX_OPEN_POSITIONS = max(
+        0, int(os.getenv("CHAT_PREDICTION_MAX_OPEN_POSITIONS", "0"))
+    )  # 0 = sınırsız
     CHAT_PREDICTION_ORDER_VALUE_TRY = max(50.0, float(os.getenv("CHAT_PREDICTION_ORDER_VALUE_TRY", "300.0")))
     # Otonom hız avcısı: her M5 kapanışında tarama, en iyi adaya (GEÇTİ veya
     # İZLEME) serbest TL'nin %50'si ile pozisyon. Kapanış modeli analyzer'da:
@@ -251,8 +275,12 @@ class Config:
     # Sinyal sonrası fiyat önce geri çekilip sonra yükseldiği için açılışta sert
     # stop koyma; kâr kilidi (+%0.5) ve hedef TP çıkışı yine çalışır.
     VELOCITY_NO_INITIAL_STOP = os.getenv("VELOCITY_NO_INITIAL_STOP", "true").lower() == "true"
-    VELOCITY_POOL_SIZE = max(5, min(50, int(os.getenv("VELOCITY_POOL_SIZE", "30"))))  # Hız Avcısı aday havuzu (top gainer)
-    VELOCITY_TRAIL_TRIGGER_PCT = float(os.getenv("VELOCITY_TRAIL_TRIGGER_PCT", "0.5"))  # Kâr kilidi bu kâr yüzdesinde devreye girer (3-gün walk-forward: 0.5 > 0.7)
+    VELOCITY_POOL_SIZE = max(
+        5, min(50, int(os.getenv("VELOCITY_POOL_SIZE", "30")))
+    )  # Hız Avcısı aday havuzu (top gainer)
+    VELOCITY_TRAIL_TRIGGER_PCT = float(
+        os.getenv("VELOCITY_TRAIL_TRIGGER_PCT", "0.5")
+    )  # Kâr kilidi bu kâr yüzdesinde devreye girer (3-gün walk-forward: 0.5 > 0.7)
     # Not: dinamik trailing kaldırıldı (2026-09-03). Aşağıdaki iki ayar yalnızca
     # kâr kilidinin stop'unu hesaplarken tepe takibi için korunur; çıkış hedef
     # TP'sinde yapılır. Kod eski trailing dalını çağırmaz.
@@ -270,23 +298,20 @@ class Config:
     # profillerinde MAE>MFE → pump-and-fade kanıtlandı (velocity.py profil
     # yorumu); varsayılan KAPALI. Kanıtlanmış peak-capture çıkışı devreye
     # girmeden yalnız bilinçli env ile açılmalı.
-    VELOCITY_EXTRA_HORIZONS_ENABLED = os.getenv(
-        "VELOCITY_EXTRA_HORIZONS_ENABLED", "false").lower() == "true"
+    VELOCITY_EXTRA_HORIZONS_ENABLED = os.getenv("VELOCITY_EXTRA_HORIZONS_ENABLED", "false").lower() == "true"
     # --- RADAR GÜÇLENDİRME (2026-10-14, Faz 1) -------------------------------
     # 1.1 REJİM KAPISI: choppiness (+ varsa 15m ADX) chop rejiminde trend
     # modundaki sinyalleri bastırır; notr mod skorunu çarpanla kırpar.
     # Literatür: BBW/Choppiness rejim filtresi false-positive'i en ucuz düşüren
     # AND gate'tir (meta-labeling çalışmaları).
-    VELOCITY_REGIME_GATE_ENABLED = os.getenv(
-        "VELOCITY_REGIME_GATE_ENABLED", "true").lower() == "true"
+    VELOCITY_REGIME_GATE_ENABLED = os.getenv("VELOCITY_REGIME_GATE_ENABLED", "true").lower() == "true"
     VELOCITY_REGIME_CHOPPINESS_MAX = float(os.getenv("VELOCITY_REGIME_CHOPPINESS_MAX", "61.8"))
     VELOCITY_REGIME_CHOP_ADX_MAX = float(os.getenv("VELOCITY_REGIME_CHOP_ADX_MAX", "20.0"))
     VELOCITY_REGIME_CHOP_SCORE_MULT = float(os.getenv("VELOCITY_REGIME_CHOP_SCORE_MULT", "0.5"))
     # 1.2 TAKER TEYİDİ: kline takerBuyBaseVolume (index 9) ile agresif alıcı
     # payı. Yükseliş hareketinde taker alım payı zayıfsa (≤0.45) skor cezalanır,
     # güçlüyse (≥0.58) küçük teyit bonusu.
-    VELOCITY_TAKER_CONFIRM_ENABLED = os.getenv(
-        "VELOCITY_TAKER_CONFIRM_ENABLED", "true").lower() == "true"
+    VELOCITY_TAKER_CONFIRM_ENABLED = os.getenv("VELOCITY_TAKER_CONFIRM_ENABLED", "true").lower() == "true"
     VELOCITY_TAKER_STRONG_RATIO = float(os.getenv("VELOCITY_TAKER_STRONG_RATIO", "0.58"))
     VELOCITY_TAKER_STRONG_MULT = float(os.getenv("VELOCITY_TAKER_STRONG_MULT", "1.05"))
     VELOCITY_TAKER_WEAK_RATIO = float(os.getenv("VELOCITY_TAKER_WEAK_RATIO", "0.45"))
@@ -305,8 +330,7 @@ class Config:
     VELOCITY_LATE_PHASE_SCORE_MULT = float(os.getenv("VELOCITY_LATE_PHASE_SCORE_MULT", "1.0"))
     # - Spread fail-closed: spread verisi YOKSA aday kör geçmesin; skor
     #   görünür biçimde kırılır (`spread_unknown` alanıyla raporlanır).
-    VELOCITY_SPREAD_FAIL_CLOSED = os.getenv(
-        "VELOCITY_SPREAD_FAIL_CLOSED", "true").lower() == "true"
+    VELOCITY_SPREAD_FAIL_CLOSED = os.getenv("VELOCITY_SPREAD_FAIL_CLOSED", "true").lower() == "true"
     VELOCITY_SPREAD_UNKNOWN_SCORE_MULT = float(os.getenv("VELOCITY_SPREAD_UNKNOWN_SCORE_MULT", "0.85"))
     # Faz 3.4: global radar geç faz koruması — global 24s değişimi bu eşiği
     # aşmışsa sinyal "geç faz" kabul edilir, TR bildirimine/işlemine dönmez.
@@ -315,8 +339,7 @@ class Config:
     # ise short sıkışması KAPANIYOR demektir (teyit, skor ×1.25); OI hızla
     # eriyorsa (≤−%8) squeeze sönmüş olur (skor ×0.7). JFM 2026: funding
     # gelecekteki spot volatilitesi hakkında ayrı bilgi taşır.
-    SQUEEZE_OI_CONFIRM_ENABLED = os.getenv(
-        "SQUEEZE_OI_CONFIRM_ENABLED", "true").lower() == "true"
+    SQUEEZE_OI_CONFIRM_ENABLED = os.getenv("SQUEEZE_OI_CONFIRM_ENABLED", "true").lower() == "true"
     SQUEEZE_OI_STRONG_PCT = float(os.getenv("SQUEEZE_OI_STRONG_PCT", "10.0"))
     SQUEEZE_OI_FADE_PCT = float(os.getenv("SQUEEZE_OI_FADE_PCT", "-8.0"))
     SQUEEZE_OI_CONFIRM_MULT = float(os.getenv("SQUEEZE_OI_CONFIRM_MULT", "1.25"))
@@ -363,8 +386,12 @@ class Config:
     # (dokunuş oranı, ort. MFE) yalnızca sıralama çarpanı ve LLM bağlamı için
     # kullanılır. Açılış engelleyen sembol kalite filtresi kaldırıldı
     # (2026-09-03, kullanıcı kararı); journal dokunuş oranı _rank_score'u besler.
-    VELOCITY_SYMBOL_QUALITY_JOURNAL_MIN_EVALUATED = max(1, int(os.getenv("VELOCITY_SYMBOL_QUALITY_JOURNAL_MIN_EVALUATED", "3")))
-    VELOCITY_SYMBOL_QUALITY_JOURNAL_MAX_AVG_MFE_PCT = float(os.getenv("VELOCITY_SYMBOL_QUALITY_JOURNAL_MAX_AVG_MFE_PCT", "1.0"))
+    VELOCITY_SYMBOL_QUALITY_JOURNAL_MIN_EVALUATED = max(
+        1, int(os.getenv("VELOCITY_SYMBOL_QUALITY_JOURNAL_MIN_EVALUATED", "3"))
+    )
+    VELOCITY_SYMBOL_QUALITY_JOURNAL_MAX_AVG_MFE_PCT = float(
+        os.getenv("VELOCITY_SYMBOL_QUALITY_JOURNAL_MAX_AVG_MFE_PCT", "1.0")
+    )
     # ---- Hibrit monitoring sıralaması (2026-09-04) ----
     # Chat upside-scout'un dakika-normalize sıralaması + sembol kalite çarpanı
     # monitoring'e taşındı (LLM'siz). Aşağıdaki eşikler kullanıcının 04.09.2026
@@ -384,7 +411,9 @@ class Config:
     # REF gözlenen max'ın (21389) üstünde seçildi → pratikte hiç kırpma olmaz
     # (raw 21389 → panel 98.46). Dağılım değişirse bu değer YENİDEN ÖLÇÜLMELİ.
     MONITORING_SCORE_NORM_LOG_REF = float(os.getenv("MONITORING_SCORE_NORM_LOG_REF", "25000"))
-    MONITORING_SCORE_NORM_CAP = float(os.getenv("MONITORING_SCORE_NORM_CAP", "2000"))  # yalnız `linear` modda kullanılır
+    MONITORING_SCORE_NORM_CAP = float(
+        os.getenv("MONITORING_SCORE_NORM_CAP", "2000")
+    )  # yalnız `linear` modda kullanılır
     # PANEL ölçeğindeki eşikler (admin girdisi bu ölçekte düşünür). Log moda
     # geçerken HAM ÇALIŞMA NOKTALARI KORUNACAK şekilde yeniden ankrajlandı
     # (strateji kayması olmasın). DİKKAT: panel skoru 1 ondalığa yuvarlanır, bu
@@ -430,8 +459,7 @@ class Config:
     # karşılayan EN YÜKSEK bant hedefi belirler (A3 ankrajı: ham çalışma noktaları
     # korunur — eski 90/70/50 = ham 1800/1400/1000 = yeni 74.0/71.5/68.2; 1 ondalık
     # çünkü panel skoru 1 ondalığa yuvarlanır).
-    MONITORING_TARGET_SCORE_TIERS = os.getenv(
-        "MONITORING_TARGET_SCORE_TIERS", "74.0:4.0,71.5:2.5,68.2:2.0")
+    MONITORING_TARGET_SCORE_TIERS = os.getenv("MONITORING_TARGET_SCORE_TIERS", "74.0:4.0,71.5:2.5,68.2:2.0")
     # Dinamik hedef sınırları ve adaptif esnetme: sembolün journal'dan öğrenilmiş
     # (get_symbol_target_state) hedefi İKİ YÖNLÜ harmanlanır — MFE'si banttan
     # düşük sembollerde hedef aşağı da çekilir (2026-09-17).
@@ -457,7 +485,12 @@ class Config:
     # 2026-10-18 (kullanıcı kararı): bildirim GÖNDERİLDİKTEN sonra hedef, skor, ufuk, beklenen fiyat ve kalibre
     # isabet DEĞİŞMEZ. Eskiden bekleyen bildirim her taramada yeni hedefle güncelleniyordu (1,15 → 0,7 gibi).
     # 0 = eski davranış (her taramada güncelle).
-    RADAR_NOTIFY_FREEZE_ON_SEND = os.getenv("RADAR_NOTIFY_FREEZE_ON_SEND", "1").strip().lower() not in {"0", "false", "no", "off"}
+    RADAR_NOTIFY_FREEZE_ON_SEND = os.getenv("RADAR_NOTIFY_FREEZE_ON_SEND", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
     # 2026-10-18 MA ŞERİT BUY İZLEYİCİ (kullanıcı isteği; app/ma_buy_tracker.py): aktif sembollerde yeni kapanan mumda
     # "MA şerit BUY" kuralı (grafikteki rozetle aynı) tetiklenince kaydedilir, 15 dk sonra en yüksek yükseliş ölçülür.
     # Yalnız yönetici sayfası içindir (emir/bildirim/karar YOK). 0 = kapalı.
@@ -468,28 +501,48 @@ class Config:
     MA_BUY_TRACKER_ENABLED = os.getenv("MA_BUY_TRACKER_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
     # "active" = symbol_activity_status ACTIVE olanlar (yoksa izlenen semboller); "tracked" = yalnız izlenen semboller.
     MA_BUY_SYMBOL_SCOPE = os.getenv("MA_BUY_SYMBOL_SCOPE", "active").strip().lower() or "active"
-    MA_BUY_TIMEFRAMES = os.getenv("MA_BUY_TIMEFRAMES", "5m,15m,30m,1h,4h").strip() or "5m"   # 2026-10-20 replay: M1 medyan %0,19 < komisyon, kapali; virgüllü: 1m,5m,15m,30m,1h,4h (2026-10-21: H4)
-    MA_BUY_PERIODS = os.getenv("MA_BUY_PERIODS", "7,20,99").strip() or "7,20,99"    # hızlı, orta, yavaş (EMA)
+    MA_BUY_TIMEFRAMES = (
+        os.getenv("MA_BUY_TIMEFRAMES", "5m,15m,30m,1h,4h").strip() or "5m"
+    )  # 2026-10-20 replay: M1 medyan %0,19 < komisyon, kapali; virgüllü: 1m,5m,15m,30m,1h,4h (2026-10-21: H4)
+    MA_BUY_PERIODS = os.getenv("MA_BUY_PERIODS", "7,20,99").strip() or "7,20,99"  # hızlı, orta, yavaş (EMA)
     # 2026-10-18 (canlı hata: SENTTRY M5): grafikteki MA Ribbon varsayılanı SMA; EMA ile hesaplanan sinyal grafikte
     # AŞAĞI kesişen mumda "yukarı kesti" bildirimi üretti. Varsayılan SMA (Ayarlar > MA BUY ile değiştirilebilir).
-    MA_BUY_MA_TYPE = (os.getenv("MA_BUY_MA_TYPE", "sma").strip().lower() or "sma")   # sma | ema — grafikteki MA Ribbon türüyle aynı olmalı
-    MA_BUY_STOCH_MAX = float(os.getenv("MA_BUY_STOCH_MAX", "80") or 80)   # 2. kural: StochRSI K bunun üstündeyse sinyal yok; 100 = kapalı
-    MA_BUY_STOCH_OFF_TIMEFRAMES = os.getenv("MA_BUY_STOCH_OFF_TIMEFRAMES", "1m").strip()   # bu zaman dilimlerinde StochRSI sınırı uygulanmaz
+    MA_BUY_MA_TYPE = (
+        os.getenv("MA_BUY_MA_TYPE", "sma").strip().lower() or "sma"
+    )  # sma | ema — grafikteki MA Ribbon türüyle aynı olmalı
+    MA_BUY_STOCH_MAX = float(
+        os.getenv("MA_BUY_STOCH_MAX", "80") or 80
+    )  # 2. kural: StochRSI K bunun üstündeyse sinyal yok; 100 = kapalı
+    MA_BUY_STOCH_OFF_TIMEFRAMES = os.getenv(
+        "MA_BUY_STOCH_OFF_TIMEFRAMES", "1m"
+    ).strip()  # bu zaman dilimlerinde StochRSI sınırı uygulanmaz
     # 2026-10-21: H4 ÖZEL PROFİLİ. Sinyal (kullanıcı kararı, 2026-10-21 18:30): MA7 MA20'yi yukarı keser → sinyal;
     # MA99 (orta > yavaş) şartı ARANMAZ, gövde/StochRSI eleği YOK, MA türü MA_BUY_MA_TYPE (grafik şeridi).
     # Önceki arama sonucu (SMA 8/34/89, orta×yavaş, gövde ≥ %1; docs/MA_KESISIM_H4_ARAMA_90g_2026-10-21.md) ortam
     # değişkenleriyle geri alınabilir. Paper çıkışı: hedef %10 (MA_BUY_TARGET_PCT 4h), stop %8, en çok 1 gün, iz süren
     # stop 3/1,5, başabaş stop YOK. Kapatmak için MA_BUY_H4_PROFILE_ENABLED=0 (H4 genel kurala + genel paper çıkışına döner).
-    MA_BUY_H4_PROFILE_ENABLED = os.getenv("MA_BUY_H4_PROFILE_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+    MA_BUY_H4_PROFILE_ENABLED = os.getenv("MA_BUY_H4_PROFILE_ENABLED", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
     MA_BUY_H4_PERIODS = os.getenv("MA_BUY_H4_PERIODS", "7,20,99").strip() or "7,20,99"
     MA_BUY_H4_RULES = os.getenv("MA_BUY_H4_RULES", "fast_cross_mid").strip() or "fast_cross_mid"
-    MA_BUY_H4_REQUIRE_MID_ABOVE_SLOW = os.getenv("MA_BUY_H4_REQUIRE_MID_ABOVE_SLOW", "0").strip().lower() in {"1", "true", "yes", "on"}
+    MA_BUY_H4_REQUIRE_MID_ABOVE_SLOW = os.getenv("MA_BUY_H4_REQUIRE_MID_ABOVE_SLOW", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     MA_BUY_H4_MIN_BODY_PCT = float(os.getenv("MA_BUY_H4_MIN_BODY_PCT", "0") or 0.0)
     # 2026-10-21 19:15 (kullanıcı kararı): H4 sinyali için SEMBOL HACİM TABANI — 24 sa TL hacmi bunun altındaki çiftte H4
     # sinyali üretilmez (izleyici: push/paper yok; radar sekmesi: listede yok). Bugünkü 155 kesişimde 1–5M grubu en zayıf
     # zirveyi verdi (ort +%2,75, %5+ payı %9) → taban 5M. Eski MA_BUY_H4_SCAN_MIN_QUOTE_VOLUME adı yedek olarak okunur.
-    MA_BUY_H4_MIN_QUOTE_VOLUME = float(os.getenv("MA_BUY_H4_MIN_QUOTE_VOLUME", os.getenv("MA_BUY_H4_SCAN_MIN_QUOTE_VOLUME", "5000000")) or 5_000_000)
-    MA_BUY_H4_SCAN_TTL_SEC = max(60.0, float(os.getenv("MA_BUY_H4_SCAN_TTL_SEC", "600") or 600))   # önbellek tazeliği
+    MA_BUY_H4_MIN_QUOTE_VOLUME = float(
+        os.getenv("MA_BUY_H4_MIN_QUOTE_VOLUME", os.getenv("MA_BUY_H4_SCAN_MIN_QUOTE_VOLUME", "5000000")) or 5_000_000
+    )
+    MA_BUY_H4_SCAN_TTL_SEC = max(60.0, float(os.getenv("MA_BUY_H4_SCAN_TTL_SEC", "600") or 600))  # önbellek tazeliği
     MA_BUY_H4_STOP_PCT = float(os.getenv("MA_BUY_H4_STOP_PCT", "8.0") or 8.0)
     # 2026-10-21 19:46 (kullanıcı kararı, docs/MA_BUY_H4_REPLAY_7_20_90g_2026-10-21.md B tablosu): tutma 1 gün, iz süren
     # stop %3 tetik / %1,5 mesafe (eğitim +%0,28 / test +%0,33, kazanma %58–59; 3 günlük tutma son ayda −%0,92 idi).
@@ -497,15 +550,22 @@ class Config:
     MA_BUY_H4_TRAILING = os.getenv("MA_BUY_H4_TRAILING", "1").strip().lower() not in {"0", "false", "no", "off"}
     MA_BUY_H4_TRAIL_TRIGGER_PCT = float(os.getenv("MA_BUY_H4_TRAIL_TRIGGER_PCT", "3.0") or 3.0)
     MA_BUY_H4_TRAIL_GAP_PCT = float(os.getenv("MA_BUY_H4_TRAIL_GAP_PCT", "1.5") or 1.5)
-    MA_BUY_LOOKBACK_BARS = max(1, int(os.getenv("MA_BUY_LOOKBACK_BARS", "3") or 3))   # her turda son N kapanmış mum
+    MA_BUY_LOOKBACK_BARS = max(1, int(os.getenv("MA_BUY_LOOKBACK_BARS", "3") or 3))  # her turda son N kapanmış mum
     MA_BUY_SCAN_INTERVAL_SEC = max(10.0, float(os.getenv("MA_BUY_SCAN_INTERVAL_SEC", "30") or 30))
     MA_BUY_RETENTION_DAYS = max(0, int(os.getenv("MA_BUY_RETENTION_DAYS", "120") or 0))  # 0 = silme yok
     # 2026-10-18 (kullanıcı isteği): MA BUY sinyali → push (TF etiketli) + otonom paper (app/ma_buy_notify.py).
     MA_BUY_NOTIFY_ENABLED = os.getenv("MA_BUY_NOTIFY_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
-    MA_BUY_NOTIFY_TIMEFRAMES = os.getenv("MA_BUY_NOTIFY_TIMEFRAMES", "15m,1h,4h").strip()      # M1 kapali (replay 2026-10-20); M5/M30 push'u kaldirildi (2026-10-26, ma_buy_notify.PUSH_DISABLED_TFS); push + paper bu TF'lerde (H4 dahil)
+    MA_BUY_NOTIFY_TIMEFRAMES = os.getenv(
+        "MA_BUY_NOTIFY_TIMEFRAMES", "15m,1h,4h"
+    ).strip()  # M1 kapali (replay 2026-10-20); M5/M30 push'u kaldirildi (2026-10-26, ma_buy_notify.PUSH_DISABLED_TFS); push + paper bu TF'lerde (H4 dahil)
     # 2026-10-26 (kullanıcı isteği): her sembol için günde (Europe/Istanbul) EN FAZLA 1 push; tüm taramalar için
     # geçerli (alerting.deliver_web_push kapısı). Kapatılırsa eski davranış: her push gider, başlıkta #N sayacı.
-    PUSH_ONE_PER_SYMBOL_PER_DAY = os.getenv("PUSH_ONE_PER_SYMBOL_PER_DAY", "true").strip().lower() not in {"0", "false", "no", "off"}
+    PUSH_ONE_PER_SYMBOL_PER_DAY = os.getenv("PUSH_ONE_PER_SYMBOL_PER_DAY", "true").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
     # 2026-11-25 (kullanıcı): N7 saatlik taraması SİSTEMDEN KALDIRILDI.
     # Varsayılan KAPALI; döngü hiç başlamaz, push/otonom paper üretmez.
     # (Açmak için N7_HOURLY_ENABLED=1.)
@@ -513,30 +573,62 @@ class Config:
     N7_PUSH_MIN_SCORE = float(os.getenv("N7_PUSH_MIN_SCORE", "10") or 10)
     N7_PUSH_TOP = max(1, int(os.getenv("N7_PUSH_TOP", "2") or 2))
     # 2026-10-28: N7 push'u da radar/MA ile aynı teslim düzeninde → push GİTTİYSE otonom paper açılır.
-    N7_AUTO_PAPER_ENABLED = os.getenv("N7_AUTO_PAPER_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}  # 2026-11-25: N7 kaldırıldı
-    MA_BUY_NOTIFY_COOLDOWN_MIN = max(0.0, float(os.getenv("MA_BUY_NOTIFY_COOLDOWN_MIN", "15") or 0))  # sembol başına (TF'ler ortak)
-    MA_BUY_NOTIFY_MAX_AGE_SEC = max(10.0, float(os.getenv("MA_BUY_NOTIFY_MAX_AGE_SEC", "90") or 90))  # mum kapanışından bu kadar sonra bayat
-    MA_BUY_AUTO_PAPER_ENABLED = os.getenv("MA_BUY_AUTO_PAPER_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
-    MA_BUY_TARGET_PCT = os.getenv("MA_BUY_TARGET_PCT", "1m:1.0,5m:1.5,15m:2.0,30m:2.5,1h:3.0,4h:10.0").strip()  # TF:hedef% (paper TP); 30m/1h başlangıç değeri, replay raporuna göre ayarlanır
-    RADAR_TARGET_MODE = (os.getenv("RADAR_TARGET_MODE", "measured").strip().lower() or "measured")
+    N7_AUTO_PAPER_ENABLED = os.getenv("N7_AUTO_PAPER_ENABLED", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }  # 2026-11-25: N7 kaldırıldı
+    MA_BUY_NOTIFY_COOLDOWN_MIN = max(
+        0.0, float(os.getenv("MA_BUY_NOTIFY_COOLDOWN_MIN", "15") or 0)
+    )  # sembol başına (TF'ler ortak)
+    MA_BUY_NOTIFY_MAX_AGE_SEC = max(
+        10.0, float(os.getenv("MA_BUY_NOTIFY_MAX_AGE_SEC", "90") or 90)
+    )  # mum kapanışından bu kadar sonra bayat
+    MA_BUY_AUTO_PAPER_ENABLED = os.getenv("MA_BUY_AUTO_PAPER_ENABLED", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+    MA_BUY_TARGET_PCT = os.getenv(
+        "MA_BUY_TARGET_PCT", "1m:1.0,5m:1.5,15m:2.0,30m:2.5,1h:3.0,4h:10.0"
+    ).strip()  # TF:hedef% (paper TP); 30m/1h başlangıç değeri, replay raporuna göre ayarlanır
+    RADAR_TARGET_MODE = os.getenv("RADAR_TARGET_MODE", "measured").strip().lower() or "measured"
     # a,b,c,d (sırayla: sabit, ATR üssü, skor katsayısı, ufuk üssü); nominal %30 isabet.
     RADAR_TARGET_MEASURED_COEFS = os.getenv("RADAR_TARGET_MEASURED_COEFS", "0.27,0.71,0.06,0.51").strip()
     # Ölçülmüş modda hedef tabanı 0,5'e kadar iner; eski `min_target_pct` ayarı ve R/R kapısı (hedef < %0,9)
     # zincir hedeflerine (≥%1,5) göre kurulmuştu → açıkken ölçülmüş modda bu İKİ kapı uygulanmaz
     # (aksi halde bildirimlerin yarısı sessizce düşerdi). 0 = kapılar ölçülmüş hedefe de uygulanır.
     RADAR_TARGET_MEASURED_SKIP_TARGET_GATES = os.getenv(
-        "RADAR_TARGET_MEASURED_SKIP_TARGET_GATES", "1").strip().lower() not in {"0", "false", "no", "off"}
+        "RADAR_TARGET_MEASURED_SKIP_TARGET_GATES", "1"
+    ).strip().lower() not in {"0", "false", "no", "off"}
     # ML hedef karışımı (p ≥ ML_TARGET_MIN_PROB): hedefi düşürüp isabeti %12 → %23'e çıkarıyor ama net fark ≈0;
     # "olasılık hedefi etkilemez" denmesine rağmen etkiliyordu. 0 = karışım kapalı (yalnız "chain" modunu etkiler).
-    RADAR_TARGET_ML_BLEND_ENABLED = os.getenv("RADAR_TARGET_ML_BLEND_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+    RADAR_TARGET_ML_BLEND_ENABLED = os.getenv("RADAR_TARGET_ML_BLEND_ENABLED", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     # Birleşik (füzyon) yol: sabit 4,0 (ya da 1,5) hedef yerine velocity ile AYNI dinamik zincir (ATR + ufuk + skor).
-    RADAR_FUSION_TARGET_DYNAMIC = os.getenv("RADAR_FUSION_TARGET_DYNAMIC", "1").strip().lower() not in {"0", "false", "no", "off"}
+    RADAR_FUSION_TARGET_DYNAMIC = os.getenv("RADAR_FUSION_TARGET_DYNAMIC", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
     # Ham ML % bildirim başlığında/mesajında GÖSTERİLMEZ (ECE 0,22–0,37, kalibre değil); `ml_hit_probability`
     # DB/payload'da ölçüm için kalır. 1 = eski "| ML %xx" eki.
-    RADAR_NOTIFY_SHOW_ML_PROB = os.getenv("RADAR_NOTIFY_SHOW_ML_PROB", "0").strip().lower() in {"1", "true", "yes", "on"}
+    RADAR_NOTIFY_SHOW_ML_PROB = os.getenv("RADAR_NOTIFY_SHOW_ML_PROB", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     # Kalibre isabet yüzdesi: σ(b0 + b1·ln ATR% + b2·ln(hedef/ATR) + b3·[ufuk≥15]) (SKOR_DENETIMI §6.1, SL %5 rejimi,
     # DB R2a+R2b 10-08..10-17; HAFTALIK yeniden uydurulmalı). "off" → alan None.
-    RADAR_HIT_PROB_MODEL = (os.getenv("RADAR_HIT_PROB_MODEL", "logistic").strip().lower() or "logistic")
+    RADAR_HIT_PROB_MODEL = os.getenv("RADAR_HIT_PROB_MODEL", "logistic").strip().lower() or "logistic"
     RADAR_HIT_PROB_COEFS = os.getenv("RADAR_HIT_PROB_COEFS", "1.106,-0.675,-1.402,0.059").strip()
     # Mikro-yapı sıralama çarpanları (kapı değil, yalnızca aday sıralaması).
     # 2026-09-05 journal analizi (n≈52k evaluated): whale dağıtım/mixed sinyalli
@@ -648,8 +740,7 @@ class Config:
     # Kanıt: short_squeeze n=9166 hit %0.1 lift 0.01; snapback n=347 lift 0.00.
     # `fusion` (n=35, lift 0.00 ama GA geniş) BİLEREK dahil değil. Velocity /
     # jump / macd_mtf da taşıyan aday BLOKLANMAZ. Boş değer = kara liste kapalı.
-    RADAR_DISABLED_SOURCE_FAMILIES = os.getenv(
-        "RADAR_DISABLED_SOURCE_FAMILIES", "short_squeeze,snapback").strip()
+    RADAR_DISABLED_SOURCE_FAMILIES = os.getenv("RADAR_DISABLED_SOURCE_FAMILIES", "short_squeeze,snapback").strip()
     # (1b) Kaynak VETOsu (VARLIK tabanlı). `RADAR_DISABLED_SOURCE_FAMILIES` "TÜM
     # etiketler kara listedeyse" bloğu olduğu için `short_squeeze + velocity`
     # kombinasyonu velocity sayesinde GEÇİYORDU — üretimde bu tam olarak en kötü
@@ -657,8 +748,7 @@ class Config:
     # (180 gün, scripts/scan_engine_scorecard.py). Veto VARLIK tabanlıdır: etiket
     # kümesinde veto ailesinden BİRİ varse aday düşer. Boş değer = veto kapalı
     # (geri alma: RADAR_VETO_SOURCE_FAMILIES="").
-    RADAR_VETO_SOURCE_FAMILIES = os.getenv(
-        "RADAR_VETO_SOURCE_FAMILIES", "short_squeeze").strip()
+    RADAR_VETO_SOURCE_FAMILIES = os.getenv("RADAR_VETO_SOURCE_FAMILIES", "short_squeeze").strip()
     # (2) Liste SKOR TABANI. Alan: journal `unified_candidate_outcomes.scan_score`
     # = `unified_scan._combined_quality_score` KALİTE puanı (0-99; panel 0-100
     # DEĞİL). Ölçüm: scan_score < 70 → lift 0.21; 85+ → lift 3.5-4.4.
@@ -668,14 +758,12 @@ class Config:
     # satırlarından (n=9166, ufuk 0) geliyor; 7 günlük bildirim ölçümünde tek kaynaklı
     # velocity (kalite tavanı ~66) en iyi aile (hit60 %42.5). Kara liste devreye
     # girdikten 14 gün sonra lift yeniden ölçülmeden taban açılmaz (DENEY_KAYDI).
-    RADAR_LIST_MIN_SCAN_SCORE = max(0.0, float(
-        os.getenv("RADAR_LIST_MIN_SCAN_SCORE", "").strip() or "0.0"))
+    RADAR_LIST_MIN_SCAN_SCORE = max(0.0, float(os.getenv("RADAR_LIST_MIN_SCAN_SCORE", "").strip() or "0.0"))
     # (3) jump+velocity UYUM BONUSU: kaynaklar HEM `jump` HEM `velocity` içeriyorsa
     # kalite puanına eklenir (tavan 99 korunur). Replay'de tek pozitif alt küme
     # (n≈190, isabet ~%65, ort. net +0.13) — HİPOTEZ düzeyi, n küçük → varsayılan
     # 0.0 (KAPALI). Açmak için ör. 8.0.
-    RADAR_JUMP_VELOCITY_BONUS = max(0.0, float(
-        os.getenv("RADAR_JUMP_VELOCITY_BONUS", "").strip() or "0"))
+    RADAR_JUMP_VELOCITY_BONUS = max(0.0, float(os.getenv("RADAR_JUMP_VELOCITY_BONUS", "").strip() or "0"))
     # ------------------------------------------------------------------
     # 2026-10-16 (sinyal politikası): BİLDİRİM POLİTİKASI — ortak lavabo
     # (`database.save_monitoring_notifications` → `app/notification_policy.py`).
@@ -683,35 +771,52 @@ class Config:
     # %53,6; unified %32,8 (skor>=95 %54,4 / 85-95 %36,7); notr %41,1 (eşleşen şans
     # %45,9'un altı); llm_ikinci_goz %22,1; v_donusu %19,0 (n=21). Kayıt: DENEY_KAYDI.
     # ÇAĞRI ANINDA okunur. Bloklanan kayıt DB'ye yazılmaz (log + sayaç).
-    RADAR_NOTIFY_POLICY_ENABLED = os.getenv("RADAR_NOTIFY_POLICY_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
-    RADAR_NOTIFY_DISABLED_MODES = os.getenv(
-        "RADAR_NOTIFY_DISABLED_MODES", "notr,v_donusu,llm_ikinci_goz").strip()
+    RADAR_NOTIFY_POLICY_ENABLED = os.getenv("RADAR_NOTIFY_POLICY_ENABLED", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+    RADAR_NOTIFY_DISABLED_MODES = os.getenv("RADAR_NOTIFY_DISABLED_MODES", "notr,v_donusu,llm_ikinci_goz").strip()
     # unified yalnız panel skoru (<=100) bu tabanın üstündeyse; 0 = taban kapalı.
-    RADAR_NOTIFY_UNIFIED_MIN_SCORE = max(0.0, float(
-        os.getenv("RADAR_NOTIFY_UNIFIED_MIN_SCORE", "").strip() or "95.0"))
+    RADAR_NOTIFY_UNIFIED_MIN_SCORE = max(0.0, float(os.getenv("RADAR_NOTIFY_UNIFIED_MIN_SCORE", "").strip() or "95.0"))
     # 2026-10-17 (docs/TEYIT_UNSURLARI_ANALIZI_2026-10-17.md, kullanıcı kararı): TEYİT KURALI —
     # push yalnız en az `RADAR_NOTIFY_MIN_SOURCES` FARKLI kaynak teyidi varsa, kaynaklardan biri
     # `RADAR_NOTIFY_REQUIRED_SOURCE` ise (Hız = velocity) ve mod `RADAR_NOTIFY_CONFIRM_EXCLUDED_MODES`
     # içinde değilse gider. 17.09–09.10'da seçildi, 10.10–17.10'da dokunulmadan: isabet %33,3 (≥2 kaynak
     # %17,9; tümü %13,6), günde ~10 bildirim (tümü ~64). Maliyet sonrası net hâlâ negatif (−0,40):
     # bu bir YANLIŞ ALARM azaltmasıdır, kâr sinyali değil. 0 = kapalı.
-    RADAR_NOTIFY_CONFIRM_RULE_ENABLED = os.getenv("RADAR_NOTIFY_CONFIRM_RULE_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+    RADAR_NOTIFY_CONFIRM_RULE_ENABLED = os.getenv("RADAR_NOTIFY_CONFIRM_RULE_ENABLED", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
     RADAR_NOTIFY_MIN_SOURCES = max(1, int(os.getenv("RADAR_NOTIFY_MIN_SOURCES", "2") or 2))
     RADAR_NOTIFY_REQUIRED_SOURCE = os.getenv("RADAR_NOTIFY_REQUIRED_SOURCE", "velocity").strip().lower()
     RADAR_NOTIFY_CONFIRM_EXCLUDED_MODES = os.getenv("RADAR_NOTIFY_CONFIRM_EXCLUDED_MODES", "unified").strip()
     # GÖLGE KURAL (kayıt, karar DEĞİL): "≥2 kaynak ∧ mod = trend_devam" — 7 günde net −0,02 ama tek hafta,
     # n=50; önceki haftalar −0,41…−0,55. Uyan her aday `notification_shadow` tablosuna canlı kararla
     # birlikte yazılır; 2–3 hafta sonra `scripts/confirm_elems_study.py` ile ölçülür. 0 = kayıt yok.
-    RADAR_NOTIFY_SHADOW_RULE_ENABLED = os.getenv("RADAR_NOTIFY_SHADOW_RULE_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+    RADAR_NOTIFY_SHADOW_RULE_ENABLED = os.getenv("RADAR_NOTIFY_SHADOW_RULE_ENABLED", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
     # 2026-10-18 İKİNCİ KADEME (kullanıcı kararı): teyit kuralına takılan TEK kaynaklı Hız (velocity)
     # bildirimi, skoru bu tabanın üstündeyse yine push edilir; başlık "TEK KAYNAK · " ile başlar.
     # 30 günlük yerel ölçüm: yalnız-velocity trend_devam skor ≥ 90 → hedef %28,9 / stop %26,7 (n=135),
     # ≥2 kaynaklı geçen sınıf %29,0 / %37,7; skor 80–90 → hedef %16,7 (n=78). 0 = kapalı.
-    RADAR_NOTIFY_SINGLE_SOURCE_MIN_SCORE = max(0.0, float(os.getenv("RADAR_NOTIFY_SINGLE_SOURCE_MIN_SCORE", "").strip() or "85"))
+    RADAR_NOTIFY_SINGLE_SOURCE_MIN_SCORE = max(
+        0.0, float(os.getenv("RADAR_NOTIFY_SINGLE_SOURCE_MIN_SCORE", "").strip() or "85")
+    )
     # 2026-10-18 SESSİZLİK NABZI (kullanıcı kararı): bu kadar dakika hiç push gitmediyse, son taramanın
     # politikaya (yalnız teyit nedeniyle) takılan en yüksek skorlu adayı "TEYİTSİZ · " başlığıyla push
     # edilir. Sessiz saatte ve boot grace'te çalışmaz; unified / kapalı modlar aday olmaz. 0 = kapalı.
-    RADAR_NOTIFY_HEARTBEAT_MINUTES = max(0, int(os.getenv("RADAR_NOTIFY_HEARTBEAT_MINUTES", "").strip() or "15"))  # 2026-10-18: 30 → 15 (kullanıcı)
+    RADAR_NOTIFY_HEARTBEAT_MINUTES = max(
+        0, int(os.getenv("RADAR_NOTIFY_HEARTBEAT_MINUTES", "").strip() or "15")
+    )  # 2026-10-18: 30 → 15 (kullanıcı)
     # ------------------------------------------------------------------
     # KOMBİNE PAPER PORTFÖY (2026-10-11 kullanıcı kararı) — WhatsApp'a gönderilen
     # kombine liste adayları AYRI bir 5.000 TL sanal portföyde OTONOM paper
@@ -724,10 +829,9 @@ class Config:
     #   * Kâra geçince trailing mantığıyla MAKSİMUM kâr alınmaya çalışılır.
     # ------------------------------------------------------------------
     COMBINED_PAPER_ENABLED = os.getenv("COMBINED_PAPER_ENABLED", "true").lower() == "true"
-    COMBINED_PAPER_INITIAL_BALANCE_TRY = float(
-        os.getenv("COMBINED_PAPER_INITIAL_BALANCE_TRY", "5000.0"))
+    COMBINED_PAPER_INITIAL_BALANCE_TRY = float(os.getenv("COMBINED_PAPER_INITIAL_BALANCE_TRY", "5000.0"))
     COMBINED_PAPER_POSITION_PCT = float(os.getenv("COMBINED_PAPER_POSITION_PCT", "10.0"))  # serbest bakiyenin %'si
-    COMBINED_PAPER_MAX_OPEN = max(0, int(os.getenv("COMBINED_PAPER_MAX_OPEN", "5")))       # 0 = sınırsız
+    COMBINED_PAPER_MAX_OPEN = max(0, int(os.getenv("COMBINED_PAPER_MAX_OPEN", "5")))  # 0 = sınırsız
     # Trailing: kâr bu eşiği geçince kâr kilidi + trailing devreye girer.
     # 2026-10-11 GERİ BİLDİRİM DÜZELTMESİ: %0.4 tetik + %0.3 boşluk ÇOK SIKIYDI —
     # TRY coinlerinin gürültüsünde fiyat tepeden %0.3 geri çekilince anında
@@ -738,15 +842,19 @@ class Config:
     # 2026-11-25 (kullanıcı: "Kombine Paper'ı tamamen kaldır"): arka plan
     # izleyicisi ve liste-gönderim kancası KAPALI. Paneller silindi; bu anahtar
     # kapalıyken yeni kombine paper işlemi AÇILMAZ ve yönetim döngüsü başlamaz.
-    COMBINED_PAPER_ENABLED = (os.getenv("COMBINED_PAPER_ENABLED", "0") or "0").strip().lower() in {"1", "true", "yes", "on"}
+    COMBINED_PAPER_ENABLED = (os.getenv("COMBINED_PAPER_ENABLED", "0") or "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     COMBINED_PAPER_TRAIL_TRIGGER_PCT = float(os.getenv("COMBINED_PAPER_TRAIL_TRIGGER_PCT", "2.0"))
     COMBINED_PAPER_TRAIL_GAP_PCT = float(os.getenv("COMBINED_PAPER_TRAIL_GAP_PCT", "1.0"))
     # Trailing aktifken SABİT TP KALDIRILIR (kullanıcı kararı 2026-10-12): aksi
     # halde kazanan pozisyon TP'ye (ör. %4) takılıp erken kapanır; oysa sembol
     # %20 yükselebilir. Trailing devreye girince çıkış tamamen kâr kilidi/trailing
     # ile yönetilir (trend sürdükçe taşır).
-    COMBINED_PAPER_TP_CANCEL_ON_TRAIL = os.getenv(
-        "COMBINED_PAPER_TP_CANCEL_ON_TRAIL", "true").lower() == "true"
+    COMBINED_PAPER_TP_CANCEL_ON_TRAIL = os.getenv("COMBINED_PAPER_TP_CANCEL_ON_TRAIL", "true").lower() == "true"
     COMBINED_PAPER_MAX_HOLD_MIN = float(os.getenv("COMBINED_PAPER_MAX_HOLD_MIN", "120"))
     # KÂRSIZ KAPANIŞ (kullanıcı kararı 2026-10-12): pozisyon bu süre içinde
     # KÂRA GEÇMEDİYSE otomatik kapat (ölü sermaye / fırsat maliyeti). Kâra
@@ -837,8 +945,7 @@ class Config:
     # Varsayılan burada TEKRAR YAZILMAZ: `AUTO_PAPER_SL_PCT` env'i (yoksa 5.0,
     # aşağıdaki `AUTO_PAPER_SL_PCT_DEFAULT` ile aynı) okunur — iki sabit
     # tanımdan bağımsız olarak hizalı kalır.
-    MONITORING_RR_SL_PCT = float(os.getenv(
-        "MONITORING_RR_SL_PCT", os.getenv("AUTO_PAPER_SL_PCT", "5.0")))
+    MONITORING_RR_SL_PCT = float(os.getenv("MONITORING_RR_SL_PCT", os.getenv("AUTO_PAPER_SL_PCT", "5.0")))
 
     # ---------------------------------------------------------------------
     # YÜKSELİŞ SİNYALLERİ (R1, 2026-09-14): MACD MONITOR'ün kanıtlanmış
@@ -918,7 +1025,8 @@ class Config:
     # B1-B4 merdiveniyle kapanır. Kapalıysa eski doğrudan `analyzer.open_position`
     # yolu aynen çalışır (davranış değişikliği YOK).
     RADAR_ROUTE_VELOCITY_AUTO_THROUGH_AUTO_PAPER = (
-        os.getenv("RADAR_ROUTE_VELOCITY_AUTO_THROUGH_AUTO_PAPER", "false").lower() == "true")
+        os.getenv("RADAR_ROUTE_VELOCITY_AUTO_THROUGH_AUTO_PAPER", "false").lower() == "true"
+    )
 
     # ---------------------------------------------------------------------
     # BİRLEŞİK SİNYAL MOTORU (2026-09-17) — app/unified_signals.py
@@ -1025,8 +1133,18 @@ class Config:
     SUPER_SCAN_PUSH_ENABLED = os.getenv("SUPER_SCAN_PUSH_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
     # 2026-11-25 (kullanıcı): Sinyal İzleme artık YALNIZ süper tarama
     # işlemlerini raporlar (notification_key LIKE 'super:%'). Kapatmak için 0.
-    SIGNAL_INSIGHTS_SUPER_ONLY = os.getenv("SIGNAL_INSIGHTS_SUPER_ONLY", "1").strip().lower() not in {"0", "false", "no", "off"}
-    AUTO_PAPER_BLOCK_ON_REGIME_BADGE = os.getenv("AUTO_PAPER_BLOCK_ON_REGIME_BADGE", "0").strip().lower() in {"1", "true", "yes", "on"}
+    SIGNAL_INSIGHTS_SUPER_ONLY = os.getenv("SIGNAL_INSIGHTS_SUPER_ONLY", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+    AUTO_PAPER_BLOCK_ON_REGIME_BADGE = os.getenv("AUTO_PAPER_BLOCK_ON_REGIME_BADGE", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     # 2026-10-17 (aynı ölçüm, tablo 2/2b): kalkan kapalıyken MFI≥90/RSI≥80 ile elenen trend_devam
     # adayları geçenlerle aynı isabette (hit60 %19,0 vs %19,8, MAE daha küçük) → "penalty": eleme
     # yerine skor çarpanı (ceza) — yalnız trend_devam ve rejim kalkanı KAPALIYKEN; kalkan açıkken
@@ -1146,18 +1264,24 @@ class Config:
     SYMBOL_ACTIVITY_REFRESH_SEC = max(60, int(os.getenv("SYMBOL_ACTIVITY_REFRESH_SEC", "3600")))
     SYMBOL_ACTIVITY_MIN_QUOTE_VOLUME_TRY = float(os.getenv("SYMBOL_ACTIVITY_MIN_QUOTE_VOLUME_TRY", "1000000"))
     SYMBOL_ACTIVITY_VOLUME_ONLY = os.getenv("SYMBOL_ACTIVITY_VOLUME_ONLY", "false").lower() == "true"
-    SYMBOL_ACTIVITY_MIN_RANGE_15M_PCT = float(os.getenv(
-        "SYMBOL_ACTIVITY_MIN_RANGE_15M_PCT",
-        os.getenv("SYMBOL_ACTIVITY_MIN_RANGE_30M_PCT", "0.05"),
-    ))
+    SYMBOL_ACTIVITY_MIN_RANGE_15M_PCT = float(
+        os.getenv(
+            "SYMBOL_ACTIVITY_MIN_RANGE_15M_PCT",
+            os.getenv("SYMBOL_ACTIVITY_MIN_RANGE_30M_PCT", "0.05"),
+        )
+    )
     SYMBOL_ACTIVITY_MIN_ATR_PCT = float(os.getenv("SYMBOL_ACTIVITY_MIN_ATR_PCT", "0.0012"))
     SYMBOL_ACTIVITY_MIN_VOLUME_RATIO = float(os.getenv("SYMBOL_ACTIVITY_MIN_VOLUME_RATIO", "0.50"))
     # A candle with high == low did not move during its whole minute. A dense
     # cluster of completed M1 candles blocks new paper entries only.
-    SYMBOL_ACTIVITY_M1_FLAT_FILTER_ENABLED = os.getenv("SYMBOL_ACTIVITY_M1_FLAT_FILTER_ENABLED", "false").lower() == "true"
+    SYMBOL_ACTIVITY_M1_FLAT_FILTER_ENABLED = (
+        os.getenv("SYMBOL_ACTIVITY_M1_FLAT_FILTER_ENABLED", "false").lower() == "true"
+    )
     SYMBOL_ACTIVITY_M1_FLAT_MAX_RANGE_PCT = max(0.0, float(os.getenv("SYMBOL_ACTIVITY_M1_FLAT_MAX_RANGE_PCT", "0")))
     SYMBOL_ACTIVITY_M1_FLAT_5M_MAX_COUNT = max(1, min(5, int(os.getenv("SYMBOL_ACTIVITY_M1_FLAT_5M_MAX_COUNT", "4"))))
-    SYMBOL_ACTIVITY_M1_FLAT_30M_MAX_COUNT = max(1, min(30, int(os.getenv("SYMBOL_ACTIVITY_M1_FLAT_30M_MAX_COUNT", "18"))))
+    SYMBOL_ACTIVITY_M1_FLAT_30M_MAX_COUNT = max(
+        1, min(30, int(os.getenv("SYMBOL_ACTIVITY_M1_FLAT_30M_MAX_COUNT", "18")))
+    )
     # Pasife düşen sembolde açık paper pozisyon varsa PnL'den bağımsız kapat
     # (backtest --passive-direct-exit'in canlı karşılığı). Pasif sembolde giriş
     # filtresi yeni pozisyon açmayı zaten engeller; aksi halde pozisyon fiyatsız askıda kalır.
@@ -1205,12 +1329,10 @@ class Config:
     # Sorgu embedding'i deterministik: aynı sorgu tekrar sorulursa ağ çağrısı yok.
     LLM_EMBED_CACHE_TTL_SEC = max(0.0, float(os.getenv("LLM_EMBED_CACHE_TTL_SEC", "900")))
     LLM_EMBED_CACHE_MAX = max(8, int(os.getenv("LLM_EMBED_CACHE_MAX", "128")))
-    
+
     HARD_STOP_LOSS_PCT = 0.012
     COOLDOWN_BARS = 2
-    VELOCITY_REENTRY_COOLDOWN_BARS = max(
-        0, int(os.getenv("VELOCITY_REENTRY_COOLDOWN_BARS", "1"))
-    )
+    VELOCITY_REENTRY_COOLDOWN_BARS = max(0, int(os.getenv("VELOCITY_REENTRY_COOLDOWN_BARS", "1")))
     # Time-decay spot take-profit: accept the first cost-covered exit as the
     # position ages. Single stage by design; the multi-stage decay and the
     # legacy TAKE_PROFIT_PCT / TRAILING_* knobs were dead configuration and
@@ -1350,8 +1472,12 @@ class Config:
     AUTO_PAPER_VOL_SIZE_REF_SL_PCT = float(os.getenv("AUTO_PAPER_VOL_SIZE_REF_SL_PCT", "1.8"))
     # 2026-11-25: küme freni — aynı pencerede en fazla N otonom giriş.
     AUTO_PAPER_CLUSTER_WINDOW_MIN = float(os.getenv("AUTO_PAPER_CLUSTER_WINDOW_MIN", "5"))
-    AUTO_PAPER_CLUSTER_MAX_ENTRIES = int(os.getenv("AUTO_PAPER_CLUSTER_MAX_ENTRIES", "2"))  # 2026-11-25: 15m ATR tabanı için 2.8→3.2
-    AUTO_PAPER_DEFAULT_TARGET_PCT = float(os.getenv("AUTO_PAPER_DEFAULT_TARGET_PCT", "1.5"))  # Eski varsayılan 2.0 → 1.5 (2026-09-17, Erkan kararı: radar/velocity bildirimlerinin hedefi MFE tavanına otursun; replay geometrisi + canlı 50 işlem verisi).
+    AUTO_PAPER_CLUSTER_MAX_ENTRIES = int(
+        os.getenv("AUTO_PAPER_CLUSTER_MAX_ENTRIES", "2")
+    )  # 2026-11-25: 15m ATR tabanı için 2.8→3.2
+    AUTO_PAPER_DEFAULT_TARGET_PCT = float(
+        os.getenv("AUTO_PAPER_DEFAULT_TARGET_PCT", "1.5")
+    )  # Eski varsayılan 2.0 → 1.5 (2026-09-17, Erkan kararı: radar/velocity bildirimlerinin hedefi MFE tavanına otursun; replay geometrisi + canlı 50 işlem verisi).
     AUTO_PAPER_MIN_ORDER_TRY = float(os.getenv("AUTO_PAPER_MIN_ORDER_TRY", "50.0"))
     # Hedef tavanı (2026-10-07): bildirimin kendi `target_pct`'i bu değeri aşarsa
     # TP buraya çekilir. NEDEN VAR: `AUTO_PAPER_DEFAULT_TARGET_PCT` yalnızca
@@ -1513,8 +1639,12 @@ class Config:
     # o deney ATR≥1.0 ile önceden daraltılmış evrende ve 1m bar replay'inde
     # yapıldı (bar içi ticker gürültüsü yok). Kullanıcı kararı: canlıda ATR M15
     # tabanlı yönetim. Kapatmak için AUTO_PAPER_TRAIL_ATR_ENABLED=0.
-    AUTO_PAPER_TRAIL_ATR_ENABLED = os.getenv(
-        "AUTO_PAPER_TRAIL_ATR_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
+    AUTO_PAPER_TRAIL_ATR_ENABLED = os.getenv("AUTO_PAPER_TRAIL_ATR_ENABLED", "1").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     AUTO_PAPER_TRAIL_ATR_TRIGGER_MULT = float(os.getenv("AUTO_PAPER_TRAIL_ATR_TRIGGER_MULT", "1.0"))
     # 2026-11-30 (GERİYE DÖNÜK ÖLÇÜM): gap çarpanı 0,5 → **0,35**, üst sınır
     # 1,5 → **1,0**. Kanıt: `trailing_stop` ile kapanan 756 işlem ort. tepe
@@ -1586,6 +1716,10 @@ class Config:
     # ölçülmüş eşiği daha yüksekse o kullanılır.
     EXIT_SIGNAL_MIN_RETREAT_PCT = env_num("EXIT_SIGNAL_MIN_RETREAT_PCT", 1.2)
     EXIT_SIGNAL_PERSIST = int(os.getenv("EXIT_SIGNAL_PERSIST", "2"))
+    # 2026-12-02: ısrar ölçümü 15 sn'lik turla yapıldı (2 tur = 30 sn). Döngü
+    # 5 sn'ye inince 2 tur = 10 sn oldu → filtre sessizce gevşedi. Artık tetik en
+    # az bu kadar SÜRMEDEN CIK verilmez (yerel live_exit_check.py ile aynı ad).
+    EXIT_SIGNAL_PERSIST_SEC = env_num("EXIT_SIGNAL_PERSIST_SEC", 30.0)
     # Kararın doğruluğunu ölçmek için kaç dakika sonraki fiyat takip edilir.
     EXIT_SIGNAL_FOLLOWUP_MIN = float(os.getenv("EXIT_SIGNAL_FOLLOWUP_MIN", "15"))
     # Trailing/breakeven kapanışı sonrası aynı bildirimle yeniden açılış
@@ -1593,7 +1727,9 @@ class Config:
     # eğilimi varsa). 2026-09-29 kârlılık analizi: koruma kapanışı sonrası
     # hemen yeniden açma 9 işlemde +79.40 TRY kârı geri vermişti — varsayılan
     # KAPALI; false ile kapatılabilir (zaten kapalı), true ile açılabilir.
-    AUTO_PAPER_REOPEN_AFTER_PROTECT_CLOSE = os.getenv("AUTO_PAPER_REOPEN_AFTER_PROTECT_CLOSE", "false").lower() == "true"
+    AUTO_PAPER_REOPEN_AFTER_PROTECT_CLOSE = (
+        os.getenv("AUTO_PAPER_REOPEN_AFTER_PROTECT_CLOSE", "false").lower() == "true"
+    )
     # 2026-09-29 kârlılık koruması: kârlı kapanış (TP/trailing/breakeven veya
     # pozitif PnL) sonrası aynı sembole 15 dakika yeni pozisyon açılmaz.
     # Kâr realizasyonunun hemen ardından tepeden yeniden girip kârı geri
@@ -1829,8 +1965,11 @@ class Config:
         """
         if not cls._cfg_attr("PAPER_TP_MAKER_FILL", False):
             return cls.round_trip_cost()
-        return (cls.effective_commission_pct() + cls.effective_maker_commission_pct()
-                + float(cls._cfg_attr("ESTIMATED_SLIPPAGE_PCT", 0.00025)))
+        return (
+            cls.effective_commission_pct()
+            + cls.effective_maker_commission_pct()
+            + float(cls._cfg_attr("ESTIMATED_SLIPPAGE_PCT", 0.00025))
+        )
 
     @classmethod
     def _cfg_attr(cls, name: str, default=None):
@@ -1895,8 +2034,8 @@ class Config:
         value = float(order_value or cls.DEFAULT_ORDER_TRY)
         if value <= 0:
             return cls.round_trip_cost()
-        return (cls.round_trip_cost()
-                + cls.MIN_EXPECTED_NET_PNL_TRY / value)
+        return cls.round_trip_cost() + cls.MIN_EXPECTED_NET_PNL_TRY / value
+
 
 config = Config()
 
@@ -1913,8 +2052,7 @@ _PLACEHOLDER_SECRETS = {
 _session_secret = _env_secret("SCALPER_SESSION_SECRET", "").strip()
 if _session_secret and _session_secret in _PLACEHOLDER_SECRETS:
     raise RuntimeError(
-        "SCALPER_SESSION_SECRET placeholder değeriyle başlatılamaz; "
-        "en az 32 rastgele bayt üretip .env dosyasına yazın."
+        "SCALPER_SESSION_SECRET placeholder değeriyle başlatılamaz; en az 32 rastgele bayt üretip .env dosyasına yazın."
     )
 if _session_secret and len(_session_secret) < 32:
     print("[config] UYARI: SCALPER_SESSION_SECRET 32 karakterden kısa; güçlü bir secret üretin.")
@@ -1936,11 +2074,11 @@ def admin_password_policy_message(password: str) -> str | None:
     """
     if not password:
         return None
-    if (len(password) < 10
-            or password.isdigit()
-            or password.lower() in _WEAK_ADMIN_PASSWORDS):
-        return ("SCALPER_ADMIN_PASSWORD zayıf/öngörülebilir: en az 10 karakter, "
-                "harf+rakam karışımı ve yaygın sözlük değeri dışında olmalı.")
+    if len(password) < 10 or password.isdigit() or password.lower() in _WEAK_ADMIN_PASSWORDS:
+        return (
+            "SCALPER_ADMIN_PASSWORD zayıf/öngörülebilir: en az 10 karakter, "
+            "harf+rakam karışımı ve yaygın sözlük değeri dışında olmalı."
+        )
     return None
 
 
@@ -1965,8 +2103,10 @@ def enforce_admin_password_policy(password: str, *, production: bool) -> None:
                 "[config] ÇÖZÜM: Coolify panelden güçlü bir SCALPER_ADMIN_PASSWORD "
                 "tanımlayın (>=10 karakter, harf+rakam); değeri loglamayın."
             )
-        print("[config] UYARI: SCALPER_ADMIN_PASSWORD boş; üretimde başlatma "
-              "engellenir (geliştirme modunda yalnızca uyarı).")
+        print(
+            "[config] UYARI: SCALPER_ADMIN_PASSWORD boş; üretimde başlatma "
+            "engellenir (geliştirme modunda yalnızca uyarı)."
+        )
         return
     message = admin_password_policy_message(password)
     if not message:
@@ -1990,12 +2130,12 @@ def enforce_admin_password_policy(password: str, *, production: bool) -> None:
             "[config]   SCALPER_ENV: ${SCALPER_ENV:-development} kullanın; kod\n"
             "[config]   değişikliği gerekmez. Böylece politika üretimde kapanır."
         )
-    print("[config] UYARI: " + message + " (geliştirme modunda yalnızca uyarı; "
-          "üretimde başlatma engellenir)")
+    print("[config] UYARI: " + message + " (geliştirme modunda yalnızca uyarı; üretimde başlatma engellenir)")
 
 
-PRODUCTION_MODE = os.getenv(
-    "SCALPER_ENV", os.getenv("ENVIRONMENT", "development")
-).strip().lower() in {"production", "prod"}
+PRODUCTION_MODE = os.getenv("SCALPER_ENV", os.getenv("ENVIRONMENT", "development")).strip().lower() in {
+    "production",
+    "prod",
+}
 _admin_password = _env_secret("SCALPER_ADMIN_PASSWORD", "")
 enforce_admin_password_policy(_admin_password, production=PRODUCTION_MODE)

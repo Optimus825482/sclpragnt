@@ -539,11 +539,20 @@ function BinanceTrPageInner() {
     setTrailingBusy(asset);
     try {
       if (active) {
-        await apiRequest(`${API_BASE}/api/binance/trailing/disable`, {
+        const res = await apiRequest(`${API_BASE}/api/binance/trailing/disable`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ symbol: `${asset}_TRY` }),
         });
+        // Borsadaki zarar-kes emri bilerek yerinde bırakılır; kullanıcı bilsin.
+        const data = res.ok ? await res.json().catch(() => null) : null;
+        if (data?.stop_left_on_exchange) {
+          window.alert(
+            `${asset} trailing koruması kapatıldı.\n\n` +
+            `Borsadaki zarar-kes emri (₺${Number(data.stop_left_on_exchange).toFixed(4)}) YERİNDE BIRAKILDI.\n` +
+            `İstemiyorsan açık emirlerden iptal et.`
+          );
+        }
       } else {
         const entry = Number(h.avg_cost_try || 0) || Number(h.price_try || 0);
         if (!(entry > 0)) return;
@@ -553,23 +562,40 @@ function BinanceTrPageInner() {
 ` +
           `• Bu semboldeki MEVCUT TÜM EMİRLER (OCO / stop / limit) ŞİMDİ İPTAL EDİLİR
 ` +
-          `• Kâr %1'i geçince izleme başlar
+          `• Borsaya HEMEN bir ZARAR-KES emri konur: girişin %2,5 altı (₺${(entry * 0.975).toFixed(4)})
+` +
+          `• Kâr %1'i geçince izleme başlar; zarar-kes emri kâr arttıkça yukarı taşınır
 ` +
           `• Geri çekilme eşiği ATR'ye göre OTOMATİK seçilir (sakin sembolde ~%2, oynakta ~%6)
 ` +
           `• Fiyat tepeden bu kadar geri çekilirse MARKET SATIŞ yapılır (gerçek emir)
 ` +
-          `• Kapatırsan emirler GERİ KURULMAZ
+          `• Sunucu yeniden başlasa da koruma sürer; borsadaki emir her durumda yerinde kalır
+` +
+          `• Kapatırsan eski emirler GERİ KURULMAZ, zarar-kes emri borsada KALIR
 
 ` +
           `Devam edilsin mi?`
         );
         if (!ok) return;
-        await apiRequest(`${API_BASE}/api/binance/trailing/enable`, {
+        const res = await apiRequest(`${API_BASE}/api/binance/trailing/enable`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ symbol: `${asset}_TRY`, entry_price: entry }),
         });
+        // Zarar-kes emri borsaya konamadıysa sessiz kalma: pozisyon yalnız sunucu tetiğine kalır.
+        const data = res.ok ? await res.json().catch(() => null) : null;
+        if (data?.guard?.stop_error) {
+          window.alert(
+            `${asset} trailing AÇILDI ama borsaya zarar-kes emri KONAMADI:
+
+` +
+            `${data.guard.stop_error}
+
+` +
+            `Koruma şu an yalnız sunucu tarafında. Sunucu emri kurmayı yeniden deneyecek.`
+          );
+        }
       }
     } finally {
       setTrailingBusy(null);

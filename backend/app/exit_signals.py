@@ -89,8 +89,7 @@ create index if not exists exit_signal_log_ts_idx on exit_signal_log (ts desc);
 """
 
 PROFILE_PATH = Path(__file__).resolve().parent / "data" / "exit_calibration.json"
-DEFAULT_PROFILE = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10, "j": 0.323}],
-                   "source": "default"}
+DEFAULT_PROFILE = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10, "j": 0.323}], "source": "default"}
 
 
 # ---------------------------------------------------------------------------
@@ -99,10 +98,11 @@ DEFAULT_PROFILE = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10, "
 @dataclass
 class Snapshot:
     """Karar için gereken tek anlık görüntü."""
+
     price: float
     entry_price: float | None = None
     peak_price: float | None = None
-    atr_pct: float = 0.0          # 1m ATR, YÜZDE
+    atr_pct: float = 0.0  # 1m ATR, YÜZDE
     depth_imbalance: float | None = None
     cvd: float | None = None
     buy_ratio: float | None = None
@@ -186,31 +186,140 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
 
     # SERT GERİ ÇEKİLME: sürücü onayı aranmaz (sürücü "sağlam" görünse bile).
     if EXIT_SIGNAL_HARD_RETREAT_PCT > 0 and dd_pct >= EXIT_SIGNAL_HARD_RETREAT_PCT:
-        return {"decision": "CIK", "score": len(broken), "need": need,
-                "reason": (f"SERT geri çekilme %{dd_pct:.2f} ≥ %{EXIT_SIGNAL_HARD_RETREAT_PCT:.1f} "
-                           f"(sürücü onayı beklenmez · {detail})"),
-                "drivers": broken, "dd_pct": dd_pct}
+        return {
+            "decision": "CIK",
+            "score": len(broken),
+            "need": need,
+            "reason": (
+                f"SERT geri çekilme %{dd_pct:.2f} ≥ %{EXIT_SIGNAL_HARD_RETREAT_PCT:.1f} "
+                f"(sürücü onayı beklenmez · {detail})"
+            ),
+            "drivers": broken,
+            "dd_pct": dd_pct,
+            "thr_pct": thr_pct,
+        }
 
     if not drivers:
         if dd_pct >= thr_pct:
-            return {"decision": "CIK", "score": 0, "need": 0,
-                    "reason": f"geri çekilme %{dd_pct:.2f} ≥ eşik %{thr_pct:.2f} (yalnız fiyat)",
-                    "drivers": [], "dd_pct": dd_pct}
-        return {"decision": "TUT", "score": 0, "need": 0,
-                "reason": f"geri çekilme %{dd_pct:.2f} < eşik %{thr_pct:.2f}", "drivers": [], "dd_pct": dd_pct}
+            return {
+                "decision": "CIK",
+                "score": 0,
+                "need": 0,
+                "reason": f"geri çekilme %{dd_pct:.2f} ≥ eşik %{thr_pct:.2f} (yalnız fiyat)",
+                "drivers": [],
+                "dd_pct": dd_pct,
+                "thr_pct": thr_pct,
+            }
+        return {
+            "decision": "TUT",
+            "score": 0,
+            "need": 0,
+            "reason": f"geri çekilme %{dd_pct:.2f} < eşik %{thr_pct:.2f}",
+            "drivers": [],
+            "dd_pct": dd_pct,
+            "thr_pct": thr_pct,
+        }
 
     if confirmed:
-        return {"decision": "CIK", "score": len(broken), "need": need,
-                "reason": f"geri çekilme %{dd_pct:.2f} + {len(broken)}/{need} sürücü bozuk ({detail})",
-                "drivers": broken, "dd_pct": dd_pct}
+        return {
+            "decision": "CIK",
+            "score": len(broken),
+            "need": need,
+            "reason": f"geri çekilme %{dd_pct:.2f} + {len(broken)}/{need} sürücü bozuk ({detail})",
+            "drivers": broken,
+            "dd_pct": dd_pct,
+            "thr_pct": thr_pct,
+        }
     if strong and len(broken) >= 1:
-        return {"decision": "CIK", "score": len(broken), "need": need,
-                "reason": f"güçlü geri çekilme %{dd_pct:.2f} + {detail}",
-                "drivers": broken, "dd_pct": dd_pct}
-    return {"decision": "TUT", "score": len(broken), "need": need,
-            "reason": (f"eşik altı (geri çekilme %{dd_pct:.2f} / eşik %{thr_pct:.2f})"
-                       if dd_pct < thr_pct else f"geri çekilme var ama sürücü onayı yok ({detail})"),
-            "drivers": broken, "dd_pct": dd_pct}
+        return {
+            "decision": "CIK",
+            "score": len(broken),
+            "need": need,
+            "reason": f"güçlü geri çekilme %{dd_pct:.2f} + {detail}",
+            "drivers": broken,
+            "dd_pct": dd_pct,
+            "thr_pct": thr_pct,
+        }
+    return {
+        "decision": "TUT",
+        "score": len(broken),
+        "need": need,
+        "reason": (
+            f"eşik altı (geri çekilme %{dd_pct:.2f} / eşik %{thr_pct:.2f})"
+            if dd_pct < thr_pct
+            else f"geri çekilme var ama sürücü onayı yok ({detail})"
+        ),
+        "drivers": broken,
+        "dd_pct": dd_pct,
+        "thr_pct": thr_pct,
+    }
+
+
+def apply_persistence(
+    res: dict,
+    st: dict,
+    peak: float,
+    now: float,
+    *,
+    persist_turns: int = 2,
+    persist_sec: float = 30.0,
+    miss_tol_sec: float = 6.0,
+) -> dict:
+    """Israr + kilit durum makinesi (saf; `st` çağıranın sakladığı sözlük).
+
+    2026-12-02 (kullanıcı: "Binance TR sayfasındakini de düzelt"). İki kusur:
+      * Israr yalnız TUR sayıyordu. Ölçüm 15 sn'lik turla yapıldı (2 tur = 30 sn);
+        döngü 5 sn'ye inince 2 tur = 10 sn oldu → ölçülen gürültü filtresi
+        sessizce 3 kat gevşedi. Artık TUR + SÜRE birlikte aranır
+        (scripts/live_exit_check.py ile aynı kural).
+      * Süre aranınca tek turluk sürücü sıçraması ısrarı sıfırlamasın: tetik
+        `miss_tol_sec`'ten kısa süre kaybolursa pencere korunur.
+    Kilit OTURUM TEPESİNE kurulur; fiyat yeni tepe yapana kadar karar CIK kalır.
+    """
+    latch = st.get("latch")
+    if latch is not None:
+        if peak > latch:
+            st.clear()
+            return dict(res, decision="TUT", reason="yeni tepe geldi, kilit açıldı")
+        return dict(res, decision="CIK", reason=f"kilitli: {res.get('reason')}")
+    if res.get("decision") == "CIK":
+        st["streak"] = int(st.get("streak") or 0) + 1
+        st.setdefault("first_ts", now)
+        st["last_hit"] = now
+        sure = now - st["first_ts"]
+        if st["streak"] >= persist_turns and sure >= persist_sec:
+            st["latch"] = peak
+            return dict(res, reason=f"ısrar tamam: {res.get('reason')}")
+        return dict(
+            res,
+            decision="TUT",
+            reason=(
+                f"ısrar bekleniyor ({min(st['streak'], persist_turns)}/{persist_turns} tur"
+                f" · {sure:.0f}/{persist_sec:.0f} sn)"
+            ),
+        )
+    if st.get("first_ts") is not None and (now - float(st.get("last_hit") or 0.0)) <= miss_tol_sec:
+        sure = now - st["first_ts"]
+        return dict(res, reason=f"ısrar sürüyor, tetik bu tur yok ({sure:.0f}/{persist_sec:.0f} sn)")
+    st.clear()
+    return res
+
+
+def next_level_note(res: dict, peak: float) -> str:
+    """Kararın yanına yazılacak SIRADAKİ fiyat seviyesi (panel için).
+
+    Eşik altında → eşik fiyatı; eşik aşıldı ama sürücü onaylamıyor → sert çıkış
+    fiyatı. Kural geri çekilmeyi şimdiki fiyata böler: p ≤ tepe/(1+eşik).
+    """
+    thr = float(res.get("thr_pct") or 0.0)
+    dd = float(res.get("dd_pct") or 0.0)
+    if not peak or thr <= 0 or res.get("decision") != "TUT":
+        return ""
+    if dd < thr:
+        return f"eşik fiyatı {peak / (1 + thr / 100):.6g}"
+    if EXIT_SIGNAL_HARD_RETREAT_PCT > 0:
+        return f"sert çıkış {peak / (1 + EXIT_SIGNAL_HARD_RETREAT_PCT / 100):.6g}"
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -226,8 +335,12 @@ def _file_profiles() -> dict:
 def profile_from_file(symbol: str) -> dict:
     data = _file_profiles()
     prof = data.get(symbol.upper()) or data.get("default") or {}
-    return {"drivers": prof.get("drivers", []), "n_tops": prof.get("n_tops"),
-            "window": prof.get("window"), "source": "file"}
+    return {
+        "drivers": prof.get("drivers", []),
+        "n_tops": prof.get("n_tops"),
+        "window": prof.get("window"),
+        "source": "file",
+    }
 
 
 async def load_profile(symbol: str, conn_factory=None) -> dict:
@@ -238,9 +351,14 @@ async def load_profile(symbol: str, conn_factory=None) -> dict:
             row = conn_factory(symbol)
             if row:
                 behavior = row[4] if len(row) > 4 else None
-                prof = {"drivers": row[0] or [], "n_tops": row[1],
-                        "window": row[2], "note": row[3], "source": "db",
-                        "behavior": behavior}
+                prof = {
+                    "drivers": row[0] or [],
+                    "n_tops": row[1],
+                    "window": row[2],
+                    "note": row[3],
+                    "source": "db",
+                    "behavior": behavior,
+                }
                 if isinstance(behavior, dict) and behavior.get("best_retreat_pct"):
                     prof["min_retreat_pct"] = float(behavior["best_retreat_pct"])
                 return prof
@@ -264,8 +382,7 @@ def should_enqueue(coverage_minutes: int, window_minutes: int, already_active: b
     return coverage_minutes < int(window_minutes * 0.8)
 
 
-def queue_window(entry_ts: float, now_ts: float | None = None,
-                 pre_hours: float = 2.0) -> tuple[float, float]:
+def queue_window(entry_ts: float, now_ts: float | None = None, pre_hours: float = 2.0) -> tuple[float, float]:
     """Taranacak saat aralığı: girişten `pre_hours` önce → şimdi."""
     now_ts = now_ts or time.time()
     start = min(entry_ts, now_ts) - pre_hours * 3600
@@ -301,8 +418,7 @@ def should_replace_profile(old: dict | None, new: dict) -> bool:
 # ---------------------------------------------------------------------------
 # Değerlendirme: karar isabeti (sonradan)
 # ---------------------------------------------------------------------------
-def score_outcome(decision: str, price: float, followup_price: float | None,
-                  threshold_pct: float = 0.3) -> str:
+def score_outcome(decision: str, price: float, followup_price: float | None, threshold_pct: float = 0.3) -> str:
     """Kaydın sonucu: CIK/KISMI kararı doğru muydu?
 
     `dogru`  : karar sonrası fiyat `threshold_pct`'ten fazla düştü (kâr korundu)
