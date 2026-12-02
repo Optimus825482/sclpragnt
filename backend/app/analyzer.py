@@ -17,6 +17,7 @@ from app.circuit_breaker import breaker as strategy_breaker
 # bir sonraki gizli hata (ör. NameError) en az debug seviyesinde görünsün.
 logger = logging.getLogger("scalper.analyzer")
 
+
 class ScalpAnalyzer:
     def __init__(self, market):
         self.market = market
@@ -36,7 +37,6 @@ class ScalpAnalyzer:
         """0 removes the global cap; financial/liquidity guards remain active."""
         configured = int(config.MAX_OPEN_POSITIONS)
         return float("inf") if configured <= 0 else configured
-
 
     async def load_state(self):
         self.positions = await database.load_positions()
@@ -86,27 +86,37 @@ class ScalpAnalyzer:
             position = self.positions.get(symbol)
             created_at = float(duplicate.get("created_at") or 0)
             if position and float(position.get("entry_time") or 0) >= created_at - 1:
-                duplicate.update(status="FILLED", filled_at=position.get("entry_time") or time.time(),
-                                 updated_at=time.time(), recovered=True,
-                                 result={"action": "BUY_SIGNAL", "trade_id": position.get("trade_id")})
+                duplicate.update(
+                    status="FILLED",
+                    filled_at=position.get("entry_time") or time.time(),
+                    updated_at=time.time(),
+                    recovered=True,
+                    result={"action": "BUY_SIGNAL", "trade_id": position.get("trade_id")},
+                )
                 await database.save_paper_order(duplicate)
                 status = "FILLED"
             elif created_at and time.time() - created_at > 120:
                 # 30 sn yerine 120 sn: açık işlem, paylaşılan kilit kuyruğunda
                 # beklerken buradan geçebilir; erken FAILED işaretlemek
                 # gerçekte var olan pozisyonu "başarısız" gösterir.
-                duplicate.update(status="FAILED", updated_at=time.time(),
-                                 error="interrupted_before_terminal_persist")
+                duplicate.update(status="FAILED", updated_at=time.time(), error="interrupted_before_terminal_persist")
                 await database.save_paper_order(duplicate)
                 status = "FAILED"
-        return {"ok": status in {"OPEN", "PENDING", "FILLED"}, "paper_only": True,
-                "idempotent_replay": True, "status": status, "order": duplicate}
+        return {
+            "ok": status in {"OPEN", "PENDING", "FILLED"},
+            "paper_only": True,
+            "idempotent_replay": True,
+            "status": status,
+            "order": duplicate,
+        }
 
     async def place_paper_order(self, order):
         """Execute or queue an exchange-like order entirely in paper trading."""
         client_request_id = str(order.get("client_request_id") or "").strip() or None
         if client_request_id:
-            duplicate = next((item for item in self.pending_orders if item.get("client_request_id") == client_request_id), None)
+            duplicate = next(
+                (item for item in self.pending_orders if item.get("client_request_id") == client_request_id), None
+            )
             if not duplicate:
                 duplicate = await database.get_paper_order_by_client_request_id(client_request_id)
             if duplicate:
@@ -120,6 +130,7 @@ class ScalpAnalyzer:
                 return float(order.get(key) or 0) > 0
             except (TypeError, ValueError):
                 return False
+
         if order_type == "OCO" and not (_positive_leg("stop_price") and _positive_leg("take_profit_price")):
             # A zero stop would fire every LONG OCO instantly on evaluation.
             return {"ok": False, "error": "OCO emri pozitif stop_price ve take_profit_price gerektirir"}
@@ -128,19 +139,37 @@ class ScalpAnalyzer:
         symbol = str(order.get("symbol") or "").replace("_", "").upper()
         ticker = self.market.get_ticker(symbol) if self.market else None
         price = float(order.get("price") or (ticker or {}).get("last_price") or 0)
-        if not symbol or price <= 0: return {"ok": False, "error": "Geçerli sembol ve fiyat gerekli"}
+        if not symbol or price <= 0:
+            return {"ok": False, "error": "Geçerli sembol ve fiyat gerekli"}
         if order_type == "MARKET":
             async with self._open_position_lock:
                 if client_request_id:
                     duplicate = await database.get_paper_order_by_client_request_id(client_request_id)
                     if duplicate:
                         return await self._idempotent_order_replay(duplicate)
-                reservation = {**order, "symbol": symbol, "order_type": order_type, "status": "PROCESSING",
-                               "created_at": time.time(), "updated_at": time.time(), "reference_price": price,
-                               "order_id": uuid.uuid4().hex, "client_request_id": client_request_id}
+                reservation = {
+                    **order,
+                    "symbol": symbol,
+                    "order_type": order_type,
+                    "status": "PROCESSING",
+                    "created_at": time.time(),
+                    "updated_at": time.time(),
+                    "reference_price": price,
+                    "order_id": uuid.uuid4().hex,
+                    "client_request_id": client_request_id,
+                }
                 await database.save_paper_order(reservation)
             try:
-                result = await self.open_position(symbol, price, str(order.get("side", "LONG")).upper(), "LLM_PAPER", order.get("order_value_try"), order.get("stop_loss_pct"), order.get("take_profit_pct"), order.get("max_hold_seconds"))
+                result = await self.open_position(
+                    symbol,
+                    price,
+                    str(order.get("side", "LONG")).upper(),
+                    "LLM_PAPER",
+                    order.get("order_value_try"),
+                    order.get("stop_loss_pct"),
+                    order.get("take_profit_pct"),
+                    order.get("max_hold_seconds"),
+                )
             except asyncio.CancelledError:
                 reservation.update(status="FAILED", updated_at=time.time(), error="execution_cancelled")
                 await asyncio.shield(database.save_paper_order(reservation))
@@ -148,19 +177,49 @@ class ScalpAnalyzer:
             except Exception as exc:
                 reservation.update(status="FAILED", updated_at=time.time(), error=f"{type(exc).__name__}: {exc}")
                 await database.save_paper_order(reservation)
-                return {"ok": False, "paper_only": True, "status": "FAILED", "order": reservation,
-                        "error": reservation["error"]}
+                return {
+                    "ok": False,
+                    "paper_only": True,
+                    "status": "FAILED",
+                    "order": reservation,
+                    "error": reservation["error"],
+                }
             succeeded = self._paper_order_succeeded(result, order.get("side", "BUY"))
-            reservation.update({"status": "FILLED" if succeeded else "REJECTED", "updated_at": time.time(), "result": result})
-            if succeeded: reservation["filled_at"] = time.time()
+            reservation.update(
+                {"status": "FILLED" if succeeded else "REJECTED", "updated_at": time.time(), "result": result}
+            )
+            if succeeded:
+                reservation["filled_at"] = time.time()
             await database.save_paper_order(reservation)
-            return {"ok": succeeded, "paper_only": True, "status": reservation["status"], "order": reservation, "result": result}
+            return {
+                "ok": succeeded,
+                "paper_only": True,
+                "status": reservation["status"],
+                "order": reservation,
+                "result": result,
+            }
         async with self._open_position_lock:
             if client_request_id:
-                duplicate = next((item for item in self.pending_orders if item.get("client_request_id") == client_request_id), None)
+                duplicate = next(
+                    (item for item in self.pending_orders if item.get("client_request_id") == client_request_id), None
+                )
                 if duplicate:
-                    return {"ok": True, "paper_only": True, "idempotent_replay": True, "status": duplicate.get("status"), "order": duplicate}
-            pending = {**order, "symbol": symbol, "status": "OPEN", "created_at": time.time(), "reference_price": price, "order_id": uuid.uuid4().hex, "client_request_id": client_request_id}
+                    return {
+                        "ok": True,
+                        "paper_only": True,
+                        "idempotent_replay": True,
+                        "status": duplicate.get("status"),
+                        "order": duplicate,
+                    }
+            pending = {
+                **order,
+                "symbol": symbol,
+                "status": "OPEN",
+                "created_at": time.time(),
+                "reference_price": price,
+                "order_id": uuid.uuid4().hex,
+                "client_request_id": client_request_id,
+            }
             self.pending_orders.append(pending)
             await database.save_paper_order(pending)
         return {"ok": True, "paper_only": True, "status": "PENDING", "order": pending}
@@ -170,25 +229,42 @@ class ScalpAnalyzer:
 
     def list_paper_orders(self, symbol=None, status=None):
         rows = self.pending_orders
-        if symbol: rows = [row for row in rows if row.get("symbol") == str(symbol).replace("_", "").upper()]
-        if status: rows = [row for row in rows if row.get("status") == str(status).upper()]
+        if symbol:
+            rows = [row for row in rows if row.get("symbol") == str(symbol).replace("_", "").upper()]
+        if status:
+            rows = [row for row in rows if row.get("status") == str(status).upper()]
         return rows
 
     async def cancel_paper_order(self, order_id):
         order = self.get_paper_order(order_id)
-        if not order: return {"ok": False, "error": "Paper emir bulunamadı"}
-        if order.get("status") != "OPEN": return {"ok": False, "error": "Sadece açık emir iptal edilebilir", "order": order}
-        order["status"] = "CANCELLED"; order["cancelled_at"] = time.time()
+        if not order:
+            return {"ok": False, "error": "Paper emir bulunamadı"}
+        if order.get("status") != "OPEN":
+            return {"ok": False, "error": "Sadece açık emir iptal edilebilir", "order": order}
+        order["status"] = "CANCELLED"
+        order["cancelled_at"] = time.time()
         await database.save_paper_order(order)
         return {"ok": True, "paper_only": True, "order": order}
 
     async def modify_paper_order(self, order_id, changes):
         order = self.get_paper_order(order_id)
-        if not order: return {"ok": False, "error": "Paper emir bulunamadı"}
-        if order.get("status") != "OPEN": return {"ok": False, "error": "Sadece açık emir güncellenebilir", "order": order}
-        allowed = {"price", "limit_price", "stop_price", "take_profit_price", "order_value_try", "stop_loss_pct", "take_profit_pct", "max_hold_seconds"}
+        if not order:
+            return {"ok": False, "error": "Paper emir bulunamadı"}
+        if order.get("status") != "OPEN":
+            return {"ok": False, "error": "Sadece açık emir güncellenebilir", "order": order}
+        allowed = {
+            "price",
+            "limit_price",
+            "stop_price",
+            "take_profit_price",
+            "order_value_try",
+            "stop_loss_pct",
+            "take_profit_pct",
+            "max_hold_seconds",
+        }
         for key, value in (changes or {}).items():
-            if key in allowed: order[key] = value
+            if key in allowed:
+                order[key] = value
         order["updated_at"] = time.time()
         await database.save_paper_order(order)
         return {"ok": True, "paper_only": True, "order": order}
@@ -199,41 +275,72 @@ class ScalpAnalyzer:
                 return float(value or 0)
             except (TypeError, ValueError):
                 return 0.0
+
         for order in list(self.pending_orders):
-            if order.get("symbol") != symbol or order.get("status") != "OPEN": continue
-            side = str(order.get("side", "BUY")).upper(); order_type = str(order.get("order_type", "LIMIT")).upper()
-            stop = _leg(order.get("stop_price")); limit = _leg(order.get("limit_price") or order.get("price"))
+            if order.get("symbol") != symbol or order.get("status") != "OPEN":
+                continue
+            side = str(order.get("side", "BUY")).upper()
+            order_type = str(order.get("order_type", "LIMIT")).upper()
+            stop = _leg(order.get("stop_price"))
+            limit = _leg(order.get("limit_price") or order.get("price"))
             if order_type == "OCO":
                 take_profit_price = _leg(order.get("take_profit_price"))
                 # A missing/invalid leg must leave the order idle; defaulting
                 # stop to 0 used to fire every LONG OCO instantly.
-                if stop <= 0 or take_profit_price <= 0: continue
+                if stop <= 0 or take_profit_price <= 0:
+                    continue
                 # NOTE: for LONG this is an OCO *entry* bracket — `stop_price`
                 # is the breakout buy-stop (above entry, price >= stop) and
                 # `take_profit_price` is the pullback buy-limit (below entry,
                 # price <= take_profit_price). The field names are inherited
                 # from the exit bracket; the evaluation below is consistent
                 # with this entry interpretation (validated: both legs > 0).
-                take_profit_hit = price >= take_profit_price if side in {"SELL", "SHORT"} else price <= take_profit_price
+                take_profit_hit = (
+                    price >= take_profit_price if side in {"SELL", "SHORT"} else price <= take_profit_price
+                )
                 stop_hit = price <= stop if side in {"SELL", "SHORT"} else price >= stop
                 triggered = take_profit_hit or stop_hit
-                if not triggered: continue
+                if not triggered:
+                    continue
                 execution_price = price
                 reason = "paper_oco_stop" if stop_hit else "paper_oco_take_profit"
-                result = await self.close_position(symbol, execution_price, reason) if side in {"SELL", "SHORT"} and symbol in self.positions else await self.open_position(symbol, execution_price, "LONG", "LLM_PAPER", order.get("order_value_try"), order.get("stop_loss_pct"), order.get("take_profit_pct"), order.get("max_hold_seconds"))
+                result = (
+                    await self.close_position(symbol, execution_price, reason)
+                    if side in {"SELL", "SHORT"} and symbol in self.positions
+                    else await self.open_position(
+                        symbol,
+                        execution_price,
+                        "LONG",
+                        "LLM_PAPER",
+                        order.get("order_value_try"),
+                        order.get("stop_loss_pct"),
+                        order.get("take_profit_pct"),
+                        order.get("max_hold_seconds"),
+                    )
+                )
                 succeeded = self._paper_order_succeeded(result, side)
                 order["status"] = "FILLED" if succeeded else "REJECTED"
-                if succeeded: order["filled_at"] = time.time()
+                if succeeded:
+                    order["filled_at"] = time.time()
                 await database.save_paper_order(order)
                 if succeeded:
                     for other in self.pending_orders:
                         if other.get("oco_group") == order.get("oco_group") and other is not order:
-                            other["status"] = "CANCELLED"; other["cancelled_at"] = time.time(); await database.save_paper_order(other)
+                            other["status"] = "CANCELLED"
+                            other["cancelled_at"] = time.time()
+                            await database.save_paper_order(other)
                 continue
-            triggered = (price <= limit if side in {"BUY", "LONG"} else price >= limit) if order_type == "LIMIT" else (price <= stop if side in {"SELL", "SHORT"} else price >= stop)
-            if order_type == "STOP_LIMIT" and triggered: triggered = price <= limit if side in {"SELL", "SHORT"} else price >= limit
-            if not triggered: continue
-            if (order_type == "STOP_LIMIT" and limit <= 0) or (order_type == "LIMIT" and limit <= 0): continue
+            triggered = (
+                (price <= limit if side in {"BUY", "LONG"} else price >= limit)
+                if order_type == "LIMIT"
+                else (price <= stop if side in {"SELL", "SHORT"} else price >= stop)
+            )
+            if order_type == "STOP_LIMIT" and triggered:
+                triggered = price <= limit if side in {"SELL", "SHORT"} else price >= limit
+            if not triggered:
+                continue
+            if (order_type == "STOP_LIMIT" and limit <= 0) or (order_type == "LIMIT" and limit <= 0):
+                continue
             if order_type == "STOP_LIMIT" and side in {"BUY", "LONG"}:
                 # The market must still be at/below the buy limit after the
                 # stop triggers; filling at the lower limit from a higher
@@ -242,16 +349,31 @@ class ScalpAnalyzer:
             else:
                 execution_price = price if order_type in {"STOP_MARKET", "OCO"} else limit
             if side in {"BUY", "LONG"}:
-                result = await self.open_position(symbol, execution_price, "LONG", "LLM_PAPER", order.get("order_value_try"), order.get("stop_loss_pct"), order.get("take_profit_pct"), order.get("max_hold_seconds"))
+                result = await self.open_position(
+                    symbol,
+                    execution_price,
+                    "LONG",
+                    "LLM_PAPER",
+                    order.get("order_value_try"),
+                    order.get("stop_loss_pct"),
+                    order.get("take_profit_pct"),
+                    order.get("max_hold_seconds"),
+                )
             else:
-                result = await self.close_position(symbol, execution_price, f"paper_{order_type.lower()}") if symbol in self.positions else None
+                result = (
+                    await self.close_position(symbol, execution_price, f"paper_{order_type.lower()}")
+                    if symbol in self.positions
+                    else None
+                )
             succeeded = self._paper_order_succeeded(result, side)
             order["status"] = "FILLED" if succeeded else "REJECTED"
-            if succeeded: order["filled_at"] = time.time()
+            if succeeded:
+                order["filled_at"] = time.time()
             await database.save_paper_order(order)
             if order_type == "OCO":
                 for other in self.pending_orders:
-                    if other.get("oco_group") == order.get("oco_group") and other is not order: other["status"] = "CANCELLED"
+                    if other.get("oco_group") == order.get("oco_group") and other is not order:
+                        other["status"] = "CANCELLED"
 
     @staticmethod
     def _paper_order_succeeded(result, side):
@@ -310,7 +432,6 @@ class ScalpAnalyzer:
             # broadcast hatası verir; eski gövde IndexError verirdi. Çağıranlar
             # bu değeri opsiyonel sayar, bu yüzden None'a çevirip susturuyoruz.
             return None
-
 
     def calculate_ema(self, prices, period):
         return _ema(prices, period)
@@ -428,8 +549,7 @@ class ScalpAnalyzer:
     @classmethod
     def _lock_stop(cls, pos: dict) -> float | None:
         """Kâr kilidi stop'u (varsa). Bellek önce, sonra kalıcı `_runtime`."""
-        for value in (pos.get("system_stop_price"),
-                      cls._position_runtime(pos).get("system_stop_price")):
+        for value in (pos.get("system_stop_price"), cls._position_runtime(pos).get("system_stop_price")):
             try:
                 number = float(value)
             except (TypeError, ValueError):
@@ -526,16 +646,17 @@ class ScalpAnalyzer:
         """LLM_PAPER çıkışları: LLM planı stop/TP/max-hold. Diğer strateji kuralları uygulanmaz."""
         if pos.get("llm_stop_price") and price <= pos["llm_stop_price"]:
             return await self.close_position(
-                symbol, self._trigger_fill_price(price, pos["llm_stop_price"], "stop"), "llm_stop_loss")
+                symbol, self._trigger_fill_price(price, pos["llm_stop_price"], "stop"), "llm_stop_loss"
+            )
         if pos.get("llm_take_profit_price") and price >= pos["llm_take_profit_price"]:
             return await self.close_position(
-                symbol, self._trigger_fill_price(price, pos["llm_take_profit_price"], "take_profit"), "llm_take_profit")
+                symbol, self._trigger_fill_price(price, pos["llm_take_profit_price"], "take_profit"), "llm_take_profit"
+            )
         if pos.get("llm_max_hold_sec"):
             entry_time = float(pos.get("entry_time") or 0)
             if entry_time and time.time() - entry_time >= float(pos["llm_max_hold_sec"]):
                 return await self.close_position(symbol, price, "llm_max_hold")
         return None
-
 
     async def _check_system_stop_exit(self, symbol: str, price: float, pos: dict):
         """Sert stop + kâr kilidi zeminine göre çıkış — TÜM LLM_PAPER dışı pozisyonlara uygulanır."""
@@ -543,9 +664,9 @@ class ScalpAnalyzer:
         system_stop = self._compute_system_stop(pos, entry)
         if system_stop is not None and system_stop > float("-inf") and price <= system_stop:
             return await self.close_position(
-                symbol, self._trigger_fill_price(price, system_stop, "stop"), "system_stop_loss")
+                symbol, self._trigger_fill_price(price, system_stop, "stop"), "system_stop_loss"
+            )
         return None
-
 
     async def _check_velocity_arming(self, symbol: str, price: float, pos: dict):
         """Chat/lead-lag: acil güvenlik stopu (kilitsiz) + kâr kilidi arming.
@@ -555,15 +676,17 @@ class ScalpAnalyzer:
         """
         entry = float(pos.get("entry_price") or price)
         lock_armed = self._lock_armed(pos)
-        no_initial_stop = not lock_armed and \
-            bool(((pos.get("entry_context") or {}).get("signal_context") or {}).get("no_initial_stop"))
+        no_initial_stop = not lock_armed and bool(
+            ((pos.get("entry_context") or {}).get("signal_context") or {}).get("no_initial_stop")
+        )
 
         # Acil güvenlik stopu (kilit tetiklenmeden önce): kilit hiç devreye girmezse sınırsız zararı önler.
         if no_initial_stop:
             emg_stop = entry * (1 - config.VELOCITY_EMERGENCY_STOP_PCT / 100.0)
             if price <= emg_stop:
                 return await self.close_position(
-                    symbol, self._trigger_fill_price(price, emg_stop, "stop"), "velocity_emergency_stop")
+                    symbol, self._trigger_fill_price(price, emg_stop, "stop"), "velocity_emergency_stop"
+                )
 
         # Kâr kilidi (arming): +%0.5 görülünce stop round-trip maliyetin üstüne çekilir.
         if not lock_armed:
@@ -572,11 +695,13 @@ class ScalpAnalyzer:
                 pos["velocity_protection_armed"] = True
                 qty_value = float(pos.get("quantity", 0) or 0) * entry
                 # BİRİM: config.min_net_exit_pct bir FRAKSİYON döndürür (0.004 == %0.40).
-                lock_fraction = max(config.VELOCITY_PROFIT_LOCK_PCT / 100.0,
-                                    config.min_net_exit_pct(qty_value))
+                lock_fraction = max(config.VELOCITY_PROFIT_LOCK_PCT / 100.0, config.min_net_exit_pct(qty_value))
                 lock_stop = entry * (1 + lock_fraction)
-                raw_stop = float(pos.get("system_stop_price") or pos.get("stop_price")
-                                 or entry * (1 - (config.VELOCITY_AUTO_SL_PCT / 100.0)))
+                raw_stop = float(
+                    pos.get("system_stop_price")
+                    or pos.get("stop_price")
+                    or entry * (1 - (config.VELOCITY_AUTO_SL_PCT / 100.0))
+                )
                 base_stop = raw_stop if raw_stop > float("-inf") else lock_stop
                 pos["system_stop_price"] = max(base_stop, lock_stop)
                 await self._persist_velocity_lock(pos, symbol=symbol)
@@ -588,8 +713,7 @@ class ScalpAnalyzer:
         plan_tp = float(pos.get("system_take_profit_price") or pos.get("take_profit") or 0)
         if plan_tp and price >= plan_tp:
             reason_tp = "lead_lag_take_profit" if strategy == "GLOBAL_LEAD_LAG" else "chat_plan_take_profit"
-            return await self.close_position(
-                symbol, self._trigger_fill_price(price, plan_tp, "take_profit"), reason_tp)
+            return await self.close_position(symbol, self._trigger_fill_price(price, plan_tp, "take_profit"), reason_tp)
         ectx_hold = (pos.get("entry_context") or {}).get("max_hold_sec")
         plan_hold = float(pos.get("velocity_max_hold_sec") or ectx_hold or 0)
         if plan_hold > 0:
@@ -615,12 +739,14 @@ class ScalpAnalyzer:
                 pos["system_stop_price"] = lock_stop_persisted
                 if pos.get("stop_price") is None:
                     pos["stop_price"] = lock_stop_persisted
-        raw_stop = float(pos.get("system_stop_price") or pos.get("stop_price")
-                         or entry * (1 - fallback_stop_pct))
+        raw_stop = float(pos.get("system_stop_price") or pos.get("stop_price") or entry * (1 - fallback_stop_pct))
         if lock_armed and lock_stop_persisted is not None:
             raw_stop = max(raw_stop, lock_stop_persisted)
-        no_initial_stop = strategy in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG") and not lock_armed and \
-            bool(((pos.get("entry_context") or {}).get("signal_context") or {}).get("no_initial_stop"))
+        no_initial_stop = (
+            strategy in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
+            and not lock_armed
+            and bool(((pos.get("entry_context") or {}).get("signal_context") or {}).get("no_initial_stop"))
+        )
         if no_initial_stop:
             return float("-inf")
         return raw_stop
@@ -645,9 +771,13 @@ class ScalpAnalyzer:
                 return await self.close_position(
                     symbol,
                     self._trigger_fill_price(price, pos["system_trailing_stop_price"], "stop"),
-                    "atr_trailing_stop")
-        if (config.STALE_POSITION_EXIT_BELOW_COST and elapsed >= config.STALE_POSITION_SEC and
-                price < entry * (1 + config.min_net_exit_pct(pos.get("quantity", 0) * entry))):
+                    "atr_trailing_stop",
+                )
+        if (
+            config.STALE_POSITION_EXIT_BELOW_COST
+            and elapsed >= config.STALE_POSITION_SEC
+            and price < entry * (1 + config.min_net_exit_pct(pos.get("quantity", 0) * entry))
+        ):
             return await self.close_position(symbol, price, "stale_position_below_cost")
         # Sistem TP'si sabit erken kapanış değildir: RR hedefi görüldüğünde işaretlenir,
         # pozisyon ATR trailing stop ile trendi takip etmeye devam eder.
@@ -655,7 +785,6 @@ class ScalpAnalyzer:
         if system_target and price >= float(system_target):
             pos["system_target_reached"] = True
         return None
-
 
     async def _manage_open_position(self, symbol, price, strat_name):
         """Açık pozisyon yönetimi — aşamalı orkestratör.
@@ -670,9 +799,15 @@ class ScalpAnalyzer:
         ticker_age = time.time() - float((ticker or {}).get("timestamp", 0) or 0) / 1000 if ticker else float("inf")
         if ticker_age > config.MAX_TICKER_AGE_SEC:
             # Bayat/eksik public fiyatı sahte düz harekete ya da sahte zarara çevirme.
-            return {"action": "POSITION_DATA_UNAVAILABLE", "symbol": symbol,
-                    "price": price, "reason": "public_price_stale", "age_seconds": round(ticker_age, 2),
-                    "strategy": strat_name, "paper_only": True}
+            return {
+                "action": "POSITION_DATA_UNAVAILABLE",
+                "symbol": symbol,
+                "price": price,
+                "reason": "public_price_stale",
+                "age_seconds": round(ticker_age, 2),
+                "strategy": strat_name,
+                "paper_only": True,
+            }
 
         pos = self.positions.get(symbol)
         if not pos:
@@ -705,7 +840,6 @@ class ScalpAnalyzer:
 
         # Klasik stratejiler: early-failure / stale / ATR trailing.
         return await self._check_classic_exit(symbol, price, pos, kline)
-
 
     def llm_position_context(self, symbol, price=None):
         symbol = str(symbol).replace("_", "").upper()
@@ -748,17 +882,20 @@ class ScalpAnalyzer:
             try:
                 if "stop_loss_pct" in changes:
                     stop = float(changes["stop_loss_pct"])
-                    if not 0.0001 <= stop <= 0.25: raise ValueError("stop_loss_pct 0.0001-0.25 arasında olmalı")
+                    if not 0.0001 <= stop <= 0.25:
+                        raise ValueError("stop_loss_pct 0.0001-0.25 arasında olmalı")
                     context["stop_loss_pct"] = stop
                     pos["llm_stop_price"] = float(pos["entry_price"]) * (1 - stop)
                 if "take_profit_pct" in changes:
                     target = float(changes["take_profit_pct"])
-                    if not 0.0001 <= target <= 0.25: raise ValueError("take_profit_pct 0.0001-0.25 arasında olmalı")
+                    if not 0.0001 <= target <= 0.25:
+                        raise ValueError("take_profit_pct 0.0001-0.25 arasında olmalı")
                     context["profit_target_pct"] = target
                     pos["llm_take_profit_price"] = float(pos["entry_price"]) * (1 + target)
                 if "max_hold_seconds" in changes:
                     hold = int(changes["max_hold_seconds"])
-                    if hold < 60 or hold > 7 * 24 * 3600: raise ValueError("max_hold_seconds 60-604800 arasında olmalı")
+                    if hold < 60 or hold > 7 * 24 * 3600:
+                        raise ValueError("max_hold_seconds 60-604800 arasında olmalı")
                     context["max_hold_sec"] = hold
                     pos["llm_max_hold_sec"] = hold
                 context["plan_revision"] = revision
@@ -767,8 +904,23 @@ class ScalpAnalyzer:
                 context["plan_updated_at"] = time.time()
                 pos["entry_context"] = context
                 await database.save_position(symbol, pos)
-                await database.save_signal({"symbol": symbol, "action": "LLM_PLAN_UPDATED", "price": pos.get("entry_price"), "reason": reason, "strategy": "LLM_PAPER", "timestamp": time.time()})
-                return {"ok": True, "paper_only": True, "symbol": symbol, "plan_revision": revision, "position": self.llm_position_context(symbol)}
+                await database.save_signal(
+                    {
+                        "symbol": symbol,
+                        "action": "LLM_PLAN_UPDATED",
+                        "price": pos.get("entry_price"),
+                        "reason": reason,
+                        "strategy": "LLM_PAPER",
+                        "timestamp": time.time(),
+                    }
+                )
+                return {
+                    "ok": True,
+                    "paper_only": True,
+                    "symbol": symbol,
+                    "plan_revision": revision,
+                    "position": self.llm_position_context(symbol),
+                }
             except (TypeError, ValueError) as exc:
                 return {"ok": False, "paper_only": True, "symbol": symbol, "error": str(exc)}
 
@@ -801,14 +953,24 @@ class ScalpAnalyzer:
 
     async def _close_position_unlocked(self, symbol, price, reason):
         pos = self.positions.get(symbol)
-        if not pos: return None
+        if not pos:
+            return None
         if pos.get("strategy") == "LLM_PAPER" and (
             str(reason).startswith("time_decay_")
             or str(reason).startswith("early_failure")
             or str(reason).startswith("stale_position")
             or str(reason).startswith("max_hold_")
         ):
-            await database.save_signal({"symbol": symbol, "action": "CLOSE_BLOCKED", "price": price, "reason": f"llm_legacy_exit_blocked:{reason}", "strategy": "LLM_PAPER", "timestamp": time.time()})
+            await database.save_signal(
+                {
+                    "symbol": symbol,
+                    "action": "CLOSE_BLOCKED",
+                    "price": price,
+                    "reason": f"llm_legacy_exit_blocked:{reason}",
+                    "strategy": "LLM_PAPER",
+                    "timestamp": time.time(),
+                }
+            )
             return None
         # D-08 (2026-09-12): fiilî SATIŞ dolumuna kayma (slippage) uygula.
         # Bu, TP/SL tetik dolumunun (min/max ile tetik fiyatına çekilmiş)
@@ -822,9 +984,18 @@ class ScalpAnalyzer:
         commission = sell_value * paper_ledger.exit_commission_pct(reason)
         try_balance = await database.get_wallet_balance("TRY")
         trade = await self._record_trade(symbol, pos, fill_price, reason, commission)
-        sig = {"symbol": symbol, "action": "CLOSE_LONG", "reason": reason, "price": fill_price,
-               "strategy": pos.get("strategy", "CHAT_PREDICTION"), "trade_id": pos.get("trade_id"), "timestamp": time.time()}
-        await database.commit_close_position(symbol, symbol.replace("TRY", ""), try_balance + sell_value - commission, trade, sig)
+        sig = {
+            "symbol": symbol,
+            "action": "CLOSE_LONG",
+            "reason": reason,
+            "price": fill_price,
+            "strategy": pos.get("strategy", "CHAT_PREDICTION"),
+            "trade_id": pos.get("trade_id"),
+            "timestamp": time.time(),
+        }
+        await database.commit_close_position(
+            symbol, symbol.replace("TRY", ""), try_balance + sell_value - commission, trade, sig
+        )
         try:
             await agent_learning.record_paper_trade_outcome(trade)
         except Exception as learning_error:
@@ -842,36 +1013,59 @@ class ScalpAnalyzer:
                 atr_pct = 0.0
             rearm_pct = max(config.LLM_REENTRY_MIN_MOVE_PCT, min(0.02, atr_pct * 0.75 or 0))
             guard_reason = "llm_exit_reentry_lock:" + str(reason)
-            cooldown_seconds = (config.LLM_PROFIT_REENTRY_COOLDOWN_SEC
-                                if float(trade.get("pnl") or 0.0) > 0
-                                else config.LLM_REENTRY_COOLDOWN_SEC)
+            cooldown_seconds = (
+                config.LLM_PROFIT_REENTRY_COOLDOWN_SEC
+                if float(trade.get("pnl") or 0.0) > 0
+                else config.LLM_REENTRY_COOLDOWN_SEC
+            )
             await database.upsert_llm_symbol_guard(
-                symbol, "cooldown", "active",
+                symbol,
+                "cooldown",
+                "active",
                 time.time() + cooldown_seconds,
                 guard_reason,
-                {"exit_reason": reason, "exit_price": price, "requires_fresh_setup": True,
-                 "atr_pct_at_exit": atr_pct, "rearm_required_pct": rearm_pct,
-                 "realized_pnl": float(trade.get("pnl") or 0.0),
-                 "cooldown_seconds": cooldown_seconds,
-                 "cooldown_kind": "profit" if float(trade.get("pnl") or 0.0) > 0 else "loss"},
+                {
+                    "exit_reason": reason,
+                    "exit_price": price,
+                    "requires_fresh_setup": True,
+                    "atr_pct_at_exit": atr_pct,
+                    "rearm_required_pct": rearm_pct,
+                    "realized_pnl": float(trade.get("pnl") or 0.0),
+                    "cooldown_seconds": cooldown_seconds,
+                    "cooldown_kind": "profit" if float(trade.get("pnl") or 0.0) > 0 else "loss",
+                },
             )
-            await database.save_signal({
-                "symbol": symbol, "action": "LLM_REENTRY_BLOCKED", "price": price,
-                "reason": guard_reason, "strategy": "LLM_PAPER", "timestamp": time.time(),
-            })
+            await database.save_signal(
+                {
+                    "symbol": symbol,
+                    "action": "LLM_REENTRY_BLOCKED",
+                    "price": price,
+                    "reason": guard_reason,
+                    "strategy": "LLM_PAPER",
+                    "timestamp": time.time(),
+                }
+            )
         tf = self._strategy_tf(pos.get("strategy", "CHAT_PREDICTION"))
         current_bar = self._current_bar(symbol, tf)
         if current_bar is not None:
-            cooldown_bars = (config.VELOCITY_REENTRY_COOLDOWN_BARS
-                             if closed_strategy in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
-                             else config.COOLDOWN_BARS)
+            cooldown_bars = (
+                config.VELOCITY_REENTRY_COOLDOWN_BARS
+                if closed_strategy in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
+                else config.COOLDOWN_BARS
+            )
             self._cooldown_until[symbol] = current_bar + cooldown_bars
-        if reason.startswith("max_hold_") or reason in {"early_failure_no_progress", "stale_position_no_progress", "pump_fast_fail_no_progress"}:
+        if reason.startswith("max_hold_") or reason in {
+            "early_failure_no_progress",
+            "stale_position_no_progress",
+            "pump_fast_fail_no_progress",
+        }:
             self._timeout_block_until[symbol] = time.time() + config.TIMEOUT_REENTRY_BLOCK_SEC
         elif reason in {"hard_stop_loss", "system_stop_loss", "llm_stop_loss", "pump_break_even_stop"}:
-            hard_stop_block_sec = (config.VELOCITY_HARD_STOP_REENTRY_BLOCK_SEC
-                                   if closed_strategy in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
-                                   else config.HARD_STOP_REENTRY_BLOCK_SEC)
+            hard_stop_block_sec = (
+                config.VELOCITY_HARD_STOP_REENTRY_BLOCK_SEC
+                if closed_strategy in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
+                else config.HARD_STOP_REENTRY_BLOCK_SEC
+            )
             self._hard_stop_block_until[symbol] = time.time() + hard_stop_block_sec
         # A restart must not erase a documented 24h/2h re-entry block.
         await self._persist_reentry_blocks(symbol)
@@ -896,12 +1090,19 @@ class ScalpAnalyzer:
         max_favorable_pct = ((pos.get("max_price", entry) - entry) / entry) if entry else 0.0
         max_adverse_pct = ((pos.get("min_price", entry) - entry) / entry) if entry else 0.0
         return {
-            "symbol": symbol, "strategy": pos.get("strategy", "CHAT_PREDICTION"),
+            "symbol": symbol,
+            "strategy": pos.get("strategy", "CHAT_PREDICTION"),
             "trade_id": pos.get("trade_id"),
-            "side": pos.get("side", "LONG"), "entry_price": entry, "exit_price": exit_price,
-            "quantity": pos.get("quantity", 0.0), "pnl": pnl, "pnl_pct": pnl_pct,
-            "entry_time": pos.get("entry_time"), "exit_time": time.time(),
-            "commission": total_commission, "reason": reason,
+            "side": pos.get("side", "LONG"),
+            "entry_price": entry,
+            "exit_price": exit_price,
+            "quantity": pos.get("quantity", 0.0),
+            "pnl": pnl,
+            "pnl_pct": pnl_pct,
+            "entry_time": pos.get("entry_time"),
+            "exit_time": time.time(),
+            "commission": total_commission,
+            "reason": reason,
             "entry_context": entry_context,
             "strategy_revision": entry_context.get("strategy_revision", config.STRATEGY_REVISION),
             "max_favorable_pct": max_favorable_pct,
@@ -909,15 +1110,30 @@ class ScalpAnalyzer:
             "hold_seconds": hold_seconds,
         }
 
-    async def open_position(self, symbol, entry_price, side="LONG", strat_name="CHAT_PREDICTION", order_value=None, stop_loss_pct=None, take_profit_pct=None, max_hold_sec=None, entry_context_extra=None):
+    async def open_position(
+        self,
+        symbol,
+        entry_price,
+        side="LONG",
+        strat_name="CHAT_PREDICTION",
+        order_value=None,
+        stop_loss_pct=None,
+        take_profit_pct=None,
+        max_hold_sec=None,
+        entry_context_extra=None,
+    ):
         # Circuit breaker: a paused strategy must not receive new entries
         # (C3 — is_paused was defined but never consulted by the entry gate;
         # D-05 — senkron is_paused DB'yi yüklemediği için restart sonrası
         # duraklatılmış strateji serbestçe işlem açıyordu; artık async varyant
         # kullanılır, _ensure_loaded() tamamlanana kadar bekler).
         if await strategy_breaker.is_paused_async(strat_name):
-            return {"action": "BUY_BLOCKED", "reason": f"strategy_paused:{strat_name}",
-                    "symbol": symbol, "strategy": strat_name}
+            return {
+                "action": "BUY_BLOCKED",
+                "reason": f"strategy_paused:{strat_name}",
+                "symbol": symbol,
+                "strategy": strat_name,
+            }
         # Strategy loop ve Gainer Radar aynı anda aynı sembolü tetikleyebilir.
         # Cüzdan düşümü ile pozisyon kaydı tek atomik akışta yapılmalı.
         # REST orderbook yenilemesi lock DIŞINDA yapılır: global open/close
@@ -926,7 +1142,17 @@ class ScalpAnalyzer:
         # lock içinde yalnızca yerel okuma yapılır.
         await self._refresh_liquidity_snapshot(symbol)
         async with self._open_position_lock:
-            return await self._open_position_unlocked(symbol, entry_price, side, strat_name, order_value, stop_loss_pct, take_profit_pct, max_hold_sec, entry_context_extra)
+            return await self._open_position_unlocked(
+                symbol,
+                entry_price,
+                side,
+                strat_name,
+                order_value,
+                stop_loss_pct,
+                take_profit_pct,
+                max_hold_sec,
+                entry_context_extra,
+            )
 
     @staticmethod
     def _liquidity_reason(details, prefix="entry_ineligible"):
@@ -946,6 +1172,7 @@ class ScalpAnalyzer:
             if cached_24h <= 0:
                 try:
                     from app.binance_tr_public import ticker_24h as _fetch_ticker_24h
+
                     rows = await _fetch_ticker_24h([symbol])
                     row = next((r for r in (rows or []) if str(r.get("symbol", "")).upper() == symbol), None)
                     if row:
@@ -970,6 +1197,7 @@ class ScalpAnalyzer:
                 v_list = (kline_entry.get(symbol) or {}).get("volumes", []) if isinstance(kline_entry, dict) else []
                 if len(v_list) < 21:
                     from app.binance_tr_public import klines as _fetch_klines
+
                     k_rows = await _fetch_klines(symbol, "5m", 30)
                     if k_rows and len(k_rows) >= 20:
                         klines_dict.setdefault("5m", {})[symbol] = {
@@ -991,10 +1219,7 @@ class ScalpAnalyzer:
         except Exception:
             orderbook_stale = False
         needs_snapshot = (
-            not flow.get("bid_qty")
-            or not flow.get("ask_qty")
-            or flow.get("spread_pct") is None
-            or orderbook_stale
+            not flow.get("bid_qty") or not flow.get("ask_qty") or flow.get("spread_pct") is None or orderbook_stale
         )
         if not needs_snapshot:
             return flow
@@ -1006,10 +1231,17 @@ class ScalpAnalyzer:
                 bid_price, bid_qty = float(bids[0][0]), float(bids[0][1])
                 ask_price, ask_qty = float(asks[0][0]), float(asks[0][1])
                 mid = (bid_price + ask_price) / 2
-                flow.update({"bid_price": bid_price, "ask_price": ask_price, "bid_qty": bid_qty, "ask_qty": ask_qty,
-                             "spread_pct": ((ask_price - bid_price) / bid_price * 100) if bid_price else None,
-                             "source": "binance_tr_public_rest",
-                             "updated_at": time.time()})
+                flow.update(
+                    {
+                        "bid_price": bid_price,
+                        "ask_price": ask_price,
+                        "bid_qty": bid_qty,
+                        "ask_qty": ask_qty,
+                        "spread_pct": ((ask_price - bid_price) / bid_price * 100) if bid_price else None,
+                        "source": "binance_tr_public_rest",
+                        "updated_at": time.time(),
+                    }
+                )
                 self.market.orderflow[symbol.upper()] = flow
         except Exception as exc:
             print(f"[Likidite] {symbol} REST order-book snapshot alınamadı: {exc}")
@@ -1040,8 +1272,7 @@ class ScalpAnalyzer:
         # S6 volatility sizing: equal-risk scaling. A symbol whose ATR% is
         # above the baseline takes a proportionally smaller position; a quiet
         # one a larger one, clamped so sizing stays bounded.
-        if (config.VOLATILITY_SIZING_ENABLED and self.market and order_value > 0
-                and strat_name != "LLM_PAPER"):
+        if config.VOLATILITY_SIZING_ENABLED and self.market and order_value > 0 and strat_name != "LLM_PAPER":
             tf = self._strategy_tf(strat_name)
             kline = self.market.get_ut_kline(symbol, tf)
             atr_value = self.calculate_atr(kline, config.SYSTEM_ATR_PERIOD) if kline else None
@@ -1052,13 +1283,11 @@ class ScalpAnalyzer:
                 # Equal-risk sizing: high-ATR symbols get a smaller position,
                 # quiet symbols a proportionally larger one (bounded upward).
                 scale = baseline / max(atr_pct, baseline * 0.25)
-                scale = max(config.VOLATILITY_SIZING_MIN_SCALE,
-                            min(config.VOLATILITY_SIZING_MAX_SCALE, scale))
+                scale = max(config.VOLATILITY_SIZING_MIN_SCALE, min(config.VOLATILITY_SIZING_MAX_SCALE, scale))
                 order_value *= scale
         return order_value
 
-    async def cluster_entry_blocked(self, symbol: str, order_value: float,
-                                    balance: float) -> dict | None:
+    async def cluster_entry_blocked(self, symbol: str, order_value: float, balance: float) -> dict | None:
         """R3-06: korelasyon ağırlıklı küme aşımı kapısı (S5 formülüyle birebir).
 
         `auto_paper` yolunun likidite kapısı `entry_liquidity_preflight`'ı;
@@ -1067,24 +1296,25 @@ class ScalpAnalyzer:
         (neden görünür), aşılmıyorsa `None`.
         """
         import logging
+
         try:
             if not getattr(config, "CORRELATION_CAP_ENABLED", False) or not self.market:
                 return None
             from app.correlation import cluster_exposure
             from app.api_common import correlation_monitor
+
             equity = float(balance or 0) + sum(
-                float(pos.get("entry_price") or 0) * float(pos.get("quantity") or 0)
-                for pos in self.positions.values())
+                float(pos.get("entry_price") or 0) * float(pos.get("quantity") or 0) for pos in self.positions.values()
+            )
             exposure = cluster_exposure(
-                self.positions, str(symbol), float(order_value or 0),
-                correlation_monitor, "BTC", equity)
+                self.positions, str(symbol), float(order_value or 0), correlation_monitor, "BTC", equity
+            )
             cap = float(getattr(config, "MAX_CLUSTER_EXPOSURE_PCT", 0) or 0)
             value = exposure.get("exposure_pct")
             if value is not None and cap > 0 and float(value) > cap:
                 return {"exposure_pct": float(value), "cap_pct": cap}
         except Exception as exc:
-            logging.getLogger("scalper.analyzer").debug(
-                "küme kapısı atlandı %s: %s", symbol, exc)
+            logging.getLogger("scalper.analyzer").debug("küme kapısı atlandı %s: %s", symbol, exc)
         return None
 
     async def entry_liquidity_preflight(self, symbol, strat_name="CHAT_PREDICTION", requested_order_value=None):
@@ -1103,8 +1333,7 @@ class ScalpAnalyzer:
             return True, {"skipped": "order_value_below_minimum", "order_value_try": order_value}
         await self._refresh_liquidity_snapshot(symbol)
         if strat_name in ("CHAT_PREDICTION", "AUTO_PAPER", "GLOBAL_LEAD_LAG"):
-            liquid, details = self.market.liquidity_status(
-                symbol, order_value, ignore_ws_freshness=True)
+            liquid, details = self.market.liquidity_status(symbol, order_value, ignore_ws_freshness=True)
         else:
             liquid, details = self.market.liquidity_status(symbol, order_value)
         details = {**details, "order_value_try": order_value}
@@ -1114,8 +1343,11 @@ class ScalpAnalyzer:
 
     async def _passive_symbol_gate(self, symbol: str, entry_price, strat_name: str):
         """Pasif sembol kapısı (son yazıcı sınırı). Döner: block dict veya None."""
-        if not (config.SYMBOL_ACTIVITY_FILTER_ENABLED and symbol in config.PASSIVE_SYMBOLS
-                and strat_name not in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")):
+        if not (
+            config.SYMBOL_ACTIVITY_FILTER_ENABLED
+            and symbol in config.PASSIVE_SYMBOLS
+            and strat_name not in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
+        ):
             return None
         activity = dict(config.SYMBOL_ACTIVITY_STATUS.get(symbol) or {})
         failed = [key for key, ok in activity.get("checks", {}).items() if not ok]
@@ -1123,8 +1355,12 @@ class ScalpAnalyzer:
         if failed:
             reason += ":" + ",".join(failed)
         blocked = {
-            "symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-            "reason": reason, "strategy": strat_name, "timestamp": time.time(),
+            "symbol": symbol,
+            "action": "BUY_BLOCKED",
+            "price": entry_price,
+            "reason": reason,
+            "strategy": strat_name,
+            "timestamp": time.time(),
             "activity": activity,
         }
         await database.save_signal(blocked)
@@ -1140,13 +1376,26 @@ class ScalpAnalyzer:
             blocked_until = llm_guard.get("blocked_until")
             if blocked_until is None or float(blocked_until) > time.time():
                 reason = f"llm_guard:{llm_guard.get('guard_type', 'symbol_block')}"
-                await database.save_signal({"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                                            "reason": reason, "strategy": strat_name, "timestamp": time.time(),
-                                            "guard_revision": llm_guard.get("revision")})
+                await database.save_signal(
+                    {
+                        "symbol": symbol,
+                        "action": "BUY_BLOCKED",
+                        "price": entry_price,
+                        "reason": reason,
+                        "strategy": strat_name,
+                        "timestamp": time.time(),
+                        "guard_revision": llm_guard.get("revision"),
+                    }
+                )
                 return True
             llm_guard = await database.upsert_llm_symbol_guard(
-                symbol, llm_guard.get("guard_type", "cooldown"), "expired", blocked_until,
-                "cooldown_expired", llm_guard.get("evidence"))
+                symbol,
+                llm_guard.get("guard_type", "cooldown"),
+                "expired",
+                blocked_until,
+                "cooldown_expired",
+                llm_guard.get("evidence"),
+            )
         if llm_guard and llm_guard.get("status") == "expired":
             evidence = llm_guard.get("evidence") or {}
             exit_price = evidence.get("exit_price")
@@ -1156,10 +1405,18 @@ class ScalpAnalyzer:
                 moved = 1.0
             required_move = max(config.LLM_REENTRY_MIN_MOVE_PCT, float(evidence.get("rearm_required_pct") or 0))
             if moved < required_move:
-                await database.save_signal({"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                                            "reason": "llm_guard_rearm_not_reached", "strategy": strat_name,
-                                            "timestamp": time.time(), "rearm_required_pct": required_move,
-                                            "last_exit_price": exit_price})
+                await database.save_signal(
+                    {
+                        "symbol": symbol,
+                        "action": "BUY_BLOCKED",
+                        "price": entry_price,
+                        "reason": "llm_guard_rearm_not_reached",
+                        "strategy": strat_name,
+                        "timestamp": time.time(),
+                        "rearm_required_pct": required_move,
+                        "last_exit_price": exit_price,
+                    }
+                )
                 return True
         return False
 
@@ -1178,13 +1435,26 @@ class ScalpAnalyzer:
         if symbol in self.positions:
             # Tek sembol = tek pozisyon; katman/pyramiding yalnızca BB-MFI'ya
             # aitti ve o stratejiyle birlikte kaldırıldı (2026-09-04).
-            await database.save_signal({"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                                        "reason": "position_already_open", "strategy": strat_name,
-                                        "timestamp": time.time()})
+            await database.save_signal(
+                {
+                    "symbol": symbol,
+                    "action": "BUY_BLOCKED",
+                    "price": entry_price,
+                    "reason": "position_already_open",
+                    "strategy": strat_name,
+                    "timestamp": time.time(),
+                }
+            )
             return "open", {"reason": "position_already_open"}
         if len(self.positions) >= self.max_open_positions():
-            blocked = {"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                       "reason": "max_open_positions_reached", "strategy": strat_name, "timestamp": time.time()}
+            blocked = {
+                "symbol": symbol,
+                "action": "BUY_BLOCKED",
+                "price": entry_price,
+                "reason": "max_open_positions_reached",
+                "strategy": strat_name,
+                "timestamp": time.time(),
+            }
             await database.save_signal(blocked)
             return "block", blocked
         # D-10 (2026-09-12): iki alt sistem AYNI TRY cüzdanını paylaşır.
@@ -1203,21 +1473,34 @@ class ScalpAnalyzer:
             auto_open = None
             print(f"[D-10] auto_paper açık pozisyon kontrolü atlandı {symbol}: {exc}", flush=True)
         if auto_open:
-            blocked = {"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                       "reason": "auto_paper_position_open", "strategy": strat_name, "timestamp": time.time()}
+            blocked = {
+                "symbol": symbol,
+                "action": "BUY_BLOCKED",
+                "price": entry_price,
+                "reason": "auto_paper_position_open",
+                "strategy": strat_name,
+                "timestamp": time.time(),
+            }
             await database.save_signal(blocked)
             return "block", blocked
         if strat_name != "LLM_PAPER":
             block_reason = self._reentry_block_reason(symbol, self._strategy_tf(strat_name))
             if block_reason:
-                blocked = {"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                           "reason": block_reason, "strategy": strat_name, "timestamp": time.time()}
+                blocked = {
+                    "symbol": symbol,
+                    "action": "BUY_BLOCKED",
+                    "price": entry_price,
+                    "reason": block_reason,
+                    "strategy": strat_name,
+                    "timestamp": time.time(),
+                }
                 await database.save_signal(blocked)
                 return "block", blocked
         return None, None
 
-    async def _resolve_entry_order_value(self, symbol: str, entry_price, strat_name: str,
-                                         requested_order_value, entry_context_extra):
+    async def _resolve_entry_order_value(
+        self, symbol: str, entry_price, strat_name: str, requested_order_value, entry_context_extra
+    ):
         """Bakiye + sipariş büyüklüğü (talep, sipariş yüzdesi, S3 kalibrasyon, S4 rejim).
 
         Döner: (try_balance, order_value) — reddedildiğinde (None, None) (sinyal yazılmıştır).
@@ -1238,10 +1521,20 @@ class ScalpAnalyzer:
         if requested_order_value > 0:
             order_value = min(requested_order_value, available_value)
             if order_value < config.MIN_PARTIAL_ORDER_TRY:
-                await database.save_signal({"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                                            "reason": ("llm_order_below_minimum_or_balance" if strat_name == "LLM_PAPER"
-                                                       else "requested_order_below_minimum_or_balance"),
-                                            "strategy": strat_name, "timestamp": time.time()})
+                await database.save_signal(
+                    {
+                        "symbol": symbol,
+                        "action": "BUY_BLOCKED",
+                        "price": entry_price,
+                        "reason": (
+                            "llm_order_below_minimum_or_balance"
+                            if strat_name == "LLM_PAPER"
+                            else "requested_order_below_minimum_or_balance"
+                        ),
+                        "strategy": strat_name,
+                        "timestamp": time.time(),
+                    }
+                )
                 return None, None
             return try_balance, order_value
         order_pct = float(config.SYMBOL_ORDER_PCT.get(symbol, config.ORDER_PCT))
@@ -1255,16 +1548,30 @@ class ScalpAnalyzer:
             elif available_value >= config.MIN_PARTIAL_ORDER_TRY:
                 order_value = available_value
             else:
-                await database.save_signal({"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                                            "reason": "insufficient_balance_for_minimum_order",
-                                            "strategy": strat_name, "timestamp": time.time()})
+                await database.save_signal(
+                    {
+                        "symbol": symbol,
+                        "action": "BUY_BLOCKED",
+                        "price": entry_price,
+                        "reason": "insufficient_balance_for_minimum_order",
+                        "strategy": strat_name,
+                        "timestamp": time.time(),
+                    }
+                )
                 return None, None
         order_value = self._apply_calibration_sizing(symbol, strat_name, order_value, entry_context_extra)
         order_value = self._apply_regime_sizing(symbol, entry_price, strat_name, order_value)
         if order_value < config.MIN_PARTIAL_ORDER_TRY:
-            await database.save_signal({"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                                        "reason": "remaining_cash_pct_below_minimum_order",
-                                        "strategy": strat_name, "timestamp": time.time()})
+            await database.save_signal(
+                {
+                    "symbol": symbol,
+                    "action": "BUY_BLOCKED",
+                    "price": entry_price,
+                    "reason": "remaining_cash_pct_below_minimum_order",
+                    "strategy": strat_name,
+                    "timestamp": time.time(),
+                }
+            )
             return None, None
         return try_balance, order_value
 
@@ -1277,8 +1584,11 @@ class ScalpAnalyzer:
         # okunamayan giriş tam boyutla açılmaz. İnce örnekli kova yine 1.0.
         # Callers may override via entry_context_extra; otherwise the shared
         # bucket state decides.
-        calib_multiplier = float((entry_context_extra or {}).get("calibration_multiplier") or 1.0) \
-            if isinstance(entry_context_extra, dict) else 1.0
+        calib_multiplier = (
+            float((entry_context_extra or {}).get("calibration_multiplier") or 1.0)
+            if isinstance(entry_context_extra, dict)
+            else 1.0
+        )
         if config.CALIBRATION_SIZING_ENABLED and calib_multiplier == 1.0:
             try:
                 # S3 bucket'ları saat + hacim rejimine göre ayrılır; hacim
@@ -1286,13 +1596,12 @@ class ScalpAnalyzer:
                 # `entry_context["volume_ratio"]` olarak kalıcı yazılır
                 # (TEK hesap: `_entry_volume_ratio`).
                 calib_multiplier = calibration_service.multiplier_for(
-                    strat_name,
-                    volume_ratio=self._entry_volume_ratio(symbol, None))
+                    strat_name, volume_ratio=self._entry_volume_ratio(symbol, None)
+                )
             except Exception:
                 calib_multiplier = 1.0
         if config.CALIBRATION_SIZING_ENABLED and calib_multiplier != 1.0:
-            order_value = max(config.MIN_PARTIAL_ORDER_TRY,
-                              order_value * min(1.0, max(0.5, calib_multiplier)))
+            order_value = max(config.MIN_PARTIAL_ORDER_TRY, order_value * min(1.0, max(0.5, calib_multiplier)))
         return order_value
 
     def _apply_regime_sizing(self, symbol: str, entry_price, strat_name: str, order_value: float):
@@ -1317,12 +1626,12 @@ class ScalpAnalyzer:
             tf_probe = self._strategy_tf(strat_name)
             k = self.market.get_ut_kline(symbol, tf_probe) if self.market else None
             if k and len(k.get("closes") or []) >= 55:
-                snap = calculate_snapshot(symbol, entry_price, {tf_probe: k},
-                                          None, 0, order_value, tf_probe)
-                regime_info = (((snap or {}).get("methodologies") or {}).get("regime") or {})
+                snap = calculate_snapshot(symbol, entry_price, {tf_probe: k}, None, 0, order_value, tf_probe)
+                regime_info = ((snap or {}).get("methodologies") or {}).get("regime") or {}
                 style = calibration_service.strategy_style_of(strat_name)
                 regime_mult = calibration_service.regime_size_multiplier(
-                    style, (regime_info or {}).get("name"), (regime_info or {}).get("confidence"))
+                    style, (regime_info or {}).get("name"), (regime_info or {}).get("confidence")
+                )
                 if config.REGIME_SIZING_ENABLED and regime_mult != 1.0:
                     order_value = max(config.MIN_PARTIAL_ORDER_TRY, order_value * regime_mult)
         except Exception as exc:
@@ -1331,8 +1640,9 @@ class ScalpAnalyzer:
             print(f"[Rejim] S4 rejim bazlı boyutlandırma atlandı: {exc}", flush=True)
         return order_value
 
-    async def _correlation_cap_gate(self, symbol: str, entry_price, strat_name: str,
-                                    order_value: float, try_balance: float):
+    async def _correlation_cap_gate(
+        self, symbol: str, entry_price, strat_name: str, order_value: float, try_balance: float
+    ):
         """S5 dinamik korelasyon küme tavanı. Döner: block dict veya None."""
         if not (config.CORRELATION_CAP_ENABLED and self.market):
             return None
@@ -1345,24 +1655,37 @@ class ScalpAnalyzer:
             from app.api_common import correlation_monitor
 
             equity = try_balance + sum(
-                float(p.get("entry_price") or 0) * float(p.get("quantity") or 0)
-                for p in self.positions.values()
+                float(p.get("entry_price") or 0) * float(p.get("quantity") or 0) for p in self.positions.values()
             )
-            exposure = cluster_exposure(
-                self.positions, symbol, order_value,
-                correlation_monitor, "BTC", equity)
+            exposure = cluster_exposure(self.positions, symbol, order_value, correlation_monitor, "BTC", equity)
             cap = config.MAX_CLUSTER_EXPOSURE_PCT
             if exposure.get("exposure_pct") is not None and exposure["exposure_pct"] > cap:
-                ineligible = {"symbol": symbol, "action": "BUY_BLOCKED",
-                              "price": entry_price, "reason": "correlation_cluster_cap",
-                              "strategy": strat_name, "timestamp": time.time(),
-                              "exposure": exposure, "cap_pct": cap}
-                await database.save_signal({
-                    "symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                    "reason": "correlation_cluster_cap", "strategy": strat_name,
-                    "timestamp": time.time(), "exposure_pct": exposure.get("exposure_pct"),
-                    "cap_pct": cap})
-                print(f"[Correlation] {symbol} giriş engellendi: küme pozlaması %{exposure.get('exposure_pct')} > %{cap}", flush=True)
+                ineligible = {
+                    "symbol": symbol,
+                    "action": "BUY_BLOCKED",
+                    "price": entry_price,
+                    "reason": "correlation_cluster_cap",
+                    "strategy": strat_name,
+                    "timestamp": time.time(),
+                    "exposure": exposure,
+                    "cap_pct": cap,
+                }
+                await database.save_signal(
+                    {
+                        "symbol": symbol,
+                        "action": "BUY_BLOCKED",
+                        "price": entry_price,
+                        "reason": "correlation_cluster_cap",
+                        "strategy": strat_name,
+                        "timestamp": time.time(),
+                        "exposure_pct": exposure.get("exposure_pct"),
+                        "cap_pct": cap,
+                    }
+                )
+                print(
+                    f"[Correlation] {symbol} giriş engellendi: küme pozlaması %{exposure.get('exposure_pct')} > %{cap}",
+                    flush=True,
+                )
                 return ineligible
         except Exception as exc:
             print(f"[Correlation] S5 kapı değerlendirmesi atlandı: {exc}", flush=True)
@@ -1383,13 +1706,21 @@ class ScalpAnalyzer:
         # orderflow okunur. Spread hiçbir likidite kapısında koşul
         # değildir; derinlik ve hacim eşikleri aynen uygulanır.
         liquid, details = self.market.liquidity_status(
-            symbol, order_value,
-            ignore_ws_freshness=(strat_name in ("CHAT_PREDICTION", "AUTO_PAPER", "GLOBAL_LEAD_LAG")))
+            symbol,
+            order_value,
+            ignore_ws_freshness=(strat_name in ("CHAT_PREDICTION", "AUTO_PAPER", "GLOBAL_LEAD_LAG")),
+        )
         if not liquid and strat_name != "GLOBAL_LEAD_LAG":
             reason = self._liquidity_reason(details, "entry_recheck_failed")
-            ineligible = {"symbol": symbol, "action": "ENTRY_INELIGIBLE", "price": entry_price,
-                          "reason": reason, "strategy": strat_name, "timestamp": time.time(),
-                          "liquidity": details}
+            ineligible = {
+                "symbol": symbol,
+                "action": "ENTRY_INELIGIBLE",
+                "price": entry_price,
+                "reason": reason,
+                "strategy": strat_name,
+                "timestamp": time.time(),
+                "liquidity": details,
+            }
             print(f"[Likidite] {symbol} giriş ön-koşulu sağlanmadı: {reason}")
             return ineligible, details
         return None, details
@@ -1397,9 +1728,12 @@ class ScalpAnalyzer:
     def _expected_net_values(self, strat_name: str, requested_tp_pct, order_value: float):
         """Beklenen brüt/net kâr (maliyet farkındalıklı kapı için). Döner: (gross, net, target_pct)."""
         if not self.market:
-            return None, None
-        target_pct = float(requested_tp_pct) if (strat_name == "GLOBAL_LEAD_LAG" and requested_tp_pct) \
+            return None, None, None
+        target_pct = (
+            float(requested_tp_pct)
+            if (strat_name == "GLOBAL_LEAD_LAG" and requested_tp_pct)
             else config.SPOT_PROFIT_TARGET_PCT
+        )
         target_value = order_value * (1 + target_pct)
         expected_gross = order_value * target_pct
         expected_fees = (order_value + target_value) * config.COMMISSION_PCT
@@ -1415,13 +1749,21 @@ class ScalpAnalyzer:
         min_net = config.MIN_EXPECTED_NET_PNL_TRY
         if strat_name == "GLOBAL_LEAD_LAG" or expected_net is None or expected_net >= min_net:
             return False
-        await database.save_signal({"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                                    "reason": "expected_net_below_floor", "strategy": strat_name,
-                                    "timestamp": time.time()})
+        await database.save_signal(
+            {
+                "symbol": symbol,
+                "action": "BUY_BLOCKED",
+                "price": entry_price,
+                "reason": "expected_net_below_floor",
+                "strategy": strat_name,
+                "timestamp": time.time(),
+            }
+        )
         return True
 
-    def _compute_planned_exits(self, strat_name: str, requested_stop_pct, requested_tp_pct,
-                               requested_hold_sec, entry_context_extra):
+    def _compute_planned_exits(
+        self, strat_name: str, requested_stop_pct, requested_tp_pct, requested_hold_sec, entry_context_extra
+    ):
         """Planlanan SL/TP/max-hold yüzdeleri. Döner: (tp_pct, sl_pct, hold_sec, no_initial_stop)."""
         no_initial_stop = False
         if strat_name in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG"):
@@ -1441,8 +1783,9 @@ class ScalpAnalyzer:
             if no_initial_stop:
                 planned_stop_loss_pct = 0.0
             else:
-                planned_stop_loss_pct = float(requested_stop_pct) if requested_stop_pct is not None \
-                    else config.VELOCITY_AUTO_SL_PCT / 100.0
+                planned_stop_loss_pct = (
+                    float(requested_stop_pct) if requested_stop_pct is not None else config.VELOCITY_AUTO_SL_PCT / 100.0
+                )
             planned_take_profit_pct = float(requested_tp_pct) if requested_tp_pct is not None else None
             # D-02 (2026-09-12): çağıran (velocity.py) max_hold_sec göndermese
             # de belgelenen 30dk max-hold uygulanmalı. Eski kod None bırakıyor,
@@ -1452,36 +1795,57 @@ class ScalpAnalyzer:
             planned_max_hold_sec = self._planned_max_hold_sec(requested_hold_sec)
             return planned_take_profit_pct, planned_stop_loss_pct, planned_max_hold_sec, no_initial_stop
         planned_take_profit_pct = (
-            float(requested_tp_pct) if strat_name == "LLM_PAPER" and requested_tp_pct is not None
-            else None if strat_name == "LLM_PAPER" else config.SPOT_PROFIT_TARGET_PCT
+            float(requested_tp_pct)
+            if strat_name == "LLM_PAPER" and requested_tp_pct is not None
+            else None
+            if strat_name == "LLM_PAPER"
+            else config.SPOT_PROFIT_TARGET_PCT
         )
         planned_stop_loss_pct = (
-            float(requested_stop_pct) if strat_name == "LLM_PAPER" and requested_stop_pct is not None
-            else None if strat_name == "LLM_PAPER" else config.HARD_STOP_LOSS_PCT
+            float(requested_stop_pct)
+            if strat_name == "LLM_PAPER" and requested_stop_pct is not None
+            else None
+            if strat_name == "LLM_PAPER"
+            else config.HARD_STOP_LOSS_PCT
         )
         planned_max_hold_sec = (
-            int(requested_hold_sec) if strat_name == "LLM_PAPER" and requested_hold_sec is not None
-            else None if strat_name == "LLM_PAPER" else config.MAX_POSITION_HOLD_SEC
+            int(requested_hold_sec)
+            if strat_name == "LLM_PAPER" and requested_hold_sec is not None
+            else None
+            if strat_name == "LLM_PAPER"
+            else config.MAX_POSITION_HOLD_SEC
         )
         return planned_take_profit_pct, planned_stop_loss_pct, planned_max_hold_sec, no_initial_stop
 
-    def _build_entry_context(self, symbol: str, entry_price, strat_name: str, order_value: float,
-                             details: dict, expected_gross, expected_net,
-                             planned_take_profit_pct, planned_stop_loss_pct, planned_max_hold_sec,
-                             entry_context_extra):
+    def _build_entry_context(
+        self,
+        symbol: str,
+        entry_price,
+        strat_name: str,
+        order_value: float,
+        details: dict,
+        expected_gross,
+        expected_net,
+        planned_take_profit_pct,
+        planned_stop_loss_pct,
+        planned_max_hold_sec,
+        entry_context_extra,
+    ):
         """Açılış `entry_context`'ini (kalibrasyon/aktivite/TA/MTF dahil) inşa eder."""
         flow = (self.market.get_orderflow(symbol) or {}) if self.market else {}
-        entry_context = {"strategy_revision": config.STRATEGY_REVISION,
-                         "liquidity": details if self.market else {},
-                         "expected_gross_pnl_try": expected_gross if self.market else None,
-                         "expected_net_pnl_try": expected_net if self.market else None,
-                         "commission_pct": paper_ledger.commission_pct(),  # 2026-10-16 (maliyet/çıkış): efektif oran
-                         "estimated_slippage_pct": config.ESTIMATED_SLIPPAGE_PCT,
-                         "profit_target_pct": planned_take_profit_pct,
-                         "stop_loss_pct": planned_stop_loss_pct,
-                         "max_hold_sec": planned_max_hold_sec,
-                         "order_value_try": order_value,
-                         "partial_order": order_value < config.DEFAULT_ORDER_USDT}
+        entry_context = {
+            "strategy_revision": config.STRATEGY_REVISION,
+            "liquidity": details if self.market else {},
+            "expected_gross_pnl_try": expected_gross if self.market else None,
+            "expected_net_pnl_try": expected_net if self.market else None,
+            "commission_pct": paper_ledger.commission_pct(),  # 2026-10-16 (maliyet/çıkış): efektif oran
+            "estimated_slippage_pct": config.ESTIMATED_SLIPPAGE_PCT,
+            "profit_target_pct": planned_take_profit_pct,
+            "stop_loss_pct": planned_stop_loss_pct,
+            "max_hold_sec": planned_max_hold_sec,
+            "order_value_try": order_value,
+            "partial_order": order_value < config.DEFAULT_ORDER_USDT,
+        }
         # D-11 (2026-09-26 denetimi, YÜKSEK) — kalibrasyon canlıda ÖLÜYDÜ.
         # `calibration.build_buckets` hacim oranını önce
         # `entry_context["candles"]["volumes"]` listesinden, olmazsa
@@ -1515,8 +1879,7 @@ class ScalpAnalyzer:
         if entry_context_extra:
             entry_context["signal_context"] = dict(entry_context_extra)
         if self.market:
-            entry_context["technical"] = self._technical_snapshot(
-                symbol, entry_price, strat_name, order_value, flow)
+            entry_context["technical"] = self._technical_snapshot(symbol, entry_price, strat_name, order_value, flow)
         return entry_context
 
     def _technical_snapshot(self, symbol: str, entry_price, strat_name: str, order_value: float, flow: dict):
@@ -1528,10 +1891,7 @@ class ScalpAnalyzer:
             "1d": daily_klines,
         }
         technical = calculate_snapshot(
-            symbol, entry_price, symbol_klines,
-            flow,
-            self.market.ticker_24h.get(symbol, 0),
-            order_value, technical_tf
+            symbol, entry_price, symbol_klines, flow, self.market.ticker_24h.get(symbol, 0), order_value, technical_tf
         )
         # Persist the same M1/M5/M15/H1/H4 evidence that the radar uses.
         # Missing cache data is recorded explicitly as data_ready=False;
@@ -1540,7 +1900,8 @@ class ScalpAnalyzer:
         for timeframe in ("1m", "5m", "15m", "1h", "4h"):
             history = self.market.klines.get(timeframe, {}).get(symbol.upper(), {})
             snapshot = calculate_snapshot(
-                symbol, entry_price,
+                symbol,
+                entry_price,
                 {timeframe: history, "1d": daily_klines},
                 flow,
                 self.market.ticker_24h.get(symbol, 0),
@@ -1552,9 +1913,16 @@ class ScalpAnalyzer:
         technical["mtf_timeframes"] = list(mtf_snapshots)
         return technical
 
-    def _apply_exit_plan_fields(self, pos: dict, entry_price, strat_name: str,
-                                planned_take_profit_pct, planned_stop_loss_pct,
-                                planned_max_hold_sec, no_initial_stop: bool):
+    def _apply_exit_plan_fields(
+        self,
+        pos: dict,
+        entry_price,
+        strat_name: str,
+        planned_take_profit_pct,
+        planned_stop_loss_pct,
+        planned_max_hold_sec,
+        no_initial_stop: bool,
+    ):
         """Pozisyona stop/TP/max-hold alanlarını yazar (strategy-özel çıkış modeli dahil)."""
         if strat_name == "LLM_PAPER":
             if planned_stop_loss_pct is not None:
@@ -1605,12 +1973,18 @@ class ScalpAnalyzer:
         pos["system_atr"] = float(atr or 0)
         pos["system_risk_reward"] = config.SYSTEM_RISK_REWARD
         pos["system_exit_model"] = (
-            "lead_lag_plan" if strat_name == "GLOBAL_LEAD_LAG"
-            else ("chat_replay_plan" if planned_take_profit_pct is not None else "velocity_no_plan")
-        ) if strat_name in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG") else "atr_trailing_after_rr_target"
+            (
+                "lead_lag_plan"
+                if strat_name == "GLOBAL_LEAD_LAG"
+                else ("chat_replay_plan" if planned_take_profit_pct is not None else "velocity_no_plan")
+            )
+            if strat_name in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
+            else "atr_trailing_after_rr_target"
+        )
 
-    async def _commit_position(self, symbol: str, entry_price, strat_name: str, pos: dict,
-                               sig: dict, next_cash: float, quantity: float):
+    async def _commit_position(
+        self, symbol: str, entry_price, strat_name: str, pos: dict, sig: dict, next_cash: float, quantity: float
+    ):
         """Atomik pozisyon yazımı; DB hatasında bellek pozisyonunu geri alır."""
         try:
             await database.commit_open_position(symbol, symbol.replace("TRY", ""), next_cash, quantity, pos, sig)
@@ -1621,18 +1995,48 @@ class ScalpAnalyzer:
             # ve rapor sayfasında "AÇIK" görünen ama DB'de olmayan hayalet
             # sinyaller oluşur.
             self.positions.pop(symbol, None)
-            if any(token in error_text for token in ("duplicate key", "unique constraint", "already_open", "max_open_positions_reached", "insufficient_paper_balance")):
+            if any(
+                token in error_text
+                for token in (
+                    "duplicate key",
+                    "unique constraint",
+                    "already_open",
+                    "max_open_positions_reached",
+                    "insufficient_paper_balance",
+                )
+            ):
                 self.positions = await database.load_positions()
-                reason = "max_open_positions_reached" if "max_open_positions" in error_text else "insufficient_paper_balance" if "insufficient" in error_text else "position_already_open"
-                await database.save_signal({"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                                            "reason": reason, "strategy": strat_name, "timestamp": time.time()})
-                return {"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                        "reason": reason, "strategy": strat_name, "timestamp": time.time()}
+                reason = (
+                    "max_open_positions_reached"
+                    if "max_open_positions" in error_text
+                    else "insufficient_paper_balance"
+                    if "insufficient" in error_text
+                    else "position_already_open"
+                )
+                await database.save_signal(
+                    {
+                        "symbol": symbol,
+                        "action": "BUY_BLOCKED",
+                        "price": entry_price,
+                        "reason": reason,
+                        "strategy": strat_name,
+                        "timestamp": time.time(),
+                    }
+                )
+                return {
+                    "symbol": symbol,
+                    "action": "BUY_BLOCKED",
+                    "price": entry_price,
+                    "reason": reason,
+                    "strategy": strat_name,
+                    "timestamp": time.time(),
+                }
             raise
         return sig
 
-    def _build_position_fill(self, entry_price: float, order_value: float, try_balance: float
-                             ) -> tuple[float, float, float, float]:
+    def _build_position_fill(
+        self, entry_price: float, order_value: float, try_balance: float
+    ) -> tuple[float, float, float, float]:
         """Dolum fiyatı, adet, komisyon ve kalan nakit.
 
         D-08 (2026-09-12): fiilî ALIŞ dolumuna kayma (slippage) uygulanır.
@@ -1654,34 +2058,68 @@ class ScalpAnalyzer:
         commission = order_value * paper_ledger.commission_pct()
         return fill, quantity, commission, try_balance - order_value - commission
 
-    def _build_position_dict(self, symbol: str, fill: float, quantity: float, strat_name: str,
-                             requested_tp_pct, entry_context: dict) -> dict:
+    def _build_position_dict(
+        self, symbol: str, fill: float, quantity: float, strat_name: str, requested_tp_pct, entry_context: dict
+    ) -> dict:
         """Yeni pozisyon kaydı (exit alanları SONRA `_apply_exit_plan_fields` ile yazılır)."""
         return {
             "side": "LONG",  # Binance TR Spot olduğu için her zaman LONG
             "entry_price": fill,
-            "spot_profit_target": fill * (1 + (float(requested_tp_pct) if strat_name == "LLM_PAPER" and requested_tp_pct is not None else config.SPOT_PROFIT_TARGET_PCT)),
-            "quantity": quantity, "entry_time": time.time(), "strategy": strat_name, "layers": 1,
+            "spot_profit_target": fill
+            * (
+                1
+                + (
+                    float(requested_tp_pct)
+                    if strat_name == "LLM_PAPER" and requested_tp_pct is not None
+                    else config.SPOT_PROFIT_TARGET_PCT
+                )
+            ),
+            "quantity": quantity,
+            "entry_time": time.time(),
+            "strategy": strat_name,
+            "layers": 1,
             "trade_id": uuid.uuid4().hex,
-            "max_price": fill, "min_price": fill, "entry_context": entry_context,
+            "max_price": fill,
+            "min_price": fill,
+            "entry_context": entry_context,
             "entry_layers": [{"entry_price": float(fill), "quantity": quantity}],
             "symbol": symbol,
         }
 
-    def _build_open_signal(self, symbol: str, fill: float, strat_name: str, pos: dict,
-                           order_value: float, quantity: float) -> dict:
+    def _build_open_signal(
+        self, symbol: str, fill: float, strat_name: str, pos: dict, order_value: float, quantity: float
+    ) -> dict:
         """Açılış sinyali (rapor/WS). D-03: raporlanan büyüklük FİİLEN kullanılan olsun.
 
         Eskiden velocity tarafı talep ettiği %50'yi raporluyordu ama gerçekleşen
         %10'du; artık ikisi aynı kaynaktan okunabilir.
         BİRİM: TRY notional (quantity DEĞİL).
         """
-        return {"symbol": symbol, "action": "BUY_SIGNAL", "price": fill, "reason": "position_opened",
-                "strategy": strat_name, "trade_id": pos.get("trade_id"),
-                "strategy_revision": config.STRATEGY_REVISION, "timestamp": time.time(),
-                "order_value_try": order_value, "quantity": quantity}
+        return {
+            "symbol": symbol,
+            "action": "BUY_SIGNAL",
+            "price": fill,
+            "reason": "position_opened",
+            "strategy": strat_name,
+            "trade_id": pos.get("trade_id"),
+            "strategy_revision": config.STRATEGY_REVISION,
+            "timestamp": time.time(),
+            "order_value_try": order_value,
+            "quantity": quantity,
+        }
 
-    async def _open_position_unlocked(self, symbol, entry_price, side="LONG", strat_name="CHAT_PREDICTION", requested_order_value=None, requested_stop_pct=None, requested_tp_pct=None, requested_hold_sec=None, entry_context_extra=None):
+    async def _open_position_unlocked(
+        self,
+        symbol,
+        entry_price,
+        side="LONG",
+        strat_name="CHAT_PREDICTION",
+        requested_order_value=None,
+        requested_stop_pct=None,
+        requested_tp_pct=None,
+        requested_hold_sec=None,
+        entry_context_extra=None,
+    ):
         """Pozisyon aç — aşamalı orkestratör (tüm giriş yollarının son yazıcı sınırı).
 
         Aşamalar: pasif sembol -> LLM guard -> pozisyon çakışması ->
@@ -1713,7 +2151,8 @@ class ScalpAnalyzer:
             return _payload
 
         try_balance, order_value = await self._resolve_entry_order_value(
-            symbol, entry_price, strat_name, requested_order_value, entry_context_extra)
+            symbol, entry_price, strat_name, requested_order_value, entry_context_extra
+        )
         if order_value is None:
             return None
 
@@ -1725,31 +2164,43 @@ class ScalpAnalyzer:
         if blocked is not None:
             return blocked
 
-        expected_gross, expected_net, _target_pct = self._expected_net_values(
-            strat_name, requested_tp_pct, order_value)
+        expected_gross, expected_net, _target_pct = self._expected_net_values(strat_name, requested_tp_pct, order_value)
         if await self._expected_net_gate(symbol, entry_price, strat_name, expected_net):
-            return {"symbol": symbol, "action": "BUY_BLOCKED", "price": entry_price,
-                    "reason": "expected_net_below_floor", "strategy": strat_name,
-                    "timestamp": time.time(),
-                    "detail": {"expected_net": round(expected_net, 4), "min_net": config.MIN_EXPECTED_NET_PNL_TRY}}
+            return {
+                "symbol": symbol,
+                "action": "BUY_BLOCKED",
+                "price": entry_price,
+                "reason": "expected_net_below_floor",
+                "strategy": strat_name,
+                "timestamp": time.time(),
+                "detail": {"expected_net": round(expected_net, 4), "min_net": config.MIN_EXPECTED_NET_PNL_TRY},
+            }
 
         planned_tp, planned_sl, planned_hold, no_initial_stop = self._compute_planned_exits(
-            strat_name, requested_stop_pct, requested_tp_pct, requested_hold_sec, entry_context_extra)
+            strat_name, requested_stop_pct, requested_tp_pct, requested_hold_sec, entry_context_extra
+        )
 
         entry_context = self._build_entry_context(
-            symbol, entry_price, strat_name, order_value, details, expected_gross, expected_net,
-            planned_tp, planned_sl, planned_hold, entry_context_extra)
+            symbol,
+            entry_price,
+            strat_name,
+            order_value,
+            details,
+            expected_gross,
+            expected_net,
+            planned_tp,
+            planned_sl,
+            planned_hold,
+            entry_context_extra,
+        )
 
-        fill, quantity, _commission, next_cash = self._build_position_fill(
-            entry_price, order_value, try_balance)
+        fill, quantity, _commission, next_cash = self._build_position_fill(entry_price, order_value, try_balance)
         # Pyramid/katman açılımı BB-MFI ile kaldırıldı: zaten açık pozisyon
         # yukarıda BUY_BLOCKED ile reddedilir; burada her zaman yeni pozisyon.
-        pos = self._build_position_dict(symbol, fill, quantity, strat_name,
-                                        requested_tp_pct, entry_context)
+        pos = self._build_position_dict(symbol, fill, quantity, strat_name, requested_tp_pct, entry_context)
         # Orijinal davranış: LLM_PAPER dışı tüm stratejilerde exit alanları
         # (market olmasa bile; atr None kalır) yazılır.
-        self._apply_exit_plan_fields(pos, fill, strat_name, planned_tp, planned_sl,
-                                     planned_hold, no_initial_stop)
+        self._apply_exit_plan_fields(pos, fill, strat_name, planned_tp, planned_sl, planned_hold, no_initial_stop)
         self.positions[symbol] = pos
         sig = self._build_open_signal(symbol, fill, strat_name, pos, order_value, quantity)
         return await self._commit_position(symbol, fill, strat_name, pos, sig, next_cash, quantity)

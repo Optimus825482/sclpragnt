@@ -24,9 +24,7 @@ class RegressionContracts(unittest.TestCase):
 
         self.assertIn('"entry_time": pos.get("entry_time")', source)
         self.assertGreaterEqual(
-            source.count(
-                'sort(key=lambda item: float(item.get("entry_time") or 0), reverse=True)'
-            ),
+            source.count('sort(key=lambda item: float(item.get("entry_time") or 0), reverse=True)'),
             2,
         )
 
@@ -38,15 +36,15 @@ class RegressionContracts(unittest.TestCase):
             "DODOTRY",
         )
         self.assertEqual(
-            _price_watch_symbol([
-                {"role": "user", "content": "DODOTRY ne durumda?"},
-                {"role": "user", "content": "fiyatı canlı izle"},
-            ]),
+            _price_watch_symbol(
+                [
+                    {"role": "user", "content": "DODOTRY ne durumda?"},
+                    {"role": "user", "content": "fiyatı canlı izle"},
+                ]
+            ),
             "DODOTRY",
         )
-        self.assertIsNone(
-            _price_watch_symbol([{"role": "user", "content": "DODOTRY analiz et"}])
-        )
+        self.assertIsNone(_price_watch_symbol([{"role": "user", "content": "DODOTRY analiz et"}]))
 
     def test_strategy_chat_has_live_analysis_and_price_sse_contract(self):
         source = _backend_sources()
@@ -76,17 +74,31 @@ class RegressionContracts(unittest.TestCase):
         self.assertEqual(pine_profile("v3")["stop_pct"], 0.08882)
         self.assertEqual(pine_profile("v3")["tp_pct"], 0.02317)
 
-
-
     def test_portfolio_replay_reads_normalized_historical_candles(self):
         from scripts.run_portfolio_backtest import rows_to_series
 
-        series = rows_to_series([
-            {"open_time": 1_000_000, "close_time": 1_299_999, "open": 100.0, "high": 103.0,
-             "low": 99.0, "close": 102.0, "volume": 12.0},
-            {"open_time": 1_300_000, "close_time": 1_599_999, "open": 102.0, "high": 104.0,
-             "low": 101.0, "close": 103.0, "volume": 15.0},
-        ])
+        series = rows_to_series(
+            [
+                {
+                    "open_time": 1_000_000,
+                    "close_time": 1_299_999,
+                    "open": 100.0,
+                    "high": 103.0,
+                    "low": 99.0,
+                    "close": 102.0,
+                    "volume": 12.0,
+                },
+                {
+                    "open_time": 1_300_000,
+                    "close_time": 1_599_999,
+                    "open": 102.0,
+                    "high": 104.0,
+                    "low": 101.0,
+                    "close": 103.0,
+                    "volume": 15.0,
+                },
+            ]
+        )
 
         self.assertEqual(series["opens"], [100.0, 102.0])
         self.assertEqual(series["closes"], [102.0, 103.0])
@@ -96,13 +108,22 @@ class RegressionContracts(unittest.TestCase):
         from scripts.run_portfolio_backtest import load_market
 
         start_ts, end_ts, days = 2_000_000, 2_100_000, 1
-        cached_rows = [{"open_time": 1_000_000, "close_time": 1_299_999,
-                        "open": 100.0, "high": 103.0, "low": 99.0,
-                        "close": 102.0, "volume": 12.0}]
+        cached_rows = [
+            {
+                "open_time": 1_000_000,
+                "close_time": 1_299_999,
+                "open": 100.0,
+                "high": 103.0,
+                "low": 99.0,
+                "close": 102.0,
+                "volume": 12.0,
+            }
+        ]
 
         async def exercise():
-            with patch("scripts.run_portfolio_backtest.database.get_market_candles",
-                       new=AsyncMock(return_value=cached_rows)) as get_candles:
+            with patch(
+                "scripts.run_portfolio_backtest.database.get_market_candles", new=AsyncMock(return_value=cached_rows)
+            ) as get_candles:
                 loaded = await load_market(["BTCTRY"], days, "historical-db", start_ts, end_ts)
             return loaded, get_candles.await_args.args
 
@@ -162,7 +183,7 @@ class RegressionContracts(unittest.TestCase):
                 self.statements.append((sql, params))
                 head = sql.lstrip().upper()
                 if head.startswith("INSERT"):
-                    return _Cursor(rowcount=1)          # yeni tetik kaydı yazıldı
+                    return _Cursor(rowcount=1)  # yeni tetik kaydı yazıldı
                 if head.startswith("SELECT"):
                     return _Cursor(row={"id": 7, "event_key": params[0]})
                 return _Cursor()
@@ -181,20 +202,17 @@ class RegressionContracts(unittest.TestCase):
         with patch("app.database._run_db", new=fake_run_db):
             asyncio.run(database.record_alert_trigger(7, "evt:1", 42.0, "mesaj"))
 
-        updates = [(s, p) for s, p in conn.statements
-                   if s.lstrip().upper().startswith("UPDATE")]
+        updates = [(s, p) for s, p in conn.statements if s.lstrip().upper().startswith("UPDATE")]
         self.assertEqual(1, len(updates), "rearm UPDATE'i üretilmedi")
         sql = updates[0][0]
-        self.assertIn("ELSE FALSE END", sql,
-                      "rearm bayrağı GERÇEK SQL boolean FALSE ile yazılmalı (Postgres)")
-        self.assertNotIn("ELSE ? END", sql,
-                         "boolean literal parametreleştirildi → Postgres tip hatası")
-        self.assertIn("WHEN rearm_threshold IS NULL", sql,
-                      "rearm yalnız rearm_threshold tanımlıyken sıfırlanmalı")
+        self.assertIn("ELSE FALSE END", sql, "rearm bayrağı GERÇEK SQL boolean FALSE ile yazılmalı (Postgres)")
+        self.assertNotIn("ELSE ? END", sql, "boolean literal parametreleştirildi → Postgres tip hatası")
+        self.assertIn("WHEN rearm_threshold IS NULL", sql, "rearm yalnız rearm_threshold tanımlıyken sıfırlanmalı")
         self.assertEqual(1, conn.commits, "tetik kaydı için tam bir COMMIT olmalı")
 
     def test_tts_normalizes_turkish_market_numbers(self):
         from app.main import _speech_text
+
         spoken = _speech_text("-0.719 · %0.147 · 1283x · 5m · 1h · 12.18 😀")
         self.assertIn("eksi 0 virgül 719", spoken)
         self.assertIn("yüzde 0 virgül 147", spoken)
@@ -203,8 +221,6 @@ class RegressionContracts(unittest.TestCase):
         self.assertIn("1 saat", spoken)
         self.assertIn("12 virgül 18", spoken)
         self.assertNotIn("😀", spoken)
-
-
 
     # 2026-10-07: burada üç adet `self.assertTrue(True)` no-op testi vardı
     # (test_backtest_fill_model_charges_round_trip_costs,
@@ -247,14 +263,18 @@ class RegressionContracts(unittest.TestCase):
             "liquidity": {"spread_pct": 0.166, "orderflow_imbalance": -0.399},
             "channels": {"bollinger": {"upper": 1.202}},
         }
-        ok, reasons = _llm_entry_quality_gate(snapshot, {
-            "trades": 4, "current_loss_streak": 3, "expectancy_net_pnl": -0.5,
-        })
+        ok, reasons = _llm_entry_quality_gate(
+            snapshot,
+            {
+                "trades": 4,
+                "current_loss_streak": 3,
+                "expectancy_net_pnl": -0.5,
+            },
+        )
         self.assertFalse(ok)
         self.assertIn("overbought_rsi", reasons)
         self.assertIn("negative_orderflow", reasons)
         self.assertIn("symbol_loss_streak", reasons)
-
 
     def test_llm_system_prompt_has_trade_manager_rules(self):
         source = (ROOT / "app" / "llm_analysis.py").read_text(encoding="utf-8")
@@ -266,21 +286,20 @@ class RegressionContracts(unittest.TestCase):
         self.assertIn('@app.get("/api/llm/entry-policy")', source)
         self.assertIn('"policy_version": "scalper-trade-manager-v2"', source)
 
-
     def test_llm_reentry_cooldown_is_shorter_after_profit(self):
         source = (ROOT / "app" / "analyzer.py").read_text(encoding="utf-8")
         config_source = (ROOT / "app" / "config.py").read_text(encoding="utf-8")
-        self.assertIn('LLM_PROFIT_REENTRY_COOLDOWN_SEC', source)
+        self.assertIn("LLM_PROFIT_REENTRY_COOLDOWN_SEC", source)
         self.assertIn('float(trade.get("pnl") or 0.0) > 0', source)
-        self.assertIn('str(5 * 60)', config_source)
-        self.assertIn('str(30 * 60)', config_source)
+        self.assertIn("str(5 * 60)", config_source)
+        self.assertIn("str(30 * 60)", config_source)
 
     def test_alert_can_trigger_gated_paper_entry(self):
         source = (ROOT / "app" / "alerting.py").read_text(encoding="utf-8")
         main_source = _backend_sources()
-        self.assertIn('on_paper_trigger=None', source)
+        self.assertIn("on_paper_trigger=None", source)
         self.assertIn('"auto_paper_trade" in channels', source)
-        self.assertIn('on_paper_trigger=auto_open_from_alert', main_source)
+        self.assertIn("on_paper_trigger=auto_open_from_alert", main_source)
         self.assertIn('"source": "market_alert"', main_source)
         self.assertIn('"auto_paper_trade"', main_source)
 
@@ -290,40 +309,41 @@ class RegressionContracts(unittest.TestCase):
 
     def test_postgres_backup_is_custom_format_and_validated(self):
         source = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
-        self.assertIn('async def _create_postgres_backup()', source)
+        self.assertIn("async def _create_postgres_backup()", source)
         self.assertIn('"--format=custom"', source)
         self.assertIn('"--no-acl"', source)
         self.assertIn('backup_file.read(5) != b"PGDMP"', source)
         self.assertIn('["pg_restore", "--list", path]', source)
-        self.assertIn('headers={"X-Backup-Format": "postgresql-custom", "X-Backup-Verified": "PGDMP"}', source)
+        # Başlık sözlüğü artık ayrı bir değişkene atanıyor (Content-Disposition eklendi).
+        self.assertIn('headers = {"X-Backup-Format": "postgresql-custom", "X-Backup-Verified": "PGDMP"}', source)
 
     def test_settings_uses_validated_postgres_backup_route(self):
         source = (ROOT.parent / "frontend" / "app" / "settings" / "page.tsx").read_text(encoding="utf-8")
-        self.assertIn('`${API_BASE}/api/postgres/backup`', source)
-        self.assertIn('Sunucunun ürettiği dosya geçerli PostgreSQL custom-format yedeği değil', source)
+        self.assertIn("`${API_BASE}/api/postgres/backup`", source)
+        self.assertIn("Sunucunun ürettiği dosya geçerli PostgreSQL custom-format yedeği değil", source)
 
     def test_production_entrypoint_is_postgres_only(self):
         source = (ROOT / "entrypoint.sh").read_text(encoding="utf-8")
-        self.assertIn('${DB_BACKEND:-postgres}', source)
-        self.assertIn('DATABASE_URL', source)
-        self.assertIn('exit 1', source)
+        self.assertIn("${DB_BACKEND:-postgres}", source)
+        self.assertIn("DATABASE_URL", source)
+        self.assertIn("exit 1", source)
 
     def test_default_skill_uses_postgres_boolean_literal(self):
         source = (ROOT / "app" / "database.py").read_text(encoding="utf-8")
         # 2026-09-04: veri katmanı postgres-only; SQLite literal'i kalmamalı.
         self.assertIn('enabled_literal = "TRUE"', source)
         self.assertNotIn('enabled_literal = "1"', source)
-        self.assertIn('VALUES(?,?,{enabled_literal},?)', source)
+        self.assertIn("VALUES(?,?,{enabled_literal},?)", source)
 
     def test_postgres_migration_retries_transient_connection_failures(self):
         source = (ROOT / "scripts" / "run_postgres_migration.py").read_text(encoding="utf-8")
-        self.assertIn('_MAX_ATTEMPTS = 20', source)
-        self.assertIn('for attempt in range(1, _MAX_ATTEMPTS + 1)', source)
-        self.assertIn('await asyncio.sleep(_RETRY_SLEEP_SEC)', source)
+        self.assertIn("_MAX_ATTEMPTS = 20", source)
+        self.assertIn("for attempt in range(1, _MAX_ATTEMPTS + 1)", source)
+        self.assertIn("await asyncio.sleep(_RETRY_SLEEP_SEC)", source)
         self.assertIn('"LockNotAvailableError"', source)
-        self.assertIn('pg_advisory_lock', source)
-        self.assertIn('schema_sha256', source)
-        self.assertIn('PostgreSQL migration bağlantı/kilit beklemesi tükendi', source)
+        self.assertIn("pg_advisory_lock", source)
+        self.assertIn("schema_sha256", source)
+        self.assertIn("PostgreSQL migration bağlantı/kilit beklemesi tükendi", source)
 
     def test_compose_forces_postgres_backend(self):
         source = (ROOT.parent / "docker-compose.yaml").read_text(encoding="utf-8")
@@ -335,6 +355,7 @@ class RegressionContracts(unittest.TestCase):
         ile düştü. Compose geçerli YAML olmalı ve HİÇBİR blokta yinelenen anahtar
         bulunmamalı (aksi halde Coolify deploy'u servis seçemez)."""
         import yaml
+
         path = ROOT.parent / "docker-compose.yaml"
         raw = path.read_text(encoding="utf-8")
         data = yaml.safe_load(raw)
@@ -346,6 +367,7 @@ class RegressionContracts(unittest.TestCase):
         # 2) Yinelenen anahtar taraması (indent bazlı; YAML aynı bloğu son kazanır
         #    diye sessizce yutar — bu yüzden elle tararız).
         import re
+
         stack: list[tuple[int, dict]] = []
         dups: list[str] = []
         for i, ln in enumerate(raw.splitlines(), 1):
@@ -387,17 +409,20 @@ class RegressionContracts(unittest.TestCase):
         #    olmalı.
         net_labels = [l for l in labels if l.startswith("traefik.docker.network=")]
         self.assertEqual(
-            len(net_labels), 1,
+            len(net_labels),
+            1,
             "gateway çok ağlı; tam olarak bir traefik.docker.network etiketi olmalı",
         )
         target_net = net_labels[0].split("=", 1)[1]
         self.assertIn(
-            target_net, gw.get("networks", []),
+            target_net,
+            gw.get("networks", []),
             f"traefik.docker.network={target_net} gateway'in ağları arasında değil",
         )
         # 3) Traefik servisin portunu bilmeli (nginx 80 dinler).
         self.assertIn(
-            "traefik.http.services.gateway.loadbalancer.server.port=80", labels,
+            "traefik.http.services.gateway.loadbalancer.server.port=80",
+            labels,
             "loadbalancer.server.port yoksa Traefik servisi tanımlayamaz",
         )
 
@@ -419,26 +444,25 @@ class RegressionContracts(unittest.TestCase):
     def test_dynamic_top_gainer_monitor_and_symbol_activity_are_scheduled(self):
         source = _backend_sources()
         config_source = (ROOT / "app" / "config.py").read_text(encoding="utf-8")
-        self.assertIn('async def refresh_top_gainer_symbols()', source)
-        self.assertIn('async def refresh_symbol_activity()', source)
+        self.assertIn("async def refresh_top_gainer_symbols()", source)
+        self.assertIn("async def refresh_symbol_activity()", source)
         self.assertIn('_start_background(symbol_activity_loop, "symbol-activity")', source)
         self.assertIn('_start_background(top_gainers_refresh_loop, "top-gainers-monitor")', source)
-        self.assertNotIn('asyncio.create_task(top_gainers_refresh_loop()', source)
+        self.assertNotIn("asyncio.create_task(top_gainers_refresh_loop()", source)
         self.assertIn('@app.get("/api/market/top-gainers")', source)
-        self.assertIn('SYMBOL_ACTIVITY_REFRESH_SEC', config_source)
-        self.assertIn('SYMBOL_ACTIVITY_MIN_RANGE_15M_PCT', config_source)
-        self.assertIn('SYMBOL_ACTIVITY_FILTER_ENABLED', config_source)
-        self.assertIn('SYMBOL_ACTIVITY_STATUS', config_source)
-        self.assertIn('TOP_GAINERS_LIMIT = max(1, min(50', config_source)
-        self.assertIn('TOP_GAINERS_REFRESH_SEC = max(60', config_source)
+        self.assertIn("SYMBOL_ACTIVITY_REFRESH_SEC", config_source)
+        self.assertIn("SYMBOL_ACTIVITY_MIN_RANGE_15M_PCT", config_source)
+        self.assertIn("SYMBOL_ACTIVITY_FILTER_ENABLED", config_source)
+        self.assertIn("SYMBOL_ACTIVITY_STATUS", config_source)
+        self.assertIn("TOP_GAINERS_LIMIT = max(1, min(50", config_source)
+        self.assertIn("TOP_GAINERS_REFRESH_SEC = max(60", config_source)
         self.assertIn('source": "binance_tr_public_24h_ticker"', source)
         self.assertIn('known_try = set(await trading_symbols("TRY"))', source)
-
 
     def test_compose_has_bounded_shutdown_and_postgres_startup_grace(self):
         source = (ROOT.parent / "docker-compose.yaml").read_text(encoding="utf-8")
         self.assertGreaterEqual(source.count("stop_grace_period:"), 4)
-        postgres = source[source.index("  postgres:"):source.index("  backend:")]
+        postgres = source[source.index("  postgres:") : source.index("  backend:")]
         self.assertIn("start_period: 30s", postgres)
         self.assertIn("retries: 12", postgres)
 
@@ -461,12 +485,13 @@ class RegressionContracts(unittest.TestCase):
             saved.append(payload)
 
         activity = {"checks": {"m1_flat": False, "range_15m": True}}
-        with patch.object(config, "SYMBOL_ACTIVITY_FILTER_ENABLED", True), \
-                patch.object(config, "PASSIVE_SYMBOLS", {"PASSTRY"}), \
-                patch.object(config, "SYMBOL_ACTIVITY_STATUS", {"PASSTRY": activity}), \
-                patch.object(analyzer_mod.database, "save_signal", new=fake_save_signal):
-            blocked = asyncio.run(analyzer._open_position_unlocked(
-                "PASSTRY", 100.0, strat_name="MOMENTUM"))
+        with (
+            patch.object(config, "SYMBOL_ACTIVITY_FILTER_ENABLED", True),
+            patch.object(config, "PASSIVE_SYMBOLS", {"PASSTRY"}),
+            patch.object(config, "SYMBOL_ACTIVITY_STATUS", {"PASSTRY": activity}),
+            patch.object(analyzer_mod.database, "save_signal", new=fake_save_signal),
+        ):
+            blocked = asyncio.run(analyzer._open_position_unlocked("PASSTRY", 100.0, strat_name="MOMENTUM"))
 
         self.assertIsInstance(blocked, dict, "pasif sembol yazıcıda engellenmedi")
         self.assertEqual("BUY_BLOCKED", blocked["action"])
@@ -493,33 +518,34 @@ class RegressionContracts(unittest.TestCase):
             raise AssertionError("reached load_positions → pasif kapı atlandı (beklenen)")
 
         for strat in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG"):
-            with patch.object(config, "SYMBOL_ACTIVITY_FILTER_ENABLED", True), \
-                    patch.object(config, "PASSIVE_SYMBOLS", {"PASSTRY"}), \
-                    patch.object(analyzer_mod.database, "load_positions",
-                                 new=_reached_writer_boundary):
+            with (
+                patch.object(config, "SYMBOL_ACTIVITY_FILTER_ENABLED", True),
+                patch.object(config, "PASSIVE_SYMBOLS", {"PASSTRY"}),
+                patch.object(analyzer_mod.database, "load_positions", new=_reached_writer_boundary),
+            ):
                 with self.assertRaises(AssertionError, msg=f"{strat} pasif kapıya takıldı"):
-                    asyncio.run(analyzer._open_position_unlocked(
-                        "PASSTRY", 100.0, strat_name=strat))
+                    asyncio.run(analyzer._open_position_unlocked("PASSTRY", 100.0, strat_name=strat))
 
     def test_symbol_activity_does_not_overwrite_configured_scan_symbols(self):
         combined = _backend_sources()
         tree = ast.parse(combined)
-        refresh = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef) and node.name == "refresh_symbol_activity")
+        refresh = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "refresh_symbol_activity"
+        )
         refresh_source = ast.get_source_segment(combined, refresh)
         self.assertIsNotNone(refresh_source)
         self.assertNotIn("config.SYMBOLS = universe", refresh_source)
         self.assertIn("configured paper-trading scan universe", refresh_source)
 
 
-
 class StrategyReplayBehavior(unittest.IsolatedAsyncioTestCase):
-
-
     def test_llm_market_scan_uses_fast_hot_cache_defaults(self):
         source = _backend_sources()
         config_source = (ROOT / "app" / "config.py").read_text(encoding="utf-8")
         self.assertIn('["5m", "15m", "1h"]', source)
-        self.assertIn('LLM_MARKET_SCAN_CACHE_SEC', config_source)
+        self.assertIn("LLM_MARKET_SCAN_CACHE_SEC", config_source)
         self.assertIn('"scan_mode": "fast_hot_cache"', source)
         self.assertIn('"fresh"', source)
 
@@ -545,7 +571,6 @@ class StrategyReplayBehavior(unittest.IsolatedAsyncioTestCase):
 
         manager = ConnectionManager()
         self.assertEqual(manager.active_connections, [])
-
 
     def test_get_trades_contract_supports_filter_and_offset(self):
         from app import database

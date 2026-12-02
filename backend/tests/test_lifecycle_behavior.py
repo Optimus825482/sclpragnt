@@ -32,7 +32,7 @@ class _Market:
     def get_orderflow(self, symbol):
         return {"bid_qty": 10.0, "ask_qty": 9.0, "spread_pct": 0.05, "updated_at": time.time()}
 
-    def liquidity_status(self, symbol, order_value):
+    def liquidity_status(self, symbol, order_value, **_kwargs):  # gerçek imza: ignore_ws_freshness=...
         return True, {"checks": {"quote_volume": True, "volume_ratio": True, "spread": True, "orderbook_depth": True}}
 
 
@@ -50,11 +50,13 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
             "range_15m_pct": 0.08,
             "atr_pct": 0.07,
         }
-        with patch.object(config, "SYMBOL_ACTIVITY_FILTER_ENABLED", True), \
-             patch.object(config, "PASSIVE_SYMBOLS", {"BTCTRY"}), \
-             patch.object(config, "SYMBOL_ACTIVITY_STATUS", {"BTCTRY": activity}), \
-             patch("app.analyzer.database.save_signal", new=save_signal), \
-             patch("app.analyzer.database.commit_open_position", new=AsyncMock()) as commit:
+        with (
+            patch.object(config, "SYMBOL_ACTIVITY_FILTER_ENABLED", True),
+            patch.object(config, "PASSIVE_SYMBOLS", {"BTCTRY"}),
+            patch.object(config, "SYMBOL_ACTIVITY_STATUS", {"BTCTRY": activity}),
+            patch("app.analyzer.database.save_signal", new=save_signal),
+            patch("app.analyzer.database.commit_open_position", new=AsyncMock()) as commit,
+        ):
             result = await analyzer.open_position("btc_try", 100.0, "LONG", "LLM_PAPER", 1000.0)
 
         self.assertEqual(result["action"], "BUY_BLOCKED")
@@ -70,13 +72,18 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
 
         analyzer = ScalpAnalyzer(_Market())
         activity = {"status": "PASSIVE", "checks": {"m1_flat_candles": False}}
-        with patch.object(config, "SYMBOL_ACTIVITY_FILTER_ENABLED", True), \
-             patch.object(config, "PASSIVE_SYMBOLS", {"BTCTRY"}), \
-             patch.object(config, "SYMBOL_ACTIVITY_STATUS", {"BTCTRY": activity}), \
-             patch("app.analyzer.database.save_signal", new=AsyncMock()) as save_signal, \
-             patch("app.analyzer.database.commit_open_position", new=AsyncMock()) as commit:
+        with (
+            patch.object(config, "SYMBOL_ACTIVITY_FILTER_ENABLED", True),
+            patch.object(config, "PASSIVE_SYMBOLS", {"BTCTRY"}),
+            patch.object(config, "SYMBOL_ACTIVITY_STATUS", {"BTCTRY": activity}),
+            patch("app.analyzer.database.save_signal", new=AsyncMock()) as save_signal,
+            patch("app.analyzer.database.commit_open_position", new=AsyncMock()) as commit,
+        ):
             result = await analyzer.open_position(
-                "BTCTRY", 100.0, "LONG", "PUMP_MONITOR",
+                "BTCTRY",
+                100.0,
+                "LONG",
+                "PUMP_MONITOR",
                 entry_context_extra={"score": 4, "m15_alignment": "bullish"},
             )
 
@@ -84,7 +91,6 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["reason"], "symbol_activity:passive:m1_flat_candles")
         save_signal.assert_awaited_once()
         commit.assert_not_awaited()
-
 
     async def test_opening_liquidity_race_is_entry_ineligible_not_buy_blocked(self):
         """The final writer-side liquidity recheck remains a non-signal guard."""
@@ -96,17 +102,18 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
         saved = AsyncMock()
         commit = AsyncMock()
 
-        with patch("app.analyzer.database.load_positions", new=AsyncMock(return_value={})), \
-             patch("app.analyzer.database.get_wallet_balance", new=AsyncMock(return_value=10_000.0)), \
-             patch("app.analyzer.database.save_signal", new=saved), \
-             patch("app.analyzer.database.commit_open_position", new=commit):
+        with (
+            patch("app.analyzer.database.load_positions", new=AsyncMock(return_value={})),
+            patch("app.analyzer.database.get_wallet_balance", new=AsyncMock(return_value=10_000.0)),
+            patch("app.analyzer.database.save_signal", new=saved),
+            patch("app.analyzer.database.commit_open_position", new=commit),
+        ):
             result = await analyzer.open_position("BTCTRY", 100.0, "LONG", "EMA_VWAP_PULLBACK")
 
         self.assertEqual(result["action"], "ENTRY_INELIGIBLE")
         self.assertTrue(str(result["reason"]).startswith("entry_recheck_failed:"))
         commit.assert_not_awaited()
         saved.assert_not_awaited()
-
 
     async def test_bb_mfi_preflight_uses_remaining_cash_sizing_as_opening(self):
         from app.analyzer import ScalpAnalyzer
@@ -117,14 +124,15 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
         market.liquidity_status = Mock(return_value=(True, {"checks": {"spread": True}}))
         analyzer = ScalpAnalyzer(market)
         analyzer.positions = {"ETHTRY": {"entry_price": 50.0, "quantity": 1.0}}
-        with patch.object(config, "ORDER_PCT", 0.10), \
-             patch("app.analyzer.database.get_wallet_balance", new=AsyncMock(return_value=2_000.0)):
+        with (
+            patch.object(config, "ORDER_PCT", 0.10),
+            patch("app.analyzer.database.get_wallet_balance", new=AsyncMock(return_value=2_000.0)),
+        ):
             eligible, details = await analyzer.entry_liquidity_preflight("BTCTRY", "BB_MFI_MEAN_REVERSION")
 
         self.assertTrue(eligible)
         self.assertAlmostEqual(details["order_value_try"], 2000.0 / 1.0015 * 0.10, places=6)
         market.liquidity_status.assert_called_once_with("BTCTRY", 2000.0 / 1.0015 * 0.10)
-
 
     async def test_market_order_client_request_id_is_durable(self):
         from app.analyzer import ScalpAnalyzer
@@ -140,8 +148,10 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
             persisted[row["client_request_id"]] = dict(row)
 
         analyzer.open_position = AsyncMock(return_value={"action": "BUY_SIGNAL", "symbol": "BTCTRY"})
-        with patch("app.analyzer.database.get_paper_order_by_client_request_id", new=lookup), \
-             patch("app.analyzer.database.save_paper_order", new=save):
+        with (
+            patch("app.analyzer.database.get_paper_order_by_client_request_id", new=lookup),
+            patch("app.analyzer.database.save_paper_order", new=save),
+        ):
             first = await analyzer.place_paper_order(order)
             second = await analyzer.place_paper_order(order)
         self.assertEqual(first["status"], "FILLED")
@@ -153,12 +163,21 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
 
         analyzer = ScalpAnalyzer(_Market())
         persisted = {}
-        async def lookup(request_id): return persisted.get(request_id)
-        async def save(row): persisted[row["client_request_id"]] = dict(row)
+
+        async def lookup(request_id):
+            return persisted.get(request_id)
+
+        async def save(row):
+            persisted[row["client_request_id"]] = dict(row)
+
         analyzer.open_position = AsyncMock(side_effect=RuntimeError("writer failed"))
-        with patch("app.analyzer.database.get_paper_order_by_client_request_id", new=lookup), \
-             patch("app.analyzer.database.save_paper_order", new=save):
-            result = await analyzer.place_paper_order({"symbol": "BTCTRY", "side": "BUY", "order_type": "MARKET", "client_request_id": "req-fail"})
+        with (
+            patch("app.analyzer.database.get_paper_order_by_client_request_id", new=lookup),
+            patch("app.analyzer.database.save_paper_order", new=save),
+        ):
+            result = await analyzer.place_paper_order(
+                {"symbol": "BTCTRY", "side": "BUY", "order_type": "MARKET", "client_request_id": "req-fail"}
+            )
         self.assertFalse(result["ok"])
         self.assertEqual(persisted["req-fail"]["status"], "FAILED")
 
@@ -166,12 +185,21 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
         from app.analyzer import ScalpAnalyzer
 
         analyzer = ScalpAnalyzer(_Market())
-        row = {"order_id": "stale", "client_request_id": "req-stale", "symbol": "BTCTRY",
-               "status": "PROCESSING", "created_at": time.time() - 200}
+        row = {
+            "order_id": "stale",
+            "client_request_id": "req-stale",
+            "symbol": "BTCTRY",
+            "status": "PROCESSING",
+            "created_at": time.time() - 200,
+        }
         save = AsyncMock()
-        with patch("app.analyzer.database.get_paper_order_by_client_request_id", new=AsyncMock(return_value=row)), \
-             patch("app.analyzer.database.save_paper_order", new=save):
-            result = await analyzer.place_paper_order({"symbol": "BTCTRY", "side": "BUY", "order_type": "MARKET", "client_request_id": "req-stale"})
+        with (
+            patch("app.analyzer.database.get_paper_order_by_client_request_id", new=AsyncMock(return_value=row)),
+            patch("app.analyzer.database.save_paper_order", new=save),
+        ):
+            result = await analyzer.place_paper_order(
+                {"symbol": "BTCTRY", "side": "BUY", "order_type": "MARKET", "client_request_id": "req-stale"}
+            )
         self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "FAILED")
         save.assert_awaited_once()
@@ -200,9 +228,12 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
 
         analyzer = ScalpAnalyzer(_Market())
         analyzer.positions = {"ETHTRY": {"strategy": "LLM_PAPER"}}
-        with patch.object(config, "MAX_OPEN_POSITIONS", 1), \
-             patch("app.analyzer.database.load_positions", new=AsyncMock(return_value={})), \
-             patch("app.analyzer.database.save_signal", new=AsyncMock()) as save_signal:
+        with (
+            patch.object(config, "MAX_OPEN_POSITIONS", 1),
+            patch("app.analyzer.database.load_positions", new=AsyncMock(return_value={})),
+            patch("app.analyzer.database.get_llm_symbol_guard", new=AsyncMock(return_value=None)),
+            patch("app.analyzer.database.save_signal", new=AsyncMock()) as save_signal,
+        ):
             result = await analyzer.open_position("BTCTRY", 100.0, "LONG", "LLM_PAPER", 1000.0, 0.01, 0.02, 3600)
         self.assertIsNotNone(result)
         self.assertEqual(result["action"], "BUY_BLOCKED")
@@ -232,7 +263,9 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
         from app.alerting import _rule_value
 
         market = _Market()
-        value = _rule_value({"symbol": "BTCTRY", "rule_type": "percent", "timeframe": "5m"}, market, market.get_ticker("BTCTRY"))
+        value = _rule_value(
+            {"symbol": "BTCTRY", "rule_type": "percent", "timeframe": "5m"}, market, market.get_ticker("BTCTRY")
+        )
         self.assertAlmostEqual(value, 0.0, places=6)
 
     async def test_alert_rearm_requires_a_separate_rearm_transition(self):
@@ -253,16 +286,17 @@ class LifecycleBehavior(unittest.IsolatedAsyncioTestCase):
             "notify_channels": ["websocket"],
         }
         update = AsyncMock(return_value=rule)
-        with patch("app.alerting.database.list_alert_rules", new=AsyncMock(return_value=[rule])), \
-             patch("app.alerting.database.update_alert_rule", new=update), \
-             patch("app.alerting.database.record_alert_trigger", new=AsyncMock()):
+        with (
+            patch("app.alerting.database.list_alert_rules", new=AsyncMock(return_value=[rule])),
+            patch("app.alerting.database.update_alert_rule", new=update),
+            patch("app.alerting.database.record_alert_trigger", new=AsyncMock()),
+        ):
             events = await evaluate_rules(market)
         self.assertEqual(events, [])
         update.assert_awaited_once_with(7, {"armed": True, "last_value": 106.0})
 
 
 class RestartPersistenceBehavior(unittest.IsolatedAsyncioTestCase):
-
     async def test_load_positions_does_not_invent_llm_exit_plan(self):
         from app import database
 

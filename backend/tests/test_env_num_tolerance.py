@@ -17,19 +17,45 @@ import pytest
 KOK = pathlib.Path(__file__).resolve().parents[1]
 
 SAYISAL_ENVLER = (
-    "HFT_INLINE_INTERVAL_SEC", "HFT_INLINE_WORKER", "REST_MAX_WEIGHT_1M",
-    "REST_WEIGHT_SOFT_LIMIT", "REST_PROTECT_RESERVE", "REST_TRADES_CACHE_SEC",
-    "BINANCE_SEEN_ASSETS_MAX", "BINANCE_TRADES_SYMBOL_MAX",
-    "BINANCE_TRADES_TODAY_TTL", "BINANCE_TRADES_SYMBOL_TIMEOUT",
-    "BINANCE_COST_NEGATIVE_TTL_SEC", "BINANCE_COST_DUST_SKIP_TRY",
-    "EXIT_SIGNAL_HARD_RETREAT_PCT", "HFT_PRICE_BACKFILL_DAYS",
+    "HFT_INLINE_INTERVAL_SEC",
+    "HFT_INLINE_WORKER",
+    "REST_MAX_WEIGHT_1M",
+    "REST_WEIGHT_SOFT_LIMIT",
+    "REST_PROTECT_RESERVE",
+    "REST_TRADES_CACHE_SEC",
+    "BINANCE_SEEN_ASSETS_MAX",
+    "BINANCE_TRADES_SYMBOL_MAX",
+    "BINANCE_TRADES_TODAY_TTL",
+    "BINANCE_TRADES_SYMBOL_TIMEOUT",
+    "BINANCE_COST_NEGATIVE_TTL_SEC",
+    "BINANCE_COST_DUST_SKIP_TRY",
+    "EXIT_SIGNAL_HARD_RETREAT_PCT",
+    "HFT_PRICE_BACKFILL_DAYS",
 )
+
+
+@pytest.fixture(autouse=True)
+def _config_kimligini_koru():
+    """`importlib.reload(app.config)` ortak `config` nesnesini YENİSİYLE değiştirir.
+
+    Diğer modüller (`app.analyzer`, `app.routers.*`) eski nesneyi tutmaya devam
+    eder; sonraki testlerin `patch.object(config, ...)` yamaları yeni nesneye
+    gider ve koda ulaşmaz (tam takımda ~40 sahte hata). Test bitince modül
+    içeriği reload öncesine döndürülür.
+    """
+    import app.config as _cfg
+
+    anlik = dict(vars(_cfg))
+    yield
+    vars(_cfg).clear()
+    vars(_cfg).update(anlik)
 
 
 @pytest.mark.parametrize("ad", SAYISAL_ENVLER)
 def test_bos_env_cokme_yaratmaz(ad, monkeypatch):
     monkeypatch.setenv(ad, "")
     import app.config as cfg
+
     importlib.reload(cfg)
     # config yeniden yüklendi mi ve sayısal alan geçerli mi?
     assert isinstance(cfg.config.HFT_INLINE_INTERVAL_SEC, int)
