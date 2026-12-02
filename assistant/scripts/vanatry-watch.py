@@ -28,8 +28,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import statistics
-import sys
+import subprocess
 import time
 import urllib.request
 from pathlib import Path
@@ -111,7 +112,6 @@ def olcum(rows: list[dict], sym: str, durum: dict) -> dict:
         tb = sum(r["tb"] for r in grup)
         return tb / qv if qv > 0 else 0.5
 
-    qv5 = sum(r["qv"] for r in w5)
     tb5 = sum(r["tb"] for r in w5)
     ilerleme5 = (w5[-1]["c"] / w5[0]["o"] - 1) * 100 if w5[0]["o"] else 0.0
     guc = (ilerleme5 / tb5 * 1000.0) if tb5 > 0 else 0.0
@@ -120,7 +120,6 @@ def olcum(rows: list[dict], sym: str, durum: dict) -> dict:
     guc_seri, alim_seri = [], []
     for i in range(len(w60) - 5 + 1):
         blok = w60[i:i + 5]
-        qv = sum(r["qv"] for r in blok)
         tb = sum(r["tb"] for r in blok)
         il = (blok[-1]["c"] / blok[0]["o"] - 1) * 100 if blok[0]["o"] else 0.0
         alim_seri.append(tb)
@@ -158,30 +157,59 @@ def olcum(rows: list[dict], sym: str, durum: dict) -> dict:
 
 
 def karar(o: dict) -> tuple[str, str]:
-    """(durum, gerekçe) — durum: TERS_DONUS | ERKEN_UYARI | IPTAL | YUKARI | NOTR."""
+    """Durum makinesi — rüzgârın YÖNÜ ve dönüş anı.
+
+    YUKARI : fiyat VWAP60 üstünde, son yükselen dip kırılmamış, geri çekilme <1,5 ATR
+    ERKEN_UYARI : hâlâ yukarı ama zayıflıyor (başarısız tepe denemesi + alım gücü
+                  düşüşü + alıcılar hâlâ alıyor) veya dip kırıldı + satış hakim
+    TERS_DONUS : fiyat VWAP60 altında VE (dip kırıldı VEYA zirveden ≥1 ATR geri
+                  çekilme) VE en az bir teyit (satış hakim veya ≥2 ATR)
+    NOTR : belirsiz
+    Not: bildirim yalnız DURUM DEĞİŞİMİNDE gider (tur() içinde).
+    """
     guc_zayif = o["guc_zirve"] > 0 and o["guc"] < GUC_ORAN * o["guc_zirve"]
     alim_var = o["alim_zirve"] > 0 and o["alim5"] >= ALIM_MIN * o["alim_zirve"]
-    guclu_geri = o["geri_atr"] >= MIN_GERI_ATR and o["geri_pct"] >= MIN_GERI_PCT
+    guclu_geri = o["geri_atr"] >= 2.0 or o["geri_pct"] >= MIN_GERI_PCT
     dip_kirik = o["son_dip"] is not None and o["fiyat"] < o["son_dip"]
     satis_hakim = o["satis_oran15"] >= SATIS_ORAN
+    olcum = (f"fiyat {o['fiyat']:.6g} · zirveden −%{o['geri_pct']:.2f} "
+             f"({o['geri_atr']:.1f} ATR) · satış %{o['satis_oran15'] * 100:.0f} · "
+             f"VWAP60 {'üstünde' if o['vwap_ustunde'] else 'altında'} · "
+             f"alım gücü zirvenin %{100 * max(o['guc'], 0.0) / o['guc_zirve'] if o['guc_zirve'] else 0:.0f}'inde")
 
-    if dip_kirik and satis_hakim and guclu_geri:
-        return "TERS_DONUS", (f"son yükselen dip {o['son_dip']:.6g} kırıldı · "
-                              f"satış oranı %{o['satis_oran15'] * 100:.0f} · "
-                              f"zirveden −%{o['geri_pct']:.2f} ({o['geri_atr']:.1f} ATR)")
+    asagi = (not o["vwap_ustunde"]) and (dip_kirik or o["geri_atr"] >= MIN_GERI_ATR)
+    if asagi and (satis_hakim or guclu_geri):
+        return "TERS_DONUS", olcum
     if (o["deneme_basarisiz"] and guc_zayif and alim_var) or (dip_kirik and satis_hakim):
-        return "ERKEN_UYARI", (f"tepe denemesi zayıf · alım gücü zirvenin "
-                               f"%{100 * o['guc'] / o['guc_zirve'] if o['guc_zirve'] else 0:.0f}'inde · "
-                               f"satış %{o['satis_oran15'] * 100:.0f} · "
-                               f"zirveden −%{o['geri_pct']:.2f}")
-    if o["vwap_ustunde"] and o["taker15"] > 0.5 and o["geri_atr"] < 0.6:
-        return "YUKARI", "fiyat VWAP60 üstünde, alıcı hakim"
-    return "NOTR", (f"VWAP60 {'üstünde' if o['vwap_ustunde'] else 'altında'} · "
-                    f"satış %{o['satis_oran15'] * 100:.0f} · "
-                    f"geri çekilme {o['geri_atr']:.1f} ATR")
+        return "ERKEN_UYARI", olcum
+    if asagi:
+        return "ZAYIF_ASAGI", olcum
+    if o["vwap_ustunde"] and o["taker15"] >= 0.5:
+        return "YUKARI", olcum
+    return "NOTR", olcum
 
 
 def bildir(baslik: str, govde: str) -> None:
+    """Bildirim: önce konteyner içindeki cosmo-notify (loopback), sonra HTTP.
+
+    Neden: host'tan 127.0.0.1:7681'e gelen istek docker port yönlendirmesi
+    yüzünden loopback sayılmıyor (401). Konteyner içinden çalıştırmak doğru yol.
+    """
+    mod = os.environ.get("WATCH_NOTIFY", "auto")
+    if mod in ("auto", "docker") and shutil.which("docker"):
+        try:
+            r = subprocess.run(
+                ["docker", "exec", "freepi-assistant", "node",
+                 "/app/scripts/cosmo-notify", baslik, govde],
+                capture_output=True, text=True, timeout=40)
+            if r.returncode == 0:
+                print("push: docker/cosmo-notify ok", flush=True)
+                return
+            print("push docker hata:", (r.stderr or r.stdout)[:200], flush=True)
+        except Exception as e:
+            print("push docker istisna:", e, flush=True)
+        if mod == "docker":
+            return
     veri = json.dumps({"title": baslik, "body": govde}).encode()
     istek = urllib.request.Request(PUSH, data=veri,
                                    headers={"content-type": "application/json"})
@@ -214,15 +242,14 @@ def tur(sym: str, sessiz: bool = False) -> dict:
     durum, gerekce = karar(o)
     simdi = int(time.time())
     onceki = s.get("durum", "NOTR")
-    mesaj = (f"fiyat {o['fiyat']:.6g} · zirveden −%{o['geri_pct']:.2f} · "
-             f"satış %{o['satis_oran15'] * 100:.0f} · {gerekce}")
+    mesaj = gerekce
     yolla = False
     if durum in ("TERS_DONUS", "ERKEN_UYARI") and durum != onceki:
         bekleme = DONUS_TEKRAR_SN if durum == "TERS_DONUS" else UYARI_TEKRAR_SN
         if simdi - int(s.get(f"son_{durum}", 0)) >= bekleme:
             yolla = True
             s[f"son_{durum}"] = simdi
-    elif durum in ("YUKARI", "NOTR") and onceki in ("TERS_DONUS", "ERKEN_UYARI"):
+    elif durum in ("YUKARI",) and onceki in ("TERS_DONUS", "ERKEN_UYARI", "ZAYIF_ASAGI"):
         yolla = True
         mesaj = (f"uyarı iptal: rüzgâr tekrar yukarı. fiyat {o['fiyat']:.6g} · "
                  f"zirveden −%{o['geri_pct']:.2f} · alıcı %{o['taker15'] * 100:.0f}")
@@ -230,9 +257,15 @@ def tur(sym: str, sessiz: bool = False) -> dict:
     s["son_olcum"] = o
     d[sym] = s
     durum_yaz(d)
+    ilk = "durum" not in s
+    if ilk and not sessiz:
+        bildir(f"{sym}: izleme başladı",
+               f"durum {durum} · fiyat {o['fiyat']:.6g} · zirveden −%{o['geri_pct']:.2f} "
+               f"({o['geri_atr']:.1f} ATR) · satış %{o['satis_oran15'] * 100:.0f} · "
+               f"VWAP60 {'üstünde' if o['vwap_ustunde'] else 'altında'}")
     if yolla and not sessiz:
         baslik = {"TERS_DONUS": f"{sym}: RÜZGÂR TERSİNE DÖNDÜ",
-                  "ERKEN_UYARI": f"{sym}: erken uyarı"}.get(durum, f"{sym}: uyarı iptal")
+                  "ERKEN_UYARI": f"{sym}: erken uyarı"}.get(durum, f"{sym}: rüzgâr yukarı döndü")
         bildir(baslik, mesaj)
     print(f"[{time.strftime('%H:%M:%S')}] {sym} {durum:11s} {mesaj}", flush=True)
     return o

@@ -1,0 +1,17 @@
+[Unit]
+Description=VANATRY trend watcher (COSMO) - ruzgar tersine donerse bildirir
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/vanatry-watch --symbol VANATRY --loop 30
+Environment=WATCH_STATE=/var/lib/vanatry-watch/state.json
+Environment=WATCH_NOTIFY=docker
+Restart=always
+RestartSec=15
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
