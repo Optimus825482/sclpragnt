@@ -15,6 +15,7 @@ docs/RADAR_TARAMA_ANALIZI_2026-10-15.md §3, docs/DENEY_KAYDI.md.
 
 Fixture/mock deseni `tests/test_radar_fixes.py` ile aynıdır.
 """
+
 import asyncio
 import os
 import sys
@@ -28,8 +29,7 @@ os.environ.setdefault("SCALPER_ENV", "development")
 # ---------------------------------------------------------------------------
 # Ortak kombine tarama koşucusu (test_radar_fixes._run_combined kopyası)
 # ---------------------------------------------------------------------------
-def _run_combined(monkeypatch, *, velocity_by_h: dict, squeeze=None, enrich=None,
-                  horizons=(5, 15)):
+def _run_combined(monkeypatch, *, velocity_by_h: dict, squeeze=None, enrich=None, horizons=(5, 15)):
     from app.routers import monitoring as mo
     from app import binance_tr_public, rising_signals, early_discovery, snapback_service, macd_mtf
     from app.routers import velocity as _vel_mod
@@ -44,8 +44,10 @@ def _run_combined(monkeypatch, *, velocity_by_h: dict, squeeze=None, enrich=None
     async def _velocity(*args, **kwargs):
         h = kwargs.get("horizon_minutes", 5)
         rows = [dict(r) for r in velocity_by_h.get(h, [])]
-        return {"candidates": [r for r in rows if r.get("passes", True)],
-                "watchlist": [r for r in rows if not r.get("passes", True)]}
+        return {
+            "candidates": [r for r in rows if r.get("passes", True)],
+            "watchlist": [r for r in rows if not r.get("passes", True)],
+        }
 
     async def _empty_momentum(*args, **kwargs):
         return []
@@ -76,8 +78,7 @@ def _run_combined(monkeypatch, *, velocity_by_h: dict, squeeze=None, enrich=None
     monkeypatch.setattr(early_discovery, "top_candidates", lambda limit: [])
     monkeypatch.setattr(macd_mtf, "cached_compact", lambda symbol: None)
     monkeypatch.setattr(mo, "_ticker_price", lambda symbol: None)
-    monkeypatch.setattr(mo.unified_signals, "enrich_candidates",
-                        enrich if enrich is not None else (lambda rows: []))
+    monkeypatch.setattr(mo.unified_signals, "enrich_candidates", enrich if enrich is not None else (lambda rows: []))
     monkeypatch.setattr(rising_signals, "detect_rising_candidates", lambda: [])
     monkeypatch.setattr(_vel_mod, "_active_horizons", lambda: list(horizons))
     return asyncio.run(mo._combined_scan_rows())
@@ -88,28 +89,32 @@ def _run_combined(monkeypatch, *, velocity_by_h: dict, squeeze=None, enrich=None
 # ---------------------------------------------------------------------------
 def test_config_defaults():
     from app.config import config
+
     assert config.RADAR_DISABLED_SOURCE_FAMILIES == "short_squeeze,snapback"
-    assert config.RADAR_LIST_MIN_SCAN_SCORE == 0.0   # kapalı; bkz. config yorumu
+    assert config.RADAR_LIST_MIN_SCAN_SCORE == 0.0  # kapalı; bkz. config yorumu
     assert config.RADAR_JUMP_VELOCITY_BONUS == 0.0
     assert config.AUTO_PAPER_ALLOWED_MODES == "trend_devam"
 
 
 def test_family_blocklist_blocks_short_squeeze_only(monkeypatch):
     from app.routers import monitoring as mo
+
     monkeypatch.setattr(mo.config, "RADAR_LIST_MIN_SCAN_SCORE", 0.0)
-    reason = mo.gate_candidate({"symbol": "SQZTRY", "strategy": "short_squeeze",
-                                "unified_sources": ["short_squeeze"]})
+    reason = mo.gate_candidate({"symbol": "SQZTRY", "strategy": "short_squeeze", "unified_sources": ["short_squeeze"]})
     assert reason == "aile devre dışı: short_squeeze"
     # snapback-tek de bloklanır; `sources` alanı da sayılır.
-    assert mo.gate_candidate({"symbol": "SNPTRY", "sources": ["snapback"]}) \
-        == "aile devre dışı: snapback"
+    assert mo.gate_candidate({"symbol": "SNPTRY", "sources": ["snapback"]}) == "aile devre dışı: snapback"
     # kombine satırındaki `signal_sources` da okunur.
-    assert mo.gate_candidate({"symbol": "SQZTRY", "signal_sources": ["short_squeeze"]}) \
-        .startswith("aile devre dışı")
+    assert mo.gate_candidate({"symbol": "SQZTRY", "signal_sources": ["short_squeeze"]}).startswith("aile devre dışı")
 
 
 def test_family_blocklist_keeps_mixed_candidates(monkeypatch):
     from app.routers import monitoring as mo
+
+    # 2026-11-30'da eklenen VARLIK tabanli veto (RADAR_VETO_SOURCE_FAMILIES, vars.
+    # "short_squeeze") bu adaylari kara listeden BAGIMSIZ bloklar; bu test yalniz
+    # kara liste kuralini olcer, o yuzden veto kapatilir (ayri testi var).
+    monkeypatch.setattr(mo.config, "RADAR_VETO_SOURCE_FAMILIES", "")
     monkeypatch.setattr(mo.config, "RADAR_LIST_MIN_SCAN_SCORE", 0.0)
     g = mo.gate_candidate
     assert g({"symbol": "A", "unified_sources": ["short_squeeze", "velocity"]}) is None
@@ -123,6 +128,11 @@ def test_family_blocklist_keeps_mixed_candidates(monkeypatch):
 
 def test_family_blocklist_env_override_empty_disables(monkeypatch):
     from app.routers import monitoring as mo
+
+    # 2026-11-30'da eklenen VARLIK tabanli veto (RADAR_VETO_SOURCE_FAMILIES, vars.
+    # "short_squeeze") bu adaylari kara listeden BAGIMSIZ bloklar; bu test yalniz
+    # kara liste kuralini olcer, o yuzden veto kapatilir (ayri testi var).
+    monkeypatch.setattr(mo.config, "RADAR_VETO_SOURCE_FAMILIES", "")
     monkeypatch.setattr(mo.config, "RADAR_LIST_MIN_SCAN_SCORE", 0.0)
     monkeypatch.setattr(mo.config, "RADAR_DISABLED_SOURCE_FAMILIES", "")
     assert mo._disabled_source_families() == set()
@@ -130,8 +140,7 @@ def test_family_blocklist_env_override_empty_disables(monkeypatch):
     # Virgüllü/boşluklu/büyük harfli env değeri normalize edilir.
     monkeypatch.setattr(mo.config, "RADAR_DISABLED_SOURCE_FAMILIES", " Short_Squeeze , ,FUSION ")
     assert mo._disabled_source_families() == {"short_squeeze", "fusion"}
-    assert mo.gate_candidate({"symbol": "A", "unified_sources": ["fusion"]}) \
-        == "aile devre dışı: fusion"
+    assert mo.gate_candidate({"symbol": "A", "unified_sources": ["fusion"]}) == "aile devre dışı: fusion"
     assert mo.gate_candidate({"symbol": "A", "unified_sources": ["snapback"]}) is None
 
 
@@ -139,15 +148,34 @@ def test_combined_rows_block_short_squeeze_only_with_reason(monkeypatch):
     """Kombine liste: `_short_squeeze_candidates` çıktısı aynı kapıdan geçer;
     satır listeden DÜŞMEZ, `blocked_by` dolar (UI gri)."""
     from app.routers import monitoring as mo
+
     monkeypatch.setattr(mo.config, "RADAR_LIST_MIN_SCAN_SCORE", 0.0)
-    rows = _run_combined(monkeypatch, velocity_by_h={5: [
-        {"symbol": "VELTRY", "price": 1.0, "velocity_score": 2000.0,
-         "horizon_minutes": 5, "ceiling_pct": 2.0, "passes": True},
-    ]}, squeeze=[
-        {"symbol": "SQZTRY", "price": 1.0, "velocity_score": 9000.0,
-         "panel_score": 90.0, "horizon_minutes": 0, "ceiling_pct": 3.0,
-         "strategy": "short_squeeze"},
-    ])
+    rows = _run_combined(
+        monkeypatch,
+        velocity_by_h={
+            5: [
+                {
+                    "symbol": "VELTRY",
+                    "price": 1.0,
+                    "velocity_score": 2000.0,
+                    "horizon_minutes": 5,
+                    "ceiling_pct": 2.0,
+                    "passes": True,
+                },
+            ]
+        },
+        squeeze=[
+            {
+                "symbol": "SQZTRY",
+                "price": 1.0,
+                "velocity_score": 9000.0,
+                "panel_score": 90.0,
+                "horizon_minutes": 0,
+                "ceiling_pct": 3.0,
+                "strategy": "short_squeeze",
+            },
+        ],
+    )
     by_sym = {r["symbol"]: r for r in rows}
     assert set(by_sym) == {"VELTRY", "SQZTRY"}
     assert by_sym["SQZTRY"]["blocked_by"] == "aile devre dışı: short_squeeze"
@@ -162,23 +190,33 @@ def test_journal_scan_score_is_quality_score():
     """`unified_outcomes._candidate_row` journal'a satırın `scan_score`'unu
     (kombine satırda = kalite puanı 0-99) yazar; panel 0-100 DEĞİL."""
     from app import unified_outcomes as uo
-    row = {"symbol": "ABCTRY", "price": 1.0, "horizon_minutes": 5,
-           "scan_score": 72.4, "quality_score": 72.4, "panel_score": 95.0,
-           "velocity_score": 9000.0, "detected_at": 1_700_000_000.0}
+
+    row = {
+        "symbol": "ABCTRY",
+        "price": 1.0,
+        "horizon_minutes": 5,
+        "scan_score": 72.4,
+        "quality_score": 72.4,
+        "panel_score": 95.0,
+        "velocity_score": 9000.0,
+        "detected_at": 1_700_000_000.0,
+    }
     out = uo._candidate_row(row)
     assert out["scan_score"] == 72.4
 
 
 def test_score_floor_blocks_65_passes_70(monkeypatch):
     from app.routers import monitoring as mo
+
     g = mo.gate_candidate
     monkeypatch.setattr(mo.config, "RADAR_LIST_MIN_SCAN_SCORE", 70.0)
     assert g({"symbol": "A", "scan_score": 65.0}) == "skor tabanı altı (65.0 < 70)"
     assert g({"symbol": "A", "scan_score": 70.0}) is None
     assert g({"symbol": "A", "scan_score": 69.9}).startswith("skor tabanı altı")
     # DOĞRU alan: panel 95 olsa bile kalite 65 bloklanır; kalite 70 panel 40 geçer.
-    assert g({"symbol": "A", "scan_score": 65.0, "panel_score": 95.0, "velocity_score": 9000}) \
-        .startswith("skor tabanı altı")
+    assert g({"symbol": "A", "scan_score": 65.0, "panel_score": 95.0, "velocity_score": 9000}).startswith(
+        "skor tabanı altı"
+    )
     assert g({"symbol": "A", "scan_score": 70.0, "panel_score": 40.0}) is None
     # Kombine yol puanı parametreyle geçirir; parametre alanın önüne geçer.
     assert g({"symbol": "A", "passes": True}, scan_score=65.0).startswith("skor tabanı altı")
@@ -196,11 +234,23 @@ def test_combined_rows_mark_low_quality_with_floor_reason(monkeypatch):
     """Kombine satırda taban, satırın `scan_score`'u (kalite) ile aynı değere
     uygulanır: 800 ham tek kaynak → kalite ~39.6 < 70 → bloklu."""
     from app.routers import monitoring as mo
+
     monkeypatch.setattr(mo.config, "RADAR_LIST_MIN_SCAN_SCORE", 70.0)  # varsayılan 0 (kapalı)
-    rows = _run_combined(monkeypatch, velocity_by_h={5: [
-        {"symbol": "LOWTRY", "price": 1.0, "velocity_score": 800.0,
-         "horizon_minutes": 5, "ceiling_pct": 2.0, "passes": True},
-    ]})
+    rows = _run_combined(
+        monkeypatch,
+        velocity_by_h={
+            5: [
+                {
+                    "symbol": "LOWTRY",
+                    "price": 1.0,
+                    "velocity_score": 800.0,
+                    "horizon_minutes": 5,
+                    "ceiling_pct": 2.0,
+                    "passes": True,
+                },
+            ]
+        },
+    )
     assert len(rows) == 1
     row = rows[0]
     assert row["scan_score"] < 70
@@ -212,11 +262,11 @@ def test_send_combined_list_effective_floor_is_max(monkeypatch):
     temiz satır gönderilmez, 80 gönderilir."""
     from app.routers import monitoring as mo
     import app.whatsapp_notify as wn
+
     monkeypatch.setattr(mo.config, "RADAR_LIST_MIN_SCAN_SCORE", 70.0)  # varsayılan 0 (kapalı)
 
     scan_rows = [
-        {"symbol": "MIDTRY", "price": 1.0, "scan_score": 60.0,
-         "blocked_by": None, "horizon_minutes": 5},
+        {"symbol": "MIDTRY", "price": 1.0, "scan_score": 60.0, "blocked_by": None, "horizon_minutes": 5},
     ]
 
     async def _scan():
@@ -248,8 +298,7 @@ def test_send_combined_list_effective_floor_is_max(monkeypatch):
     cfg = {"top_n": 3, "min_score": 10.0, "list_min": 15, "track_min": 5}
     assert asyncio.run(mo._send_combined_list(cfg=cfg, force=True)) is False
     assert sent_rows == []
-    scan_rows.append({"symbol": "OKTRY", "price": 1.0, "scan_score": 80.0,
-                      "blocked_by": None, "horizon_minutes": 5})
+    scan_rows.append({"symbol": "OKTRY", "price": 1.0, "scan_score": 80.0, "blocked_by": None, "horizon_minutes": 5})
     assert asyncio.run(mo._send_combined_list(cfg=cfg, force=True)) is True
     assert [c["symbol"] for c in sent_rows[-1]["candidates"]] == ["OKTRY"]
     # Kullanıcı tabanı ölçülenin ÜSTÜNE çıkabilir.
@@ -262,11 +311,13 @@ def test_send_combined_list_effective_floor_is_max(monkeypatch):
 # ---------------------------------------------------------------------------
 def _quality(c):
     from app.unified_scan import _combined_quality_score
+
     return _combined_quality_score(c)[0]
 
 
 def test_jump_velocity_bonus_off_by_default():
     from app.config import config
+
     assert float(config.RADAR_JUMP_VELOCITY_BONUS) == 0.0
     base = _quality({"velocity_score": 2000.0, "unified_sources": ["velocity"]})
     both = _quality({"velocity_score": 2000.0, "unified_sources": ["velocity", "jump"]})
@@ -276,6 +327,7 @@ def test_jump_velocity_bonus_off_by_default():
 
 def test_jump_velocity_bonus_only_when_both_sources(monkeypatch):
     from app import unified_scan as us
+
     monkeypatch.setattr(us.config, "RADAR_JUMP_VELOCITY_BONUS", 8.0)
     assert us._jump_velocity_bonus({"unified_sources": ["velocity", "jump"]}) == 8.0
     assert us._jump_velocity_bonus({"sources": ["velocity"], "unified_sources": ["jump"]}) == 8.0
@@ -296,10 +348,13 @@ def test_jump_velocity_bonus_only_when_both_sources(monkeypatch):
 
 def test_jump_velocity_bonus_respects_99_ceiling(monkeypatch):
     from app import unified_scan as us
+
     monkeypatch.setattr(us.config, "RADAR_JUMP_VELOCITY_BONUS", 50.0)
-    c = {"velocity_score": 10_000_000.0,
-         "unified_sources": ["velocity", "jump", "early"],
-         "master_surge": {"confluence_count": 4}}
+    c = {
+        "velocity_score": 10_000_000.0,
+        "unified_sources": ["velocity", "jump", "early"],
+        "master_surge": {"confluence_count": 4},
+    }
     assert _quality(c) == 99.0
 
 
@@ -309,6 +364,7 @@ def test_jump_velocity_bonus_respects_99_ceiling(monkeypatch):
 def test_auto_paper_allowed_modes_default_trend_devam_only(monkeypatch):
     from app.routers import auto_paper as ap
     from app.config import config
+
     assert config.AUTO_PAPER_ALLOWED_MODES == "trend_devam"
     assert ap._allowed_modes_from_config() == ["trend_devam"]
     defaults = asyncio.run(ap.get_default_settings())
@@ -318,6 +374,7 @@ def test_auto_paper_allowed_modes_default_trend_devam_only(monkeypatch):
 
 def test_auto_paper_allowed_modes_env_override(monkeypatch):
     from app.routers import auto_paper as ap
+
     monkeypatch.setattr(ap.config, "AUTO_PAPER_ALLOWED_MODES", "trend_devam,unified")
     assert ap._allowed_modes_from_config() == ["trend_devam", "unified"]
     defaults = asyncio.run(ap.get_default_settings())

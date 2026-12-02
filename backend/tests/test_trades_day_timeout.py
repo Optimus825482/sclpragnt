@@ -24,7 +24,7 @@ def test_zaman_asimi_kismi_sonuc_isaretler():
 def test_zaman_asimi_makul_aralikta():
     import re
 
-    m = re.search(r'BINANCE_TRADES_SYMBOL_TIMEOUT = float\(os\.getenv\(\s*"BINANCE_TRADES_SYMBOL_TIMEOUT", "([\d.]+)"', KAYNAK)
+    m = re.search(r'BINANCE_TRADES_SYMBOL_TIMEOUT = env_num\(\s*"BINANCE_TRADES_SYMBOL_TIMEOUT", ([\d.]+)\)', KAYNAK)
     assert m, "env tanımı bulunamadı"
     assert 1 <= float(m.group(1)) <= 20
 
@@ -33,5 +33,5 @@ def test_sembol_siniri_dusuruldu():
     """90 sembol × yavaş yanıt = 15+ sn; sınır 40'a indirildi."""
     import re
 
-    m = re.search(r'BINANCE_TRADES_SYMBOL_MAX = int\(os\.getenv\("BINANCE_TRADES_SYMBOL_MAX", "(\d+)"\)\)', KAYNAK)
+    m = re.search(r'BINANCE_TRADES_SYMBOL_MAX = env_int\("BINANCE_TRADES_SYMBOL_MAX", (\d+)\)', KAYNAK)
     assert m and int(m.group(1)) <= 45

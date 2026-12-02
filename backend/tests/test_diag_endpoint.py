@@ -2,6 +2,7 @@
 
 Bu uç auth'suz olduğu için en kritik özellik: veri sızdırmamak.
 """
+
 import inspect
 import pathlib
 import os
@@ -58,6 +59,13 @@ def test_token_compared_constant_time():
 def test_no_sensitive_columns_in_output():
     """Sembol, fiyat, kullanıcı adı, hash DÖNMEMELİ (toplulaştırma zorunlu)."""
     src = DIAG.read_text(encoding="utf-8")
+    # /api/diag/hft kuyruk satirlari icin sembol SECER ama ciktiya yalniz MASKELI
+    # (ilk 2 harf + ***) yazar. Tek izinli "symbol," kullanimi budur; maskeleme
+    # kalkarsa ya da baska bir sorgu sembol secerse test yine kirilir.
+    izinli = "select symbol, status, detail, updated_at from hft_backfill_queue"
+    assert src.count(izinli) == 1
+    assert '"symbol": _mask(r[0])' in src, "kuyruk sembolu maskelenmeden donuyor"
+    src = src.replace(izinli, "")
     for bad in ("symbol,", "password_hash", "username,", "entry_price,", "exit_price,"):
         assert bad not in src, f"sizinti riski: {bad}"
 
@@ -124,8 +132,7 @@ def test_diag_returns_aggregated_payload(monkeypatch):
             if "count(*) c" in s and "status = 'open'" in s:
                 return FakeCur([{"c": 10, "open_c": 1, "mn": 1.0, "mx": 2.0}])
             if "coalesce(exit_reason" in s:
-                return FakeCur([{"reason": "stop_loss", "c": 4, "m": -5.5,
-                                 "lo": -8.0, "hi": -2.0, "winr": 0.0}])
+                return FakeCur([{"reason": "stop_loss", "c": 4, "m": -5.5, "lo": -8.0, "hi": -2.0, "winr": 0.0}])
             if "stop_loss = 'stop_loss'" in s or "exit_reason = 'stop_loss'" in s:
                 return FakeCur([{"b": -4.0, "c": 3}])
             if "to_char" in s:

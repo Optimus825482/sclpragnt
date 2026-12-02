@@ -17,6 +17,7 @@ belirgin düzeltiyor (-3.300% -> -2.084%) AMA pozitife ÇEVİRMİYOR.
 Kazanma oranı %44.6 -> %29.7'ye düşüyor (dar SL daha sık vuruyor).
 Kök sorun asimetri değil, GİRİŞ KALİTESİ; `min_atr_pct` filtresi asıl kaldıraç.
 """
+
 import asyncio
 import inspect
 
@@ -28,8 +29,7 @@ from app.routers import auto_paper as ap
 def _sl(target_pct, sl_pct, ratio, atr_floor=None):
     """`_exit_apply_rr_ratio` doğrudan (kesir cinsinden) çalıştır."""
     settings = {"max_sl_tp_ratio": ratio}
-    return ap._exit_apply_rr_ratio("XTRY", sl_pct / 100.0, target_pct, settings, None, None,
-                                   atr_floor_pct=atr_floor)
+    return ap._exit_apply_rr_ratio("XTRY", sl_pct / 100.0, target_pct, settings, None, None, atr_floor_pct=atr_floor)
 
 
 def test_default_active():
@@ -58,7 +58,7 @@ def test_disabled_keeps_sl():
 
 def test_widens_nothing_when_already_tight():
     """Oran zaten sınırın altındaysa SL DEĞİŞMEZ (asla genişletmez)."""
-    sl, tp = _sl(2.0, 1.0, 0.64)   # 1.0 < 2.0*0.64=1.28
+    sl, tp = _sl(2.0, 1.0, 0.64)  # 1.0 < 2.0*0.64=1.28
     assert abs(sl - 0.01) < 1e-9
 
 
@@ -103,7 +103,7 @@ def test_exit_profile_is_now_capped():
 def test_plan_cap_matches_live_measured_geometry():
     """Canlı geometri: TP %3,58 → SL %3,58×0,64 = %2,29 (ölçülen 4,77% DEĞİL)."""
     sl, tp = ap._exit_apply_rr_ratio("XTRY", 0.0524, 3.58, {"max_sl_tp_ratio": 0.64}, None, None)
-    assert abs(sl - 0.0358 * 0.64) < 1e-9, f"SL %2,29 olmalı, gelen {sl*100:.2f}%"
+    assert abs(sl - 0.0358 * 0.64) < 1e-9, f"SL %2,29 olmalı, gelen {sl * 100:.2f}%"
     assert abs(tp - 3.58) < 1e-9
 
 
@@ -113,8 +113,7 @@ def test_plan_cap_respects_atr_floor():
     Bu, `AUTO_PAPER_SL_PCT=5%` kararının (30 gün/3.214 bildirim replay)
     korunmasıdır: sıkı stop 5 dk gürültüsünde kesilmesin.
     """
-    sl, _tp = ap._exit_apply_rr_ratio("XTRY", 0.0524, 3.58, {"max_sl_tp_ratio": 0.64},
-                                      None, None, atr_floor_pct=0.03)
+    sl, _tp = ap._exit_apply_rr_ratio("XTRY", 0.0524, 3.58, {"max_sl_tp_ratio": 0.64}, None, None, atr_floor_pct=0.03)
     assert abs(sl - 0.03) < 1e-9, f"ATR tabanı korunmadı: {sl}"
 
 
@@ -140,8 +139,10 @@ def test_applied_after_widening_rules():
 def test_honest_finding_recorded():
     """Dürüst sınır raporda yazılı olmalı: iyileştirir ama pozitife çevirmez."""
     import pathlib
-    doc = (pathlib.Path(__file__).parent.parent.parent / "docs"
-           / "TARAMA_AILESI_ANALIZI_2026-11-10.md").read_text(encoding="utf-8")
+
+    doc = (pathlib.Path(__file__).parent.parent.parent / "docs" / "TARAMA_AILESI_ANALIZI_2026-11-10.md").read_text(
+        encoding="utf-8"
+    )
     assert "max_sl_tp_ratio" in doc, "parametre raporda yok"
     assert "pozitife" in doc.lower() or "POZITIF" in doc, "iyileştirme sınırı belirtilmemiş"
 
@@ -161,6 +162,7 @@ def test_honest_finding_recorded():
 def test_ppo_returns_sane_tp_for_normal_atr():
     """ATR %1.4 -> TP kesir ~0.0196 (yüzde 1.96), %196 DEĞİL."""
     from app.ai_trading_suite import evaluate_ppo_adaptive_policy as ev
+
     a = ev(symbol="XTRY", volatility_atr_pct=1.4, daily_drawdown_pct=0.5)
     assert 0.005 < a.recommended_tp_pct < 0.10, f"TP kesir aralığı bozuk: {a.recommended_tp_pct}"
     assert a.recommended_tp_pct * 100 < 10.0, "TP yüzde 10'u aşmamalı"
@@ -169,6 +171,7 @@ def test_ppo_returns_sane_tp_for_normal_atr():
 def test_ppo_scales_with_atr():
     """ATR arttıkça TP artmalı (orantı ~1.4x), ama makul bantta kalmalı."""
     from app.ai_trading_suite import evaluate_ppo_adaptive_policy as ev
+
     lo = ev(symbol="XTRY", volatility_atr_pct=1.0, daily_drawdown_pct=0.5)
     hi = ev(symbol="XTRY", volatility_atr_pct=3.0, daily_drawdown_pct=0.5)
     assert hi.recommended_tp_pct > lo.recommended_tp_pct
@@ -178,6 +181,7 @@ def test_ppo_scales_with_atr():
 def test_ppo_worst_case_atr_stays_sane():
     """Aşırı ATR'de bile hedef %10 altında kalmalı (eski hata: %700)."""
     from app.ai_trading_suite import evaluate_ppo_adaptive_policy as ev
+
     for atr in (3.5, 5.0, 10.0):
         a = ev(symbol="XTRY", volatility_atr_pct=atr, daily_drawdown_pct=0.5)
         assert a.recommended_tp_pct * 100 < 10.0, f"atr={atr} -> {a.recommended_tp_pct * 100}%"
@@ -204,8 +208,15 @@ def test_ppo_sanity_cap_present():
 
 def test_ppo_does_not_explode_target():
     """Uçtan uca: hedef %700'e fırlamamalı."""
-    notif = {"symbol": "XTRY", "score": 80.0, "mode": "trend_devam",
-             "source": "velocity", "atr_pct": 1.2, "price": 50.5, "target_pct": 1.978}
+    notif = {
+        "symbol": "XTRY",
+        "score": 80.0,
+        "mode": "trend_devam",
+        "source": "velocity",
+        "atr_pct": 1.2,
+        "price": 50.5,
+        "target_pct": 1.978,
+    }
     settings = {"max_sl_tp_ratio": 0.0}
     settings.update(asyncio.run(ap.get_default_settings()))
     plan, block = asyncio.run(ap._calc_exit_plan("XTRY", notif, 50.5, settings, 1000.0))
@@ -224,13 +235,13 @@ def test_ppo_does_not_explode_target():
 
 def test_atr_floor_prevents_over_tightening():
     """ATR tabanı varsa SL tabanın altına inmemeli."""
-    sl, _tp = _sl(2.0, 5.0, 0.64, atr_floor=0.015)   # naif sınır 1.28
+    sl, _tp = _sl(2.0, 5.0, 0.64, atr_floor=0.015)  # naif sınır 1.28
     assert abs(sl - 0.015) < 1e-9, f"taban korunmadı: {sl}"
 
 
 def test_atr_floor_never_widens():
     """Taban, mevcut SL'yi GENİŞLETMEZ (yalnız daraltmayı sınırlar)."""
-    sl, _tp = _sl(2.0, 1.0, 0.64, atr_floor=0.03)   # taban 3% > SL 1%
+    sl, _tp = _sl(2.0, 1.0, 0.64, atr_floor=0.03)  # taban 3% > SL 1%
     assert abs(sl - 0.01) < 1e-9, "taban SL'yi genişletti"
 
 
@@ -249,14 +260,34 @@ def test_plan_uses_atr_floor():
 
 def test_sl_scales_with_atr_end_to_end():
     """Uçtan uca: ATR arttıkça SL genişlemeli (sabit kalmamalı)."""
-    base = asyncio.run(ap.get_default_settings())
-    vals = []
-    for atr in (2.0, 3.0, 4.5):
-        notif = {"symbol": "XTRY", "score": 80.0, "mode": "trend_devam",
-                 "source": "velocity", "atr_pct": atr, "price": 50.5, "target_pct": 2.0}
-        plan, _b = asyncio.run(ap._calc_exit_plan("XTRY", notif, 50.5, base, 1000.0))
-        vals.append((plan["fill_entry"] - plan["stop_loss_price"]) / plan["fill_entry"] * 100)
+    from unittest.mock import patch
+
+    def olc(tavan):
+        base = asyncio.run(ap.get_default_settings())
+        vals = []
+        with patch.object(ap.config, "AUTO_PAPER_SL_MAX_PCT", tavan):
+            for atr in (2.0, 3.0, 4.5):
+                notif = {
+                    "symbol": "XTRY",
+                    "score": 80.0,
+                    "mode": "trend_devam",
+                    "source": "velocity",
+                    "atr_pct": atr,
+                    "price": 50.5,
+                    "target_pct": 2.0,
+                }
+                plan, _b = asyncio.run(ap._calc_exit_plan("XTRY", notif, 50.5, base, 1000.0))
+                vals.append((plan["fill_entry"] - plan["stop_loss_price"]) / plan["fill_entry"] * 100)
+        return vals
+
+    # Sonradan eklenen nihai stop tavani (AUTO_PAPER_SL_MAX_PCT, vars. %2) genis
+    # ATR'lerde SL'yi ayni degere kirpiyor; olcekleme tavan KAPALIYKEN olculur.
+    vals = olc(0.0)
     assert vals[0] < vals[1] < vals[2], f"SL ATR ile ölçeklenmiyor: {vals}"
+    # Tavan acikken: hicbir SL tavani asmaz ve ATR ile AZALMAZ.
+    tavanli = olc(2.0)
+    assert all(v <= 2.0 + 1e-9 for v in tavanli), f"SL tavanı aşıldı: {tavanli}"
+    assert tavanli[0] <= tavanli[1] <= tavanli[2], f"SL ATR ile azalıyor: {tavanli}"
 
 
 def test_min_atr_and_max_target_defaults_active():
