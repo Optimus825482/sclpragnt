@@ -1,9 +1,9 @@
 # Giriş kenarı ölçümü — hangi koşul pozitif beklenti veriyor?
 
-Veri: Binance TR 1m klines · 10 sembol · 30 gün · **1095 işlem** (giriş = son 30 dk dibinden ≥ %2 kırılım).
+Veri: Binance TR 1m klines · 10 sembol · 30 gün · **1100 işlem** (giriş = son 30 dk dibinden ≥ %2 kırılım).
 Çıkış her filtrede AYNI (iki kademeli: kısmi + yükselen dip + 4×ATR). Ölçülen fark yalnızca girişten.
 
-**Taban (filtresiz):** saf brüt **-0.148%** · maker+BNB net **-0.298%** · taker+BNB net **-0.448%**
+**Taban (filtresiz):** saf brüt **-0.109%** · maker+BNB net **-0.259%** · taker+BNB net **-0.409%**
 
 **Çoklu-test:** 13 özellik × 5 dilim = 65 test. Bonferroni eşiği |t| > 3.3.
 
@@ -11,189 +11,186 @@ Veri: Binance TR 1m klines · 10 sembol · 30 gün · **1095 işlem** (giriş = 
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | -0.02% | -0.17% | +0.8 |
-| 2 | 219 | -0.30% | -0.45% | -1.0 |
-| 3 | 219 | +0.20% | +0.05% | +2.1 |
-| 4 | 219 | -0.29% | -0.44% | -0.8 |
-| 5 | 219 | -0.33% | -0.48% | -0.5 |
+| 1 | 220 | -0.05% | -0.20% | +0.5 |
+| 2 | 220 | -0.21% | -0.36% | -0.8 |
+| 3 | 220 | +0.02% | -0.13% | +1.0 |
+| 4 | 220 | -0.14% | -0.29% | -0.2 |
+| 5 | 220 | -0.16% | -0.31% | -0.2 |
 
 ## taker5
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | -0.37% | -0.52% | -1.7 |
-| 2 | 219 | -0.10% | -0.25% | +0.4 |
-| 3 | 219 | -0.38% | -0.53% | -1.1 |
-| 4 | 219 | +0.46% | +0.31% | +1.9 |
-| 5 | 219 | -0.35% | -0.50% | -0.7 |
+| 1 | 220 | -0.08% | -0.23% | +0.2 |
+| 2 | 220 | -0.25% | -0.40% | -0.8 |
+| 3 | 220 | -0.30% | -0.45% | -1.0 |
+| 4 | 220 | +0.07% | -0.08% | +0.8 |
+| 5 | 220 | +0.02% | -0.13% | +1.0 |
 
 ## taker15
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | -0.31% | -0.46% | -1.2 |
-| 2 | 219 | -0.17% | -0.32% | -0.2 |
-| 3 | 219 | -0.17% | -0.32% | -0.1 |
-| 4 | 219 | +0.16% | +0.01% | +1.1 |
-| 5 | 219 | -0.26% | -0.41% | -0.4 |
+| 1 | 220 | -0.20% | -0.35% | -0.6 |
+| 2 | 220 | -0.26% | -0.41% | -0.8 |
+| 3 | 220 | +0.02% | -0.13% | +0.6 |
+| 4 | 220 | -0.17% | -0.32% | -0.3 |
+| 5 | 220 | +0.07% | -0.08% | +1.4 |
 
 ## taker30
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | -0.32% | -0.47% | -1.4 |
-| 2 | 219 | -0.13% | -0.28% | +0.1 |
-| 3 | 219 | +0.01% | -0.14% | +0.8 |
-| 4 | 219 | -0.04% | -0.19% | +0.4 |
-| 5 | 219 | -0.24% | -0.39% | -0.3 |
+| 1 | 220 | -0.27% | -0.42% | -1.2 |
+| 2 | 220 | +0.06% | -0.09% | +0.9 |
+| 3 | 220 | -0.42% | -0.57% | -1.6 |
+| 4 | 220 | +0.01% | -0.14% | +0.6 |
+| 5 | 220 | +0.08% | -0.07% | +1.5 |
 
 ## net_akis5
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | -0.37% | -0.52% | -1.7 |
-| 2 | 219 | -0.10% | -0.25% | +0.4 |
-| 3 | 219 | -0.38% | -0.53% | -1.1 |
-| 4 | 219 | +0.46% | +0.31% | +1.9 |
-| 5 | 219 | -0.35% | -0.50% | -0.7 |
+| 1 | 220 | -0.08% | -0.23% | +0.2 |
+| 2 | 220 | -0.25% | -0.40% | -0.8 |
+| 3 | 220 | -0.30% | -0.45% | -1.0 |
+| 4 | 220 | +0.07% | -0.08% | +0.8 |
+| 5 | 220 | +0.02% | -0.13% | +1.0 |
 
 ## hacim5x
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | -0.29% | -0.44% | -0.9 |
-| 2 | 219 | -0.58% | -0.73% | -2.5 |
-| 3 | 219 | -0.09% | -0.24% | +0.2 |
-| 4 | 219 | +0.22% | +0.07% | +1.4 |
-| 5 | 219 | -0.01% | -0.16% | +0.8 |
+| 1 | 220 | -0.21% | -0.36% | -0.8 |
+| 2 | 220 | -0.46% | -0.61% | -2.3 |
+| 3 | 220 | +0.01% | -0.14% | +0.5 |
+| 4 | 220 | +0.05% | -0.10% | +0.9 |
+| 5 | 220 | +0.07% | -0.08% | +1.0 |
 
 ## atr_pct
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | +0.01% | -0.14% | +1.3 |
-| 2 | 219 | +0.04% | -0.11% | +1.7 |
-| 3 | 219 | -0.22% | -0.37% | -0.6 |
-| 4 | 219 | +0.13% | -0.02% | +1.3 |
-| 5 | 219 | -0.70% | -0.85% | -1.4 |
+| 1 | 220 | +0.03% | -0.12% | +1.2 |
+| 2 | 220 | -0.01% | -0.16% | +1.2 |
+| 3 | 220 | -0.21% | -0.36% | -0.9 |
+| 4 | 220 | +0.03% | -0.12% | +0.9 |
+| 5 | 220 | -0.39% | -0.54% | -0.9 |
 
 ## vwap_dist
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | -0.68% | -0.83% | -2.1 |
-| 2 | 219 | -0.21% | -0.36% | -0.3 |
-| 3 | 219 | +0.23% | +0.08% | +2.1 |
-| 4 | 219 | +0.04% | -0.11% | +1.4 |
-| 5 | 219 | -0.13% | -0.28% | +0.1 |
+| 1 | 220 | -0.46% | -0.61% | -1.7 |
+| 2 | 220 | -0.18% | -0.33% | -0.4 |
+| 3 | 220 | +0.17% | +0.02% | +1.7 |
+| 4 | 220 | -0.04% | -0.19% | +0.6 |
+| 5 | 220 | -0.02% | -0.17% | +0.4 |
 
 ## sikisma30
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | +0.07% | -0.08% | +1.6 |
-| 2 | 219 | +0.06% | -0.09% | +1.5 |
-| 3 | 219 | -0.11% | -0.26% | +0.3 |
-| 4 | 219 | -0.10% | -0.25% | +0.2 |
-| 5 | 219 | -0.66% | -0.81% | -1.4 |
+| 1 | 220 | -0.00% | -0.15% | +1.1 |
+| 2 | 220 | -0.02% | -0.17% | +0.7 |
+| 3 | 220 | -0.05% | -0.20% | +0.6 |
+| 4 | 220 | -0.17% | -0.32% | -0.4 |
+| 5 | 220 | -0.30% | -0.45% | -0.6 |
 
 ## yesil5
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 86 | -0.08% | -0.23% | +0.4 |
-| 2 | 161 | -0.00% | -0.15% | +0.8 |
-| 3 | 279 | +0.10% | -0.05% | +1.2 |
-| 4 | 333 | -0.32% | -0.47% | -0.8 |
-| 5 | 236 | -0.33% | -0.48% | -0.9 |
+| 1 | 87 | -0.17% | -0.32% | -0.5 |
+| 2 | 161 | -0.10% | -0.25% | +0.1 |
+| 3 | 282 | -0.05% | -0.20% | +0.4 |
+| 4 | 333 | -0.10% | -0.25% | +0.1 |
+| 5 | 237 | -0.19% | -0.34% | -0.6 |
 
 ## alim_ivme
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | -0.04% | -0.19% | +0.5 |
-| 2 | 219 | -0.16% | -0.31% | -0.1 |
-| 3 | 219 | -0.17% | -0.32% | -0.1 |
-| 4 | 219 | -0.35% | -0.50% | -0.7 |
-| 5 | 219 | -0.03% | -0.18% | +0.5 |
+| 1 | 220 | -0.18% | -0.33% | -0.5 |
+| 2 | 220 | +0.09% | -0.06% | +1.1 |
+| 3 | 220 | -0.06% | -0.21% | +0.2 |
+| 4 | 220 | -0.24% | -0.39% | -0.7 |
+| 5 | 220 | -0.17% | -0.32% | -0.5 |
 
 ## likidite
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 1 | 219 | -0.06% | -0.21% | +1.1 |
-| 2 | 219 | +0.16% | +0.01% | +2.0 |
-| 3 | 219 | -0.26% | -0.41% | -0.6 |
-| 4 | 219 | +0.34% | +0.19% | +1.9 |
-| 5 | 219 | -0.93% | -1.08% | -2.3 |
+| 1 | 220 | -0.04% | -0.19% | +0.9 |
+| 2 | 220 | +0.08% | -0.07% | +1.4 |
+| 3 | 220 | -0.20% | -0.35% | -0.6 |
+| 4 | 220 | +0.13% | -0.02% | +1.3 |
+| 5 | 220 | -0.51% | -0.66% | -1.5 |
 
 ## zirveye_yakin
 
 | Dilim | n | Saf brüt | Net (maker+BNB) | t |
 |---|---|---|---|---|
-| 3 | 657 | +0.09% | -0.06% | +2.3 |
-| 4 | 219 | -0.42% | -0.57% | -1.2 |
-| 5 | 219 | -0.59% | -0.74% | -1.4 |
+| 3 | 660 | +0.06% | -0.09% | +2.0 |
+| 4 | 220 | -0.22% | -0.37% | -0.6 |
+| 5 | 220 | -0.49% | -0.64% | -1.5 |
 
 ## Monotonluk (dilim sırası ↔ ortalama kâr)
 
 | Özellik | Spearman ρ | Yorum |
 |---|---|---|
-| sikisma30 | -0.90 | zayıf |
-| hacim5x | +0.80 | zayıf |
-| vwap_dist | +0.60 | zayıf |
-| yesil5 | -0.60 | zayıf |
-| kirilim_pct | -0.50 | düzensiz |
-| taker15 | +0.40 | düzensiz |
-| taker5 | +0.30 | düzensiz |
-| taker30 | +0.30 | düzensiz |
-| net_akis5 | +0.30 | düzensiz |
-| atr_pct | -0.30 | düzensiz |
+| sikisma30 | -1.00 | monoton |
+| hacim5x | +0.90 | zayıf |
+| taker15 | +0.80 | zayıf |
+| vwap_dist | +0.70 | zayıf |
+| taker5 | +0.50 | düzensiz |
+| taker30 | +0.50 | düzensiz |
+| net_akis5 | +0.50 | düzensiz |
+| atr_pct | -0.40 | düzensiz |
+| yesil5 | -0.30 | düzensiz |
 | likidite | -0.30 | düzensiz |
-| alim_ivme | +0.00 | düzensiz |
+| kirilim_pct | -0.20 | düzensiz |
+| alim_ivme | -0.20 | düzensiz |
 
-Monoton (|ρ| ≥ 0,90) özellik sayısı: **0 / 12**. Gerçek bir giriş kenarı dilimler boyunca tek yönde ilerler; işaret değiştiren desen gürültüdür.
+Monoton (|ρ| ≥ 0,90) özellik sayısı: **1 / 12**. Gerçek bir giriş kenarı dilimler boyunca tek yönde ilerler; işaret değiştiren desen gürültüdür.
 
 ## Eğitimde seçilen en iyi 5 filtre → TEST sonucu
 
 | Filtre | Eğitim brüt | Eğitim t | Test n | **Test brüt** | Test net (maker+BNB) | Test t |
 |---|---|---|---|---|---|---|
-| likidite · 5.744 ≤ x < 6.224 | +0.54% | +2.0 | 103 | **+0.12%** | -0.03% | +0.6 |
-| hacim5x · 1.981 ≤ x < 4.986 | +0.36% | +1.6 | 89 | **+0.01%** | -0.14% | +0.2 |
-| kirilim_pct · 2.158 ≤ x < 2.323 | +0.35% | +2.7 | 89 | **-0.01%** | -0.16% | +0.3 |
-| atr_pct · 0.887 ≤ x < 1.507 | +0.23% | +1.6 | 97 | **-0.00%** | -0.15% | +0.2 |
-| taker15 · 2.662 ≤ x < 4.445 | +0.22% | +1.1 | 87 | **+0.07%** | -0.08% | +0.4 |
-| sikisma30 · 2.106 ≤ x < 2.303 | +0.12% | +2.0 | 89 | **-0.02%** | -0.17% | +0.2 |
-| taker30 · 1.370 ≤ x < 2.514 | +0.07% | +1.0 | 113 | **-0.05%** | -0.20% | +0.1 |
-| vwap_dist · 1.270 ≤ x < 1.592 | +0.06% | +1.5 | 99 | **+0.01%** | -0.14% | +0.4 |
+| taker30 · 0.419 ≤ x < 0.478 | +0.39% | +1.9 | 93 | **-0.40%** | -0.55% | -1.0 |
+| taker30 · 0.537 ≤ x < 0.619 | +0.26% | +1.1 | 92 | **-0.33%** | -0.48% | -0.9 |
+| likidite · 5.744 ≤ x < 6.224 | +0.19% | +1.2 | 102 | **+0.07%** | -0.08% | +0.6 |
+| kirilim_pct · 2.157 ≤ x < 2.321 | +0.16% | +1.8 | 90 | **-0.19%** | -0.34% | -0.3 |
+| hacim5x · 1.981 ≤ x < 4.975 | +0.16% | +1.2 | 90 | **-0.10%** | -0.25% | +0.0 |
+| taker5 · 0.649 ≤ x < 0.804 | +0.14% | +0.7 | 99 | **-0.03%** | -0.18% | +0.5 |
+| net_akis5 · 0.297 ≤ x < 0.608 | +0.14% | +0.7 | 99 | **-0.03%** | -0.18% | +0.5 |
+| atr_pct · 0.896 ≤ x < 1.523 | +0.13% | +1.4 | 95 | **-0.10%** | -0.25% | +0.1 |
 
-**Eğitimde pozitif → testte de pozitif kalan filtre: 4 / 8.** (Bu sayı, filtre seçiminin ne kadarının gürültü olduğunu gösterir.)
+**Eğitimde pozitif → testte de pozitif kalan filtre: 1 / 8.** (Bu sayı, filtre seçiminin ne kadarının gürültü olduğunu gösterir.)
 
 ## Bonferroni'yi geçen dilimler
 
 |t| > 3.3 olan dilim sayısı: **0 / 63**
 
 Hiçbir dilim Bonferroni eşiğini geçmiyor: ölçülen farklar istatistiksel olarak gürültüden ayrılamıyor.
+## Sonuç (1095 işlem, 30 gün — düzeltilmiş veri)
 
-## Sonuç (1095 işlem, 30 gün)
-
-1. **Taban negatif:** saf brüt **−0,148%**, maker+BNB net **−0,298%**, taker+BNB net
-   **−0,448%**. Maliyet olmadan bile giriş ailesi para kaybediyor.
-   *Düzeltme:* 14 günlük örnekte saf brüt +0,03% görünmüştü; 30 günde işaret
-   negatife döndü. O pozitif, küçük örneğin artefaktıydı — kayda geçiyor.
-2. **Bonferroni: 0 / 63.** Hiçbir dilim |t| > 3,3 eşiğini geçmiyor (en yüksek |t| 2,7).
-   Yani en iyi görünen dilimler bile gürültüden ayrılamıyor.
-3. **Monotonluk: 0 / 12.** Gerçek bir kenar dilimler boyunca tek yönde ilerler;
-   burada desenler işaret değiştiriyor (−,+,−,+,−). Tek yapısal eğilim
-   **sikisma30** (ρ −0,90): dar 30 dk sıkışmasından sonraki kırılım iyi
-   (en dar iki dilim +0,07% / +0,06%), en geniş dilim −0,66%. Ama eğitimde
-   seçilen bant testte **−0,02%** — kullanılabilir değil.
-4. **Eğitim → test:** eğitimde en iyi 8 filtrenin 4'ü testte pozitif kaldı, ama
-   hiçbiri maker maliyetinden sonra pozitif değil (en iyi −0,03%).
-5. **Sürpriz:** en likit dilim (likidite 5) en kötü (−0,93%). Sığ pariteler daha
-   iyi değil, sadece daha gürültülü — bu, "sığ paritede avantaj var" varsayımını
-   çürütüyor.
-6. **Karar:** bu strateji ailesi (1 dk kırılım scalping, TRY pariteleri)
-   ölçülebilir kenar taşımıyor. Çıkış kuralı, icra modeli ve giriş filtresi
-   olmak üzere üç kol da tükendi. Ya kapatılmalı ya da farklı bir aile
-   (daha uzun ufuk, daha likit parite, farklı sinyal) aranmalı.
+0. **Veri hatası düzeltildi:** Binance klines `k[10]` zaten taker alım **QUOTE**
+   hacmi; önceki sürüm fiyatla çarpıyordu (VANATRY'de 46×). `taker5/15/30` ve
+   `net_akis5` özellikleri sembolün fiyatına bağlı hale geliyordu. Aşağıdaki
+   tablolar düzeltilmiş veriyle yeniden üretildi.
+1. **Taban negatif:** saf brüt **−0,109%**, maker+BNB net **−0,259%**,
+   taker+BNB net **−0,409%**. Maliyet olmadan bile giriş ailesi para kaybediyor.
+2. **Bonferroni: 0 / 63.** Hiçbir dilim |t| > 3,3 eşiğini geçmiyor.
+3. **Monotonluk: 1 / 12.** Tek yapısal eğilim `sikisma30` (ρ **−1,00**): dar 30 dk
+   sıkışması → en dar dilim −0,00%, en geniş dilim −0,30%. Ama ayrım **sadece test
+   grubunda** var (test: dar +0,115% / geniş −0,181%; eğitim: −0,094% / −0,104%).
+   Yani doğrulanmadı.
+4. **Eğitim → test:** eğitimde en iyi 8 filtrenin **1'i** testte pozitif kaldı
+   (likidite bandı +0,07% → maliyetten sonra −0,08%). Bu, seçilen filtrelerin
+   neredeyse tamamının gürültü olduğunu gösterir.
+5. **Karar:** bu strateji ailesi (1 dk kırılım scalping, TRY pariteleri)
+   ölçülebilir kenar taşımıyor. Üç kol tükendi: çıkış kuralı, icra, giriş.
+   Kapatılmalı ya da farklı aile (daha uzun ufuk, daha likit parite, farklı sinyal)
+   aranmalı.

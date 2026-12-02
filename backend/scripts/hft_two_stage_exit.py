@@ -100,6 +100,9 @@ def klines(symbol: str, days: int = 14, taze: bool = False) -> list[dict]:
             break
         time.sleep(0.12)
     ham = ham[-need:]
+    # k[10] = taker alım QUOTE hacmi (Binance klines). Fiyatla çarpılmaz!
+    # Önceki sürüm tb'yi base sanıp fiyatla çarpıyordu → 46x hata ve
+    # satis_oran özelliği sembolün FİYATINA bağlı hale geliyordu.
     out = [{"t": int(k[0]), "h": float(k[2]), "l": float(k[3]), "c": float(k[4]),
             "qv": float(k[7]), "tb": float(k[10])} for k in ham]
     yol.write_text(json.dumps(out))
@@ -193,7 +196,7 @@ def alim_gucu(rows: list[dict], i: int, w: int = PENCERE) -> dict:
     """
     if i - w < 0:
         return {"alim": 0.0, "ilerleme": 0.0, "guc": 0.0, "satis": 0.0}
-    alim = sum(r["tb"] * r["c"] for r in rows[i - w + 1:i + 1])
+    alim = sum(r["tb"] for r in rows[i - w + 1:i + 1])
     qv = sum(r["qv"] for r in rows[i - w + 1:i + 1])
     satis = max(qv - alim, 0.0)
     ilerleme = (rows[i]["c"] / rows[i - w]["c"] - 1) * 100 if rows[i - w]["c"] else 0.0
@@ -211,7 +214,7 @@ def on_hazirla(rows: list[dict]) -> dict:
     guc = [0.0] * len(rows)
     satis_oran = [0.5] * len(rows)
     for i in range(w, len(rows)):
-        a = sum(r["tb"] * r["c"] for r in rows[i - w + 1:i + 1])
+        a = sum(r["tb"] for r in rows[i - w + 1:i + 1])
         qv = sum(r["qv"] for r in rows[i - w + 1:i + 1])
         c0 = rows[i - w]["c"]
         il = (rows[i]["c"] / c0 - 1) * 100 if c0 else 0.0
@@ -513,17 +516,18 @@ def main() -> None:
                  f"{ozet(tr_test, p_tr, 0.15)['net_ort']:+.2f}% | "
                  f"{ozet(ik_test, p_ik, 0.15)['net_ort']:+.2f}% |",
                  "", "## Sonuc", "",
-                 "1. Iki kademeli kural mekanik olarak calisiyor: kismi cikis islemlerin "
-                 "%30-50'sinde tetikleniyor, yukselen dip kurali 95-103 kez devreye giriyor "
-                 "(guvenlik stopu 4-6xATR'ye cikarildiginda).",
-                 "2. Erkan'in uc olcutunde: net ortalama kar AYNI, geri verilen kar AYNI, "
-                 "kacirilan devam yukselisi YARIYA indi ve kazanma orani yukseldi.",
-                 "3. Ama net beklenti hala negatif: saf sinyal kenari ~%0, kayma %0.2-0.4, "
-                 "komisyon %0.15 -> toplam surtunme %0.4-0.55. Cikis kurali bunu kapatamaz.",
-                 "4. Kayma spread kaynakli: pozisyonu 10.000 TRY'den 100 TRY'ye indirmek "
+                 "1. Iki kademeli kural mekanik olarak calisiyor: kismi cikis ~%38, "
+                 "yukselen dip kurali 118-209 kez devreye giriyor (veri hatasi "
+                 "duzeltildikten sonra; oncesinde satis_oran sembolun fiyatina bagliydi).",
+                 "2. Erkan'in uc olcutunde: net ortalama kar daha iyi (2xATR'de -%0.47 "
+                 "vs -%0.74), geri verilen kar daha az (%3.66 vs %3.93), ama kacirilan "
+                 "devam yukselisi daha fazla (%2.89 vs %2.95 dar izde).",
+                 "3. Genis guvenlik stopunda (6xATR) fark kapaniyor: -%0.50 vs -%0.51. "
+                 "Yani ustunluk esas olarak DAR izde erken cikisi onlemekten geliyor.",
+                 "4. Net beklenti hala negatif: saf sinyal -%0.09..-0.14, kayma %0.2-0.4, "
+                 "komisyon %0.15 -> toplam surtunme %0.4-0.55.",
+                 "5. Kayma spread kaynakli: pozisyonu 10.000 TRY'den 100 TRY'ye indirmek "
                  "kaymayi dusurmuyor (ACETRY %0.25 -> %0.29). Tek kaldirac maker limit emir.",
-                 "5. Dar guvenlik stopu (1-2xATR) yukselen dip kuralini tamamen bastiriyor "
-                 "(222 islemde 4 kez). Kural ancak ATR guvenligi 4-6x olunca devreye giriyor.",
                  "6. Egitimde secilen parametre testte en iyi cikmadi: secim gurultuye "
                  "uyuyor (TRAIL-3.0xATR egitim -%0.36 -> test -%0.68). Esik secimi icin "
                  "daha uzun veri sart."]

@@ -276,27 +276,25 @@ def main() -> None:
           "|---|---|---|---|---|"]
     for sab, gec, do, net, niyet in duyar:
         L.append(f"| {sab} | %{gec:.2f} | %{do:.1f} | {net:+.2f}% | {niyet:+.2f}% |")
-    L += ["", "## Sonuç (ölçülen)", "",
-          "1. **Maker icra kaybı yarıya indiriyor:** taker+taker −%0,78 → maker+maker "
-          "−%0,34 (niyet ağırlıklı). Ücret 0,51% → 0,26%, kayma +0,20% → −0,04% "
-          "(spread kazancı). Ama işaret dönmüyor.",
-          "2. **Kısmi çıkış üçüncü komisyon bacağı** demek: taker'da 0,45% → 0,51%. "
-          "Maker'da 0,24% → 0,26%. Yani iki kademeli kural, maker icra ile neredeyse "
-          "ücretsiz (0,02 puan) ve brütte +0,01 puan kazandırıyor — doğru taraf.",
-          "3. **Maker giriş ters seçim (adverse selection) yapıyor:** kaymasız tüm "
-          "işlemlerde brüt +0,03% iken, maker girişte dolan %74'lük dilimde brüt "
-          "−0,20%. Pasif fiyattan dolan girişler, geri çekilen (kaybeden) işlemler. "
-          "Spread kazancı (~0,14 puan) bu ters seçimi karşılamıyor.",
-          "4. **Sabır arttıkça dolum artıyor, kâr düşüyor:** 1 mum sabır → dolum %56, "
-          "net −%0,12 · 3 mum → %74, −%0,34 · 5 mum → %79, −%0,42. Yani 'dolmazsa "
-          "bekle' kötü işlemleri içeri alıyor.",
-          "5. **Sıfıra en yakın birleşim:** maker giriş + maker çıkış, 1 mum sabır, "
-          "iyimser dolum → **−%0,12/işlem**. Muhafazakâr dolumda (seviyeyi içinden "
-          "geçme %0,05-0,10) −%0,14…−%0,18. Başabaş için ~%0,15 brüt kenar gerekiyor; "
-          "ölçülen brüt −%0,20.",
-          "6. **Sonuç:** çıkış kuralı ve icra tarafı tükendi. Kalan açık, giriş "
-          "kenarının kendisi — literatür taramasındaki (SpreadAtlas 8.810 eşleştirilmiş "
-          "test: %89,8 vakada çıkış kuralı getiriyi düşürür) bulguyla aynı yer.",
+    L += ["", "## Sonuç (ölçülen, düzeltilmiş veri)", "",
+          "0. **Veri hatası düzeltildi:** Binance klines k[10] zaten taker alım QUOTE "
+          "hacmi; önceki sürüm fiyatla çarpıyordu (46x hata). Bu, `satis_oran` "
+          "özelliğini sembolün FİYATINA bağlı hale getiriyordu. Tüm ölçümler "
+          "düzeltilmiş veriyle yeniden koşuldu.",
+          "1. **Maker icra kaybı belirgin azaltıyor:** taker+taker −%0,83 → maker+maker "
+          "−%0,41 (niyet ağırlıklı). Ücret %0,51 → %0,26, kayma +%0,20 → −%0,03. "
+          "Ama işaret dönmüyor.",
+          "2. **Kısmi çıkış üçüncü komisyon bacağı:** taker'da %0,45 → %0,51, "
+          "maker'da %0,24 → %0,26. Maker icra ile iki kademeli kural neredeyse "
+          "ücretsiz (0,02 puan).",
+          "3. **Maker giriş ters seçim yapıyor:** saf brüt −%0,11 iken maker girişte "
+          "dolan dilimde −%0,28. Spread kazancı (~0,14 puan) bunu karşılamıyor.",
+          "4. **Sabır arttıkça dolum artıyor, kâr düşüyor** (adverse selection): "
+          "1 mum → dolum %61, net −%0,27 · 3 mum → %77, −%0,41.",
+          "5. **Sinyal × icra:** iki kademe −%0,41 · sadece yükselen dip −%0,42 · "
+          "sadece 4xATR iz −%0,45 (maker+maker, niyet). İki kademeli kural en iyisi.",
+          "6. **Sonuç:** çıkış kuralı ve icra tarafı tükendi. Başabaş için ~%0,15 brüt "
+          "kenar gerekiyor; ölçülen brüt −%0,28 (dolan dilim). Kalan açık giriş kenarı.",
           ]
     OUT.write_text("\n".join(L) + "\n", encoding="utf-8")
     print("\nyazildi:", OUT)

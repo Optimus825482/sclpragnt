@@ -55,12 +55,12 @@ def ozellikler(rows: list[dict], haz: dict, t: int) -> dict | None:
 
     def taker_oran(w: int) -> float:
         qv = sum(r["qv"] for r in rows[t - w + 1:t + 1])
-        tb = sum(r["tb"] * r["c"] for r in rows[t - w + 1:t + 1])
+        tb = sum(r["tb"] for r in rows[t - w + 1:t + 1])
         return tb / qv if qv > 0 else 0.5
 
     def net_akis(w: int) -> float:
         qv = sum(r["qv"] for r in rows[t - w + 1:t + 1])
-        tb = sum(r["tb"] * r["c"] for r in rows[t - w + 1:t + 1])
+        tb = sum(r["tb"] for r in rows[t - w + 1:t + 1])
         return (2 * tb - qv) / qv if qv > 0 else 0.0
 
     dip30 = min(r["l"] for r in rows[t - 30:t + 1])
