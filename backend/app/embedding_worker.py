@@ -5,12 +5,14 @@ from .memory_service import build_document, upsert_document, save_embedding, lin
 
 
 class EmbeddingWorker:
-    def __init__(self, max_queue=500, poll_interval=2.0):
+    def __init__(self, max_queue=500, poll_interval=2.0, batch_size=64):
         self.queue = asyncio.Queue(maxsize=max_queue)
         self.poll_interval = max(0.01, float(poll_interval))
+        self.batch_size = max(1, int(batch_size))
         self.task = None
         self.pool = None
         self.embedder = None
+        self.batch_embedder = None
         self._fill_lock = asyncio.Lock()
         # EMB-01: eşzamanlı iki `start()` çağrısı `self.task`i ikisi de
         # `done()` görebilir ve İKİ `_run` görevi üretir; ikisi de aynı
@@ -18,8 +20,8 @@ class EmbeddingWorker:
         self._start_lock = asyncio.Lock()
         self.stats = {"queued": 0, "processed": 0, "failed": 0, "last_error": None, "last_processed_at": None}
 
-    async def start(self, pool, embedder):
-        self.pool, self.embedder = pool, embedder
+    async def start(self, pool, embedder, batch_embedder=None):
+        self.pool, self.embedder, self.batch_embedder = pool, embedder, batch_embedder
         async with self._start_lock:
             if not self.task or self.task.done():
                 await self._recover_interrupted_jobs()
@@ -145,54 +147,167 @@ class EmbeddingWorker:
             )
             await link_contradictions(conn, document_id, document)
 
+    async def clear_queue(self, include_failed: bool = False) -> dict:
+        drained = 0
+        while True:
+            try:
+                self.queue.get_nowait()
+                self.queue.task_done()
+                drained += 1
+            except asyncio.QueueEmpty:
+                break
+        cleared_db = 0
+        cleared_failed = 0
+        if self.pool:
+            async with self.pool.acquire() as conn:
+                cleared_db = int(
+                    await conn.fetchval(
+                        "WITH d AS (DELETE FROM embedding_jobs WHERE status IN ('pending', 'queued') RETURNING 1) SELECT COUNT(*) FROM d"
+                    )
+                    or 0
+                )
+                if include_failed:
+                    cleared_failed = int(
+                        await conn.fetchval(
+                            "WITH d AS (DELETE FROM embedding_jobs WHERE status = 'failed' RETURNING 1) SELECT COUNT(*) FROM d"
+                        )
+                        or 0
+                    )
+        return {"cleared_ram": drained, "cleared_queue": cleared_db, "cleared_failed": cleared_failed}
+
+    async def clear_failed(self) -> int:
+        if not self.pool:
+            return 0
+        async with self.pool.acquire() as conn:
+            return int(
+                await conn.fetchval(
+                    "WITH d AS (DELETE FROM embedding_jobs WHERE status = 'failed' RETURNING 1) SELECT COUNT(*) FROM d"
+                )
+                or 0
+            )
+
+    @staticmethod
+    def _unpack_item(item):
+        job_id = item.get("job_id") if isinstance(item, dict) and "document" in item else None
+        document = item.get("document") if job_id is not None else item
+        doc_model_id = document.get("model_id") if isinstance(document, dict) else None
+        return job_id, document, (int(doc_model_id) if doc_model_id is not None else None)
+
+    async def _process_single(self, job_id, document, doc_model_id):
+        try:
+            last_error = None
+            for attempt in range(3):
+                if job_id is not None:
+                    await self._mark_processing(job_id)
+                try:
+                    if doc_model_id is not None:
+                        vector_result = await self.embedder(document["content"], model_id=doc_model_id)
+                    else:
+                        vector_result = await self.embedder(document["content"])
+                    if vector_result.get("status") != "ok":
+                        raise RuntimeError(vector_result.get("error", "embedding failed"))
+                    vector = vector_result.get("vector")
+                    if not vector:
+                        raise RuntimeError("embedding provider vector döndürmedi")
+                    await self._persist_embedding(document, vector_result)
+                    last_error = None
+                    break
+                except Exception as exc:
+                    last_error = exc
+                    if attempt < 2:
+                        await asyncio.sleep(0.5 * (2**attempt))
+            if last_error:
+                raise last_error
+            if job_id is not None:
+                await self._mark_completed(job_id)
+            self.stats["processed"] += 1
+            self.stats["last_processed_at"] = time.time()
+        except Exception as exc:
+            self.stats["failed"] += 1
+            self.stats["last_error"] = str(exc)
+            if job_id is not None:
+                await self._mark_failed(job_id, exc)
+
+    async def _process_batch(self, batch):
+        batch_model_id = batch[0][2]
+        texts = [doc["content"] for _, doc, _ in batch]
+        for attempt in range(3):
+            for job_id, _, _ in batch:
+                if job_id is not None:
+                    await self._mark_processing(job_id)
+            try:
+                res = await self.batch_embedder(texts, model_id=batch_model_id)
+                if res.get("status") != "ok":
+                    raise RuntimeError(res.get("error", "batch embedding failed"))
+                vectors = res.get("vectors")
+                if not isinstance(vectors, list) or len(vectors) != len(batch):
+                    raise RuntimeError("batch embedding vector sayısı uyumsuz")
+                for (job_id, doc, _), vec in zip(batch, vectors):
+                    vector_result = {
+                        "status": "ok",
+                        "model": res.get("model"),
+                        "model_id": res.get("model_id"),
+                        "dimensions": res.get("dimensions") or len(vec),
+                        "vector": vec,
+                    }
+                    await self._persist_embedding(doc, vector_result)
+                    if job_id is not None:
+                        await self._mark_completed(job_id)
+                self.stats["processed"] += len(batch)
+                self.stats["last_processed_at"] = time.time()
+                return
+            except Exception:
+                if attempt < 2:
+                    await asyncio.sleep(0.5 * (2**attempt))
+        # Batch başarısız olursa tekli işlemeye düş; tek bir bozuk kayıt diğerlerini yakmasın.
+        for job_id, doc, doc_model_id in batch:
+            await self._process_single(job_id, doc, doc_model_id)
+
     async def _run(self):
+        deferred = None
         while True:
             await self._fill_from_persistence()
-            try:
-                item = await asyncio.wait_for(self.queue.get(), timeout=self.poll_interval)
-            except asyncio.TimeoutError:
-                continue
-            job_id = item.get("job_id") if isinstance(item, dict) and "document" in item else None
-            document = item.get("document") if job_id is not None else item
-            doc_model_id = document.get("model_id") if isinstance(document, dict) else None
-            try:
-                last_error = None
-                for attempt in range(3):
-                    if job_id is not None:
-                        await self._mark_processing(job_id)
+            if deferred is not None:
+                first_raw = deferred
+                deferred = None
+            else:
+                try:
+                    first_raw = await asyncio.wait_for(self.queue.get(), timeout=self.poll_interval)
+                except asyncio.TimeoutError:
+                    continue
+
+            batch = [self._unpack_item(first_raw)]
+            if self.batch_embedder is not None and self.batch_size > 1:
+                first_model = batch[0][2]
+                while len(batch) < self.batch_size:
                     try:
-                        if doc_model_id is not None:
-                            vector_result = await self.embedder(document["content"], model_id=int(doc_model_id))
-                        else:
-                            vector_result = await self.embedder(document["content"])
-                        if vector_result.get("status") != "ok":
-                            raise RuntimeError(vector_result.get("error", "embedding failed"))
-                        vector = vector_result.get("vector")
-                        if not vector:
-                            raise RuntimeError("embedding provider vector döndürmedi")
-                        await self._persist_embedding(document, vector_result)
-                        last_error = None
+                        nxt_raw = self.queue.get_nowait()
+                    except asyncio.QueueEmpty:
                         break
-                    except Exception as exc:
-                        last_error = exc
-                        if attempt < 2:
-                            await asyncio.sleep(0.5 * (2**attempt))
-                if last_error:
-                    raise last_error
-                if job_id is not None:
-                    await self._mark_completed(job_id)
-                self.stats["processed"] += 1
-                self.stats["last_processed_at"] = time.time()
-            except Exception as exc:
-                self.stats["failed"] += 1
-                self.stats["last_error"] = str(exc)
-                if job_id is not None:
-                    await self._mark_failed(job_id, exc)
+                    nxt = self._unpack_item(nxt_raw)
+                    if nxt[2] == first_model:
+                        batch.append(nxt)
+                    else:
+                        deferred = nxt_raw
+                        break
+
+            try:
+                if len(batch) > 1 and self.batch_embedder is not None:
+                    await self._process_batch(batch)
+                else:
+                    job_id, doc, doc_model_id = batch[0]
+                    await self._process_single(job_id, doc, doc_model_id)
             finally:
-                self.queue.task_done()
+                for _ in batch:
+                    self.queue.task_done()
 
     def snapshot(self):
-        return {**self.stats, "pending": self.queue.qsize(), "running": bool(self.task and not self.task.done())}
+        return {
+            **self.stats,
+            "pending": self.queue.qsize(),
+            "batch_size": self.batch_size,
+            "running": bool(self.task and not self.task.done()),
+        }
 
 
 worker = EmbeddingWorker()

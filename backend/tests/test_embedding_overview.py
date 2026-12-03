@@ -303,3 +303,175 @@ class EmbeddingOverviewRouterTests(unittest.TestCase):
         assert out["status"] == "ok"
         assert out["usage_tokens"] == 420
         assert recorded == [(55, 420)]
+
+    def test_embedding_batch_sends_list_and_records_usage(self):
+        import json
+
+        class _FakeResp:
+            status = 200
+
+            def __init__(self, body):
+                self._raw = json.dumps(body).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+        captured = []
+        recorded = []
+
+        async def fake_record(model_id, tokens):
+            recorded.append((model_id, tokens))
+
+        async def fake_open(req, timeout=None):
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResp(
+                {
+                    "data": [
+                        {"index": 1, "embedding": [0.3, 0.4]},
+                        {"index": 0, "embedding": [0.1, 0.2]},
+                    ],
+                    "usage": {"total_tokens": 850},
+                }
+            )
+
+        async def scenario():
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(
+                    mock.patch.object(
+                        database,
+                        "get_embedding_llm_config",
+                        mock.AsyncMock(
+                            return_value={
+                                "model": {
+                                    "id": 55,
+                                    "name": "voyage-4-lite",
+                                    "model_type": "embedding",
+                                    "dimensions": 2,
+                                },
+                                "provider": {"base_url": "https://api.voyageai.com/v1", "api_key_encrypted": "enc"},
+                            }
+                        ),
+                    )
+                )
+                stack.enter_context(mock.patch.object(llm_analysis, "_validate_provider_url_sync", lambda u: u))
+                stack.enter_context(mock.patch.object(llm_analysis, "decrypt_key", lambda *a, **k: "key"))
+                stack.enter_context(mock.patch.object(llm_analysis, "safe_provider_open", fake_open))
+                stack.enter_context(mock.patch.object(database, "record_embedding_token_usage", fake_record))
+                return await llm_analysis.embedding_batch(["birinci", "ikinci"], model_id=55)
+
+        out = asyncio.run(scenario())
+        assert out["status"] == "ok"
+        assert captured[0]["input"] == ["birinci", "ikinci"]
+        assert captured[0]["output_dimension"] == 2
+        assert out["vectors"] == [[0.1, 0.2], [0.3, 0.4]]
+        assert out["usage_tokens"] == 850
+        assert recorded == [(55, 850)]
+
+    def test_worker_processes_same_model_items_in_batch(self):
+        batch_calls = []
+        single_calls = []
+
+        async def fake_single(*args, **kwargs):
+            single_calls.append((args, kwargs))
+            return {"status": "ok", "vector": [0.1, 0.2], "model_id": 7, "dimensions": 2}
+
+        async def fake_batch(texts, model_id=None):
+            batch_calls.append((list(texts), model_id))
+            return {
+                "status": "ok",
+                "model": "voyage-4-lite",
+                "model_id": model_id,
+                "dimensions": 2,
+                "vectors": [[0.1, 0.2] for _ in texts],
+            }
+
+        async def scenario():
+            w = embedding_worker.EmbeddingWorker(poll_interval=0.01, batch_size=64)
+            w.embedder = fake_single
+            w.batch_embedder = fake_batch
+            w._persist_embedding = mock.AsyncMock()
+            w._fill_from_persistence = mock.AsyncMock(return_value=0)
+
+            for i in range(3):
+                await w.queue.put({"content": f"doc-{i}", "model_id": 7})
+
+            task = asyncio.create_task(w._run())
+            await asyncio.wait_for(w.queue.join(), timeout=2.0)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(scenario())
+        assert batch_calls == [(["doc-0", "doc-1", "doc-2"], 7)]
+        assert single_calls == []
+
+    def test_backfill_trades_only_scope_skips_signals(self):
+        conn = _FakeConn(
+            fetch_rows=[
+                [{"id": 11, "symbol": "ETHTRY", "strategy": "s1", "exit_time": 1700000100.0, "pnl": 10.0}],
+            ]
+        )
+        pool = _FakePool(conn)
+        enqueued_docs = []
+
+        async def fake_enqueue(doc):
+            enqueued_docs.append(doc)
+            return True
+
+        def run_inline(coro_fn, name, single_pass=True):
+            return asyncio.create_task(coro_fn())
+
+        async def scenario():
+            system_router._embedding_backfill["status"] = "idle"
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch("app.api_common.require_admin", lambda req: None))
+                stack.enter_context(mock.patch.object(system_router, "_main_pg_pool", return_value=pool))
+                stack.enter_context(
+                    mock.patch.object(
+                        database,
+                        "get_embedding_llm_config",
+                        mock.AsyncMock(return_value={"model": {"id": 9, "name": "voyage-4-lite"}, "provider": {}}),
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(system_router.embedding_worker, "enqueue_persistent", fake_enqueue)
+                )
+                stack.enter_context(mock.patch.object(system_router, "_start_background", run_inline))
+                res = await system_router.memory_backfill(
+                    payload={"model_id": 9, "only_missing": True, "scope": "trades_only"},
+                    request=None,
+                )
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                return res
+
+        res = asyncio.run(scenario())
+        assert res["ok"] is True
+        assert res["scope"] == "trades_only"
+        assert len(enqueued_docs) == 1
+        assert enqueued_docs[0]["source_type"] == "trade_historical"
+
+    def test_clear_queue_and_clear_failed_endpoints(self):
+        async def scenario():
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch("app.api_common.require_admin", lambda req: None))
+                stack.enter_context(
+                    mock.patch.object(
+                        system_router.embedding_worker,
+                        "clear_queue",
+                        mock.AsyncMock(return_value={"cleared_ram": 5, "cleared_queue": 120, "cleared_failed": 0}),
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(
+                        system_router.embedding_worker,
+                        "clear_failed",
+                        mock.AsyncMock(return_value=178740),
+                    )
+                )
+                q_res = await system_router.clear_embedding_queue(payload={"include_failed": False}, request=None)
+                f_res = await system_router.clear_failed_embeddings(request=None)
+                return q_res, f_res
+
+        q_res, f_res = asyncio.run(scenario())
+        assert q_res == {"ok": True, "cleared_ram": 5, "cleared_queue": 120, "cleared_failed": 0}
+        assert f_res == {"ok": True, "deleted": 178740}

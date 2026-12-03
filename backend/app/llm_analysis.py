@@ -911,6 +911,82 @@ async def embedding(text, model_id=None):
         return {"status": "error", "error": str(exc), "model": model.get("name")}
 
 
+async def embedding_batch(texts: list[str], model_id=None):
+    """Birden fazla metni tek API isteğiyle (batch) vektörleştirir."""
+    if not texts:
+        return {"status": "error", "error": "Boş metin listesi"}
+    cfg = await database.get_embedding_llm_config(model_id)
+    if not cfg:
+        return {"status": "disabled", "error": "Aktif LLM yapılandırması yok"}
+    model = cfg["model"]
+    if model.get("model_type", "chat") != "embedding":
+        return {"status": "error", "error": "Aktif model embedding modeli değil"}
+
+    clean_texts = [str(t) for t in texts]
+    payload = {"model": model["name"], "input": clean_texts}
+    base_url = _validate_provider_url_sync(cfg["provider"]["base_url"])
+    if _is_voyage_provider(base_url) and model.get("dimensions"):
+        payload["output_dimension"] = int(model["dimensions"])
+    url = base_url if base_url.endswith("/embeddings") else base_url + "/embeddings"
+
+    async def call():
+        req = Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"]),
+            },
+            method="POST",
+        )
+        response = await safe_provider_open(req, timeout=45)
+        return _decode_provider_response(await asyncio.get_running_loop().run_in_executor(_LLM_EXECUTOR, response.read))
+
+    try:
+        result = await call()
+        data = result.get("data") if isinstance(result, dict) else result
+        if not isinstance(data, list) or len(data) != len(clean_texts):
+            raise RuntimeError(
+                f"Batch embedding yanıt sayısı uyumsuz: beklenen {len(clean_texts)}, gelen {len(data) if isinstance(data, list) else 0}"
+            )
+        if all(isinstance(item, dict) and "index" in item for item in data):
+            data = sorted(data, key=lambda item: int(item.get("index", 0)))
+        expected = model.get("dimensions")
+        if not expected:
+            raise RuntimeError("Embedding modeli için `dimensions` tanımlı değil; boyut doğrulanamaz")
+        expected_int = int(expected)
+        vectors = []
+        for item in data:
+            vec = item.get("embedding") if isinstance(item, dict) else None
+            if not isinstance(vec, list) or len(vec) != expected_int:
+                raise RuntimeError(
+                    f"Dimension uyumsuzluğu: beklenen {expected_int}, gelen {len(vec) if isinstance(vec, list) else 0}"
+                )
+            vectors.append(vec)
+
+        usage = result.get("usage") if isinstance(result, dict) else None
+        raw_tokens = (usage.get("total_tokens") or usage.get("prompt_tokens")) if isinstance(usage, dict) else 0
+        try:
+            tokens = max(0, int(raw_tokens or 0))
+        except (TypeError, ValueError):
+            tokens = 0
+        if model.get("id") is not None:
+            try:
+                await database.record_embedding_token_usage(model["id"], tokens)
+            except Exception:
+                pass
+        return {
+            "status": "ok",
+            "model": model["name"],
+            "model_id": model.get("id"),
+            "dimensions": expected_int,
+            "vectors": vectors,
+            "usage_tokens": tokens,
+        }
+    except Exception as exc:
+        return {"status": "error", "error": str(exc), "model": model.get("name")}
+
+
 def _build_plain_turkish_instruction():
     return (
         "\n\n🚨 ÖNEMLİ KURAL (KESİNLİKLE UYULACAK): KULLANICIYA YANIT VERİRKEN KESİNLİKLE HİÇBİR TEKNİK TERİM VEYA KISALTMA KULLANMA!\n"

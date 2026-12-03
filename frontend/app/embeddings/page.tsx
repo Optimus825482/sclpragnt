@@ -77,6 +77,7 @@ type OverviewData = {
     processed?: number;
     failed?: number;
     pending?: number;
+    batch_size?: number;
     running?: boolean;
     last_error?: string | null;
   };
@@ -95,6 +96,7 @@ type OverviewData = {
 
 type TabKey = "missing" | "ready" | "jobs";
 type SourceFilter = "all" | "trade" | "signal";
+type BackfillScope = "trades_only" | "signals_30d" | "all";
 
 const PAGE_SIZE = 50;
 
@@ -104,11 +106,14 @@ export default function EmbeddingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
+  const [scope, setScope] = useState<BackfillScope>("trades_only");
   const [tab, setTab] = useState<TabKey>("missing");
   const [source, setSource] = useState<SourceFilter>("all");
   const [offset, setOffset] = useState(0);
   const [starting, setStarting] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [clearingQueue, setClearingQueue] = useState(false);
+  const [clearingFailed, setClearingFailed] = useState(false);
   const [resettingUsage, setResettingUsage] = useState(false);
 
   const loadOverview = useCallback(async (opts?: { silent?: boolean }) => {
@@ -165,7 +170,7 @@ export default function EmbeddingsPage() {
       const res = await apiRequest(`${API_BASE}/api/memory/backfill`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model_id: Number(selectedModelId), only_missing: true }),
+        body: JSON.stringify({ model_id: Number(selectedModelId), only_missing: true, scope }),
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body?.detail || "Embedding backfill başlatılamadı");
@@ -179,6 +184,12 @@ export default function EmbeddingsPage() {
   };
 
   const retryFailed = async () => {
+    const failedCount = data?.jobs?.failed ?? 0;
+    const msg =
+      failedCount > 1000
+        ? `${failedCount.toLocaleString("tr-TR")} adet hatalı iş tekrar kuyruğa alınacak. Eski/gereksiz hataları silmek için 'HATALILARI TEMİZLE' kullanabilirsiniz. Yine de tekrar denensin mi?`
+        : `${failedCount} hatalı iş tekrar kuyruğa alınsın mı?`;
+    if (!window.confirm(msg)) return;
     setRetrying(true);
     setError(null);
     setNotice(null);
@@ -192,6 +203,46 @@ export default function EmbeddingsPage() {
       setError(err instanceof Error ? err.message : "Hatalı işler yeniden başlatılamadı");
     } finally {
       setRetrying(false);
+    }
+  };
+
+  const clearQueue = async () => {
+    if (!window.confirm("Bekleyen embedding kuyruğu durdurulup temizlensin mi? Tamamlanmış embedding'ler silinmez.")) return;
+    setClearingQueue(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest(`${API_BASE}/api/memory/embeddings/clear-queue`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ include_failed: false }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.detail || "Kuyruk temizlenemedi");
+      setNotice(`Kuyruk durduruldu · ${body?.cleared_queue ?? 0} bekleyen iş temizlendi.`);
+      await loadOverview({ silent: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Kuyruk temizlenemedi");
+    } finally {
+      setClearingQueue(false);
+    }
+  };
+
+  const clearFailed = async () => {
+    if (!window.confirm("Tüm hatalı (failed) job kayıtları listeden temizlensin mi?")) return;
+    setClearingFailed(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest(`${API_BASE}/api/memory/embeddings/clear-failed`, { method: "POST" });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.detail || "Hatalı kayıtlar temizlenemedi");
+      setNotice(`${body?.deleted ?? 0} hatalı iş kaydı temizlendi.`);
+      await loadOverview({ silent: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Hatalı kayıtlar temizlenemedi");
+    } finally {
+      setClearingFailed(false);
     }
   };
 
@@ -301,29 +352,46 @@ export default function EmbeddingsPage() {
         </div>
       )}
 
-      {/* Model seçimi ve başlatma kontrolleri */}
-      <div className="card bg-bunker-950 flex flex-col md:flex-row md:items-end justify-between gap-3">
-        <div className="flex-1 min-w-0">
-          <label htmlFor="emb-model-select" className="block eyebrow mb-2">
-            HEDEF EMBEDDING MODELİ
-          </label>
-          <select
-            id="emb-model-select"
-            value={selectedModelId}
-            onChange={(e) => {
-              setSelectedModelId(e.target.value);
-              setOffset(0);
-            }}
-            className="input w-full"
-          >
-            {models.length === 0 && <option value="">Kayıtlı embedding modeli yok</option>}
-            {models.map((m) => (
-              <option key={m.id} value={String(m.id)}>
-                {m.name} ({m.dimensions ?? "?"} dim · {m.provider_name}
-                {m.enabled && m.provider_enabled ? "" : " · PASİF"})
-              </option>
-            ))}
-          </select>
+      {/* Model seçimi, kapsam ve başlatma kontrolleri */}
+      <div className="card bg-bunker-950 space-y-3">
+        <div className="grid md:grid-cols-2 gap-3">
+          <div className="min-w-0">
+            <label htmlFor="emb-model-select" className="block eyebrow mb-2">
+              HEDEF EMBEDDING MODELİ
+            </label>
+            <select
+              id="emb-model-select"
+              value={selectedModelId}
+              onChange={(e) => {
+                setSelectedModelId(e.target.value);
+                setOffset(0);
+              }}
+              className="input w-full"
+            >
+              {models.length === 0 && <option value="">Kayıtlı embedding modeli yok</option>}
+              {models.map((m) => (
+                <option key={m.id} value={String(m.id)}>
+                  {m.name} ({m.dimensions ?? "?"} dim · {m.provider_name}
+                  {m.enabled && m.provider_enabled ? "" : " · PASİF"})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="min-w-0">
+            <label htmlFor="emb-scope-select" className="block eyebrow mb-2">
+              BACKFILL KAPSAMI
+            </label>
+            <select
+              id="emb-scope-select"
+              value={scope}
+              onChange={(e) => setScope(e.target.value as BackfillScope)}
+              className="input w-full"
+            >
+              <option value="trades_only">Sadece İşlemler (önerilen · hızlı)</option>
+              <option value="signals_30d">İşlemler + Son 30 Gün Sinyalleri</option>
+              <option value="all">Tümü (İşlemler + Tüm Sinyaller)</option>
+            </select>
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -341,15 +409,35 @@ export default function EmbeddingsPage() {
               ? "KUYRUĞA ALINIYOR..."
               : `YAPILMAMIŞLARI BAŞLAT (${progress.total_missing})`}
           </button>
-          {jobs.failed > 0 && (
+          {(jobs.active > 0 || data?.backfill?.status === "running") && (
             <button
               type="button"
-              onClick={() => void retryFailed()}
-              disabled={retrying}
-              className="px-4 py-2.5 rounded-lg border border-yellow-400/60 bg-yellow-400/10 text-yellow-300 hover:bg-yellow-400/20 font-mono text-xs disabled:opacity-40 active:scale-[0.97] transition-transform"
+              onClick={() => void clearQueue()}
+              disabled={clearingQueue}
+              className="px-4 py-2.5 rounded-lg border border-neon-red/50 bg-neon-red/10 text-neon-red hover:bg-neon-red/20 font-mono text-xs disabled:opacity-40 active:scale-[0.97] transition-transform"
             >
-              {retrying ? "DENENİYOR..." : `HATALILARI TEKRAR DENE (${jobs.failed})`}
+              {clearingQueue ? "TEMİZLENİYOR..." : `KUYRUĞU DURDUR & TEMİZLE (${jobs.active})`}
             </button>
+          )}
+          {jobs.failed > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => void clearFailed()}
+                disabled={clearingFailed}
+                className="px-4 py-2.5 rounded-lg border border-bunker-700 text-bunker-muted hover:text-white hover:border-bunker-500 font-mono text-xs disabled:opacity-40 active:scale-[0.97] transition-transform"
+              >
+                {clearingFailed ? "TEMİZLENİYOR..." : `HATALILARI TEMİZLE (${jobs.failed})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => void retryFailed()}
+                disabled={retrying}
+                className="px-4 py-2.5 rounded-lg border border-yellow-400/60 bg-yellow-400/10 text-yellow-300 hover:bg-yellow-400/20 font-mono text-xs disabled:opacity-40 active:scale-[0.97] transition-transform"
+              >
+                {retrying ? "DENENİYOR..." : `HATALILARI TEKRAR DENE (${jobs.failed})`}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -391,8 +479,8 @@ export default function EmbeddingsPage() {
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-bunker-muted font-mono tabular-nums">
           <span>
-            Kuyrukta: {jobs.pending + jobs.queued} · İşleniyor: {jobs.processing} · Worker:{" "}
-            {data?.worker?.running ? "aktif" : "durgun"}
+            Kuyrukta: {jobs.pending + jobs.queued} · İşleniyor: {jobs.processing} · Batch:{" "}
+            {data?.worker?.batch_size ?? 64} · Worker: {data?.worker?.running ? "aktif" : "durgun"}
           </span>
           <span>Sayfa kapatılsa bile arka planda devam eder (PostgreSQL kalıcı kuyruk)</span>
         </div>

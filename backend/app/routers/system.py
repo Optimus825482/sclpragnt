@@ -36,6 +36,8 @@ _embedding_backfill = {
     "total_candidates": 0,
     "skipped": 0,
     "model_id": None,
+    "scope": "trades_only",
+    "cancel_requested": False,
     "started_at": None,
     "finished_at": None,
     "message": None,
@@ -689,6 +691,9 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
     req_model_id = payload.get("model_id") if isinstance(payload, dict) else None
     req_model_id = int(req_model_id) if req_model_id not in (None, "") else None
     only_missing = bool(payload.get("only_missing", True)) if isinstance(payload, dict) else True
+    scope = str(payload.get("scope") or "all").strip().lower() if isinstance(payload, dict) else "all"
+    if scope not in ("trades_only", "signals_30d", "all"):
+        scope = "all"
 
     cfg = await database.get_embedding_llm_config(req_model_id)
     if not cfg:
@@ -702,6 +707,8 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
             "total_candidates": 0,
             "skipped": 0,
             "model_id": resolved_model_id,
+            "scope": scope,
+            "cancel_requested": False,
             "started_at": time.time(),
             "finished_at": None,
             "message": "Kayıtlar embedding kuyruğuna alınıyor",
@@ -735,35 +742,56 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
                             resolved_model_id,
                         )
                     ]
-                    signals = [
-                        dict(row)
-                        for row in await conn.fetch(
-                            """SELECT * FROM signals s
-                               WHERE NOT EXISTS (
-                                 SELECT 1 FROM memory_documents md
-                                 WHERE md.source_type = 'signal'
-                                   AND md.source_id = s.id::text
-                                   AND md.embedding_status = 'ready'
-                                   AND md.embedding_model_id = $1
-                               )
-                               AND NOT EXISTS (
-                                 SELECT 1 FROM embedding_jobs j
-                                 WHERE j.status IN ('pending', 'queued', 'processing')
-                                   AND j.document->>'source_type' = 'signal'
-                                   AND j.document->>'source_id' = s.id::text
-                               )
-                               ORDER BY s.id""",
-                            resolved_model_id,
+                    if scope == "trades_only":
+                        signals = []
+                    else:
+                        window_clause = (
+                            "AND COALESCE(s.timestamp, 0) >= EXTRACT(EPOCH FROM now() - interval '30 days')"
+                            if scope == "signals_30d"
+                            else ""
                         )
-                    ]
+                        signals = [
+                            dict(row)
+                            for row in await conn.fetch(
+                                f"""SELECT * FROM signals s
+                                   WHERE NOT EXISTS (
+                                     SELECT 1 FROM memory_documents md
+                                     WHERE md.source_type = 'signal'
+                                       AND md.source_id = s.id::text
+                                       AND md.embedding_status = 'ready'
+                                       AND md.embedding_model_id = $1
+                                   )
+                                   AND NOT EXISTS (
+                                     SELECT 1 FROM embedding_jobs j
+                                     WHERE j.status IN ('pending', 'queued', 'processing')
+                                       AND j.document->>'source_type' = 'signal'
+                                       AND j.document->>'source_id' = s.id::text
+                                   )
+                                   {window_clause}
+                                   ORDER BY s.id""",
+                                resolved_model_id,
+                            )
+                        ]
                 else:
                     trades = [dict(row) for row in await conn.fetch("SELECT * FROM trades ORDER BY id")]
-                    signals = [dict(row) for row in await conn.fetch("SELECT * FROM signals ORDER BY id")]
+                    if scope == "trades_only":
+                        signals = []
+                    elif scope == "signals_30d":
+                        signals = [
+                            dict(row)
+                            for row in await conn.fetch(
+                                "SELECT * FROM signals WHERE COALESCE(timestamp, 0) >= EXTRACT(EPOCH FROM now() - interval '30 days') ORDER BY id"
+                            )
+                        ]
+                    else:
+                        signals = [dict(row) for row in await conn.fetch("SELECT * FROM signals ORDER BY id")]
 
             total_candidates = len(trades) + len(signals)
             _embedding_backfill["total_candidates"] = total_candidates
 
             for trade in trades:
+                if _embedding_backfill.get("cancel_requested"):
+                    break
                 doc = trade_document(
                     "historical",
                     trade.get("symbol") or "unknown",
@@ -774,19 +802,26 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
                 queued += int(await embedding_worker.enqueue_persistent(doc))
                 _embedding_backfill["queued"] = queued
             for signal in signals:
+                if _embedding_backfill.get("cancel_requested"):
+                    break
                 doc = signal_document(signal)
                 doc["model_id"] = resolved_model_id
                 queued += int(await embedding_worker.enqueue_persistent(doc))
                 _embedding_backfill["queued"] = queued
 
+            cancelled = bool(_embedding_backfill.get("cancel_requested"))
             _embedding_backfill.update(
                 {
-                    "status": "completed",
+                    "status": "idle" if cancelled else "completed",
                     "queued": queued,
                     "finished_at": time.time(),
-                    "message": "Embedding kuyruğu hazır; worker kayıtları işliyor"
-                    if queued > 0
-                    else "Kuyruğa eklenecek yeni kayıt bulunamadı",
+                    "message": "Kuyruk durduruldu"
+                    if cancelled
+                    else (
+                        "Embedding kuyruğu hazır; worker kayıtları işliyor"
+                        if queued > 0
+                        else "Kuyruğa eklenecek yeni kayıt bulunamadı"
+                    ),
                 }
             )
         except Exception as exc:
@@ -830,6 +865,33 @@ async def reset_embedding_usage(payload: dict | None = Body(default=None), reque
     req_model_id = int(req_model_id) if req_model_id not in (None, "") else None
     usage = await database.reset_embedding_token_usage(req_model_id)
     return {"ok": True, "usage": usage}
+
+
+@router.post("/api/memory/embeddings/clear-queue")
+async def clear_embedding_queue(payload: dict | None = Body(default=None), request: Request = None):
+    from app.api_common import require_admin as _require_admin
+
+    _require_admin(request)
+    include_failed = bool(payload.get("include_failed", False)) if isinstance(payload, dict) else False
+    _embedding_backfill.update(
+        {
+            "cancel_requested": True,
+            "status": "idle",
+            "finished_at": time.time(),
+            "message": "Kuyruk durduruldu ve temizlendi",
+        }
+    )
+    res = await embedding_worker.clear_queue(include_failed=include_failed)
+    return {"ok": True, **res}
+
+
+@router.post("/api/memory/embeddings/clear-failed")
+async def clear_failed_embeddings(request: Request = None):
+    from app.api_common import require_admin as _require_admin
+
+    _require_admin(request)
+    deleted = await embedding_worker.clear_failed()
+    return {"ok": True, "deleted": deleted}
 
 
 @router.post("/api/memory/repair-historical")

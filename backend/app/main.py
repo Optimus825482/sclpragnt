@@ -1150,7 +1150,7 @@ async def startup_services():
         try:
             _pg_pool = await asyncpg.create_pool(os.environ["DATABASE_URL"], min_size=1, max_size=4)
             set_runtime_pool(_pg_pool)
-            await embedding_worker.start(_pg_pool, llm_analysis.embedding)
+            await embedding_worker.start(_pg_pool, llm_analysis.embedding, batch_embedder=llm_analysis.embedding_batch)
         except Exception as exc:
             print(f"[Memory] PostgreSQL/embedding worker başlatılamadı: {exc}")
     # -----------------------------------------------------------------------
