@@ -1,0 +1,199 @@
+"""Unit tests for /api/memory/embeddings/overview, model-aware backfill, and retry-failed."""
+
+import asyncio
+import contextlib
+import os
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from app import database, embedding_worker  # noqa: E402
+from app.routers import system as system_router  # noqa: E402
+
+
+class _FakeConn:
+    def __init__(self, *, fetch_rows=None, fetchval_values=None, fetchrow_value=None):
+        self.fetch_rows = list(fetch_rows or [])
+        self.fetchval_values = list(fetchval_values or [])
+        self.fetchrow_value = fetchrow_value
+        self.calls = []
+
+    async def fetch(self, sql, *args):
+        self.calls.append(("fetch", sql, args))
+        if self.fetch_rows:
+            return self.fetch_rows.pop(0)
+        return []
+
+    async def fetchval(self, sql, *args):
+        self.calls.append(("fetchval", sql, args))
+        if self.fetchval_values:
+            return self.fetchval_values.pop(0)
+        return 0
+
+    async def fetchrow(self, sql, *args):
+        self.calls.append(("fetchrow", sql, args))
+        return self.fetchrow_value
+
+
+class _AcquireCtx:
+    def __init__(self, conn):
+        self.conn = conn
+
+    async def __aenter__(self):
+        return self.conn
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _FakePool:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def acquire(self):
+        return _AcquireCtx(self.conn)
+
+
+class EmbeddingWorkerModelIdTests(unittest.TestCase):
+    def test_worker_passes_model_id_when_present_and_omits_when_absent(self):
+        calls = []
+
+        async def fake_embedder(*args, **kwargs):
+            calls.append((args, kwargs))
+            return {"status": "ok", "vector": [0.1, 0.2], "model_id": kwargs.get("model_id", 1), "dimensions": 2}
+
+        async def scenario():
+            w = embedding_worker.EmbeddingWorker(poll_interval=0.01)
+            w.embedder = fake_embedder
+            w._persist_embedding = mock.AsyncMock()
+            w._fill_from_persistence = mock.AsyncMock(return_value=0)
+
+            await w.queue.put({"content": "with-model", "model_id": 7})
+            await w.queue.put({"content": "without-model"})
+
+            task = asyncio.create_task(w._run())
+            await asyncio.wait_for(w.queue.join(), timeout=2.0)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(scenario())
+        assert calls == [
+            (("with-model",), {"model_id": 7}),
+            (("without-model",), {}),
+        ]
+
+
+class EmbeddingOverviewRouterTests(unittest.TestCase):
+    def test_overview_returns_models_counts_progress_and_items(self):
+        models = [
+            {
+                "id": 3,
+                "name": "voyage-4-lite",
+                "dimensions": 2048,
+                "enabled": True,
+                "provider_id": 1,
+                "provider_name": "Voyage",
+                "provider_enabled": True,
+            }
+        ]
+        job_rows = [{"status": "pending", "cnt": 2}, {"status": "failed", "cnt": 1}]
+        item_rows = [
+            {
+                "source": "trade",
+                "source_id": "10",
+                "symbol": "BTCTRY",
+                "strategy": "a5",
+                "ts": 1700000000.0,
+                "status": "missing",
+                "summary": "take_profit",
+            }
+        ]
+        conn = _FakeConn(
+            fetch_rows=[models, job_rows, item_rows],
+            fetchval_values=[5, 3, 2, 1, "timeout", 5],
+            fetchrow_value={"documents": 3, "ready": 3},
+        )
+        pool = _FakePool(conn)
+
+        async def scenario():
+            with mock.patch.object(system_router, "_main_pg_pool", return_value=pool):
+                return await system_router.memory_embeddings_overview(tab="missing", source="all", limit=50, offset=0)
+
+        out = asyncio.run(scenario())
+        assert out["enabled"] is True
+        assert out["selected_model_id"] == 3
+        assert out["models"][0]["name"] == "voyage-4-lite"
+        assert out["progress"]["total_sources"] == 8
+        assert out["progress"]["total_embedded"] == 3
+        assert out["progress"]["total_missing"] == 5
+        assert out["progress"]["active"] is True
+        assert out["jobs"]["failed"] == 1
+        assert out["jobs"]["last_error"] == "timeout"
+        assert len(out["items"]) == 1
+        assert out["items"][0]["symbol"] == "BTCTRY"
+
+    def test_backfill_validates_model_and_enqueues_missing_with_model_id(self):
+        conn = _FakeConn(
+            fetch_rows=[
+                [{"id": 11, "symbol": "ETHTRY", "strategy": "s1", "exit_time": 1700000100.0, "pnl": 10.0}],
+                [{"id": 22, "symbol": "SOLTRY", "strategy": "s2", "timestamp": 1700000200.0}],
+            ]
+        )
+        pool = _FakePool(conn)
+        enqueued_docs = []
+
+        async def fake_enqueue(doc):
+            enqueued_docs.append(doc)
+            return True
+
+        def run_inline(coro_fn, name, single_pass=True):
+            return asyncio.create_task(coro_fn())
+
+        async def scenario():
+            system_router._embedding_backfill["status"] = "idle"
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch("app.api_common.require_admin", lambda req: None))
+                stack.enter_context(mock.patch.object(system_router, "_main_pg_pool", return_value=pool))
+                stack.enter_context(
+                    mock.patch.object(
+                        database,
+                        "get_embedding_llm_config",
+                        mock.AsyncMock(return_value={"model": {"id": 9, "name": "voyage-4-lite"}, "provider": {}}),
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(system_router.embedding_worker, "enqueue_persistent", fake_enqueue)
+                )
+                stack.enter_context(mock.patch.object(system_router, "_start_background", run_inline))
+                res = await system_router.memory_backfill(payload={"model_id": 9, "only_missing": True}, request=None)
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                return res
+
+        res = asyncio.run(scenario())
+        assert res["ok"] is True
+        assert res["model_id"] == 9
+        assert len(enqueued_docs) == 2
+        assert all(doc["model_id"] == 9 for doc in enqueued_docs)
+
+    def test_retry_failed_resets_failed_jobs(self):
+        conn = _FakeConn(fetch_rows=[[{"id": 101}, {"id": 102}]])
+        pool = _FakePool(conn)
+
+        async def scenario():
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch("app.api_common.require_admin", lambda req: None))
+                stack.enter_context(mock.patch.object(system_router, "_main_pg_pool", return_value=pool))
+                stack.enter_context(
+                    mock.patch.object(
+                        system_router.embedding_worker,
+                        "_fill_from_persistence",
+                        mock.AsyncMock(return_value=2),
+                    )
+                )
+                return await system_router.retry_failed_embeddings(request=None)
+
+        out = asyncio.run(scenario())
+        assert out == {"ok": True, "retried": 2}

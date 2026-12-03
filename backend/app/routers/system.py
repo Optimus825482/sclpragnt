@@ -1,11 +1,12 @@
 """Health, memory and migration system routes."""
+
 import asyncio
 import os
 import time
 import logging
 from functools import partial
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.config import config
@@ -29,7 +30,16 @@ logger = logging.getLogger("scalper.system")
 router = APIRouter()
 
 
-_embedding_backfill = {"status": "idle", "queued": 0, "message": None}
+_embedding_backfill = {
+    "status": "idle",
+    "queued": 0,
+    "total_candidates": 0,
+    "skipped": 0,
+    "model_id": None,
+    "started_at": None,
+    "finished_at": None,
+    "message": None,
+}
 _embedding_repair = {"status": "idle", "queued": 0, "message": None}
 
 # 2026-10-15 (denetim düzeltmesi, §5 P1): /health sabit "alive" dönüyordu —
@@ -124,12 +134,18 @@ async def health():
             heartbeat_age = max(0.0, time.time() - float(last_event_at))
         except (TypeError, ValueError):
             heartbeat_age = None
-    if (stale_sec > 0 and market_running and heartbeat_age is not None
-            and heartbeat_age > stale_sec and not is_shutting_down()):
+    if (
+        stale_sec > 0
+        and market_running
+        and heartbeat_age is not None
+        and heartbeat_age > stale_sec
+        and not is_shutting_down()
+    ):
         reasons.append(f"market_heartbeat_stale:{heartbeat_age:.0f}s>{stale_sec:.0f}s")
     body = {
         "status": "unhealthy" if reasons else "alive",
-        "mode": "paper", "market_data": "binance_tr_public",
+        "mode": "paper",
+        "market_data": "binance_tr_public",
         "market_running": market_running,
         "history_loaded": bool(getattr(market, "history_loaded", False)),
         "tracked_symbols": len(getattr(market, "symbols", ()) or ()),
@@ -149,17 +165,24 @@ async def health():
         return JSONResponse(status_code=503, content=body)
     return body
 
+
 @router.get("/api/system/health")
 async def system_health():
     now_ms = time.time() * 1000
-    ages = [max(0.0, (now_ms - float(t.get("timestamp", now_ms))) / 1000) for t in market.tickers.values() if t.get("timestamp")]
+    ages = [
+        max(0.0, (now_ms - float(t.get("timestamp", now_ms))) / 1000)
+        for t in market.tickers.values()
+        if t.get("timestamp")
+    ]
     vector_status = "not_checked_until_postgres_backend_is_enabled"
     db_status = "postgres_not_configured"
     if _main_pg_pool():
         try:
             async with _main_pg_pool().acquire() as conn:
                 await conn.fetchval("SELECT 1")
-                vector_status = bool(await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname='vector')"))
+                vector_status = bool(
+                    await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname='vector')")
+                )
                 db_status = "postgres_healthy"
         except Exception as exc:
             db_status = f"postgres_error:{type(exc).__name__}"
@@ -170,18 +193,59 @@ async def system_health():
     except Exception as exc:
         llm_active = False
         llm_error = f"{type(exc).__name__}: {exc}"
-    freshness = {symbol: market.data_freshness(symbol, "5m")
-                 for symbol in market.symbols}
-    fresh_count = sum(1 for value in freshness.values()
-                      if value["ticker"]["fresh"] and value["kline"]["fresh"])
+    freshness = {symbol: market.data_freshness(symbol, "5m") for symbol in market.symbols}
+    fresh_count = sum(1 for value in freshness.values() if value["ticker"]["fresh"] and value["kline"]["fresh"])
     market_degraded = market.running and bool(market.symbols) and fresh_count == 0
-    overall_degraded = (db_status.startswith("postgres_") and db_status != "postgres_healthy") or llm_error or market_degraded
+    overall_degraded = (
+        (db_status.startswith("postgres_") and db_status != "postgres_healthy") or llm_error or market_degraded
+    )
     # MAX_OPEN_POSITIONS=0 "sınırsız" demektir; analyzer float("inf") döndürür ve
     # JSON bunu temsil edemez (allow_nan=False) → API'ye null olarak çıkar.
     _max_open_raw = analyzer.max_open_positions()
     max_open_json = None if isinstance(_max_open_raw, float) and not math.isfinite(_max_open_raw) else _max_open_raw
     real_sell_enabled = os.getenv("ENABLE_REAL_BINANCE_SELL", "0").strip().lower() in {"1", "true", "yes", "on"}
-    return {"status": "degraded" if overall_degraded else "ok", "generated_at": time.time(), "market": {"symbols": len(market.symbols), "tickers": len(market.tickers), "fresh_symbols": fresh_count, "max_ticker_age_sec": max(ages) if ages else None, "timeframes": market.timeframes, "rest_last_event_at": market.rest_last_event_at, "rest_error": market.rest_last_error, "ws_last_event_at": market.ws_last_event_at, "ws_error": market.ws_last_error, "ws_generation": market.connection_generation}, "portfolio": {"open_positions": len(analyzer.positions), "max_open_positions": max_open_json, "pending_paper_orders": len(analyzer.pending_orders)}, "database": {"backend": "postgres", "status": db_status, "postgres_configured": bool(os.getenv("DATABASE_URL", "").strip()), "vector_extension": vector_status}, "embedding": embedding_worker.snapshot(), "websocket_clients": len(ws_manager.active_connections), "llm": {"configured": bool(os.getenv("LLM_ENCRYPTION_KEY", "").strip()), "active": llm_active, "error": llm_error}, "safety": {"paper_only": not real_sell_enabled, "paper_trading_core": True, "real_sell_enabled": real_sell_enabled, "memory_content_untrusted": True, "tool_audit_enabled": True}}
+    return {
+        "status": "degraded" if overall_degraded else "ok",
+        "generated_at": time.time(),
+        "market": {
+            "symbols": len(market.symbols),
+            "tickers": len(market.tickers),
+            "fresh_symbols": fresh_count,
+            "max_ticker_age_sec": max(ages) if ages else None,
+            "timeframes": market.timeframes,
+            "rest_last_event_at": market.rest_last_event_at,
+            "rest_error": market.rest_last_error,
+            "ws_last_event_at": market.ws_last_event_at,
+            "ws_error": market.ws_last_error,
+            "ws_generation": market.connection_generation,
+        },
+        "portfolio": {
+            "open_positions": len(analyzer.positions),
+            "max_open_positions": max_open_json,
+            "pending_paper_orders": len(analyzer.pending_orders),
+        },
+        "database": {
+            "backend": "postgres",
+            "status": db_status,
+            "postgres_configured": bool(os.getenv("DATABASE_URL", "").strip()),
+            "vector_extension": vector_status,
+        },
+        "embedding": embedding_worker.snapshot(),
+        "websocket_clients": len(ws_manager.active_connections),
+        "llm": {
+            "configured": bool(os.getenv("LLM_ENCRYPTION_KEY", "").strip()),
+            "active": llm_active,
+            "error": llm_error,
+        },
+        "safety": {
+            "paper_only": not real_sell_enabled,
+            "paper_trading_core": True,
+            "real_sell_enabled": real_sell_enabled,
+            "memory_content_untrusted": True,
+            "tool_audit_enabled": True,
+        },
+    }
+
 
 @router.get("/metrics", include_in_schema=False)
 async def prometheus_metrics(request: Request):
@@ -197,6 +261,7 @@ async def prometheus_metrics(request: Request):
     Kimlik ara katmanında bu yol `public_paths` içindedir; kapı burada uygulanır.
     """
     from app import metrics as _metrics
+
     token = request.query_params.get("token")
     if not token:
         auth = request.headers.get("authorization") or ""
@@ -205,11 +270,11 @@ async def prometheus_metrics(request: Request):
     client_host = request.client.host if request.client else None
     if not _metrics.metrics_allowed(client_host, token):
         raise HTTPException(
-            status_code=403,
-            detail="metrik erişimi kapalı: SCALPER_METRICS_TOKEN tanımlayın veya loopback'ten çağırın")
+            status_code=403, detail="metrik erişimi kapalı: SCALPER_METRICS_TOKEN tanımlayın veya loopback'ten çağırın"
+        )
     from fastapi import Response
-    return Response(content=_metrics.payload(), media_type=_metrics.CONTENT_TYPE,
-                    headers={"Cache-Control": "no-store"})
+
+    return Response(content=_metrics.payload(), media_type=_metrics.CONTENT_TYPE, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/system/db-stats")
@@ -221,6 +286,7 @@ async def system_db_stats(request: Request = None):
     """
     from app.api_common import require_admin as _require_admin
     from app import db_stats
+
     _require_admin(request)
     return {"ok": True, **(await db_stats.snapshot(limit_tables=12))}
 
@@ -234,6 +300,7 @@ async def system_db_limit(request: Request = None):
     """
     from app.api_common import require_admin as _require_admin
     from app import db_stats
+
     _require_admin(request)
     body = await request.json()
     try:
@@ -252,6 +319,7 @@ async def system_db_deep_clean(request: Request = None):
     """
     from app.api_common import require_admin as _require_admin
     from app import db_stats, database
+
     _require_admin(request)
     if not _main_pg_pool():
         raise HTTPException(status_code=503, detail="PostgreSQL yapılandırılmadı")
@@ -271,6 +339,7 @@ async def system_db_prune(request: Request = None):
     from app.api_common import require_admin as _require_admin
     from app import db_stats, database
     from app.config import config as _cfg
+
     _require_admin(request)
     if not _main_pg_pool():
         raise HTTPException(status_code=503, detail="PostgreSQL yapılandırılmadı")
@@ -283,8 +352,7 @@ async def system_db_prune(request: Request = None):
         decision_logs_days=_cfg.DECISION_LOGS_RETENTION_DAYS,
     )
     guard = await db_stats.size_guard(prune=database.prune_retention)
-    return {"ok": True, "deleted": deleted, "guard": guard,
-            **(await db_stats.snapshot(limit_tables=12))}
+    return {"ok": True, "deleted": deleted, "guard": guard, **(await db_stats.snapshot(limit_tables=12))}
 
 
 @router.get("/api/memory/status")
@@ -292,42 +360,436 @@ async def memory_status():
     persistent = {"documents": 0, "embedded": 0}
     if _main_pg_pool():
         async with _main_pg_pool().acquire() as conn:
-            row = await conn.fetchrow("SELECT COUNT(*) AS documents, COUNT(*) FILTER (WHERE embedding_status='ready') AS embedded FROM memory_documents")
+            row = await conn.fetchrow(
+                "SELECT COUNT(*) AS documents, COUNT(*) FILTER (WHERE embedding_status='ready') AS embedded FROM memory_documents"
+            )
             persistent = {"documents": int(row["documents"]), "embedded": int(row["embedded"])}
-    return {"enabled": bool(_main_pg_pool()), "backend": os.getenv("DB_BACKEND", "postgres"), "worker": embedding_worker.snapshot(), "persistent": persistent, "backfill": dict(_embedding_backfill), "repair": dict(_embedding_repair), "message": None if _main_pg_pool() else "PostgreSQL memory backend aktif değil"}
+    return {
+        "enabled": bool(_main_pg_pool()),
+        "backend": os.getenv("DB_BACKEND", "postgres"),
+        "worker": embedding_worker.snapshot(),
+        "persistent": persistent,
+        "backfill": dict(_embedding_backfill),
+        "repair": dict(_embedding_repair),
+        "message": None if _main_pg_pool() else "PostgreSQL memory backend aktif değil",
+    }
+
+
+@router.get("/api/memory/embeddings/overview")
+async def memory_embeddings_overview(
+    model_id: int | None = None,
+    tab: str = "missing",
+    source: str = "all",
+    limit: int = 50,
+    offset: int = 0,
+):
+    tab = tab if tab in ("missing", "ready", "jobs") else "missing"
+    source = source if source in ("all", "trade", "signal") else "all"
+    limit = max(1, min(100, int(limit)))
+    offset = max(0, int(offset))
+    pool = _main_pg_pool()
+    if not pool:
+        return {
+            "enabled": False,
+            "models": [],
+            "selected_model_id": None,
+            "counts": {
+                "trades_total": 0,
+                "trades_embedded": 0,
+                "signals_total": 0,
+                "signals_embedded": 0,
+                "documents": 0,
+                "ready": 0,
+            },
+            "jobs": {
+                "pending": 0,
+                "queued": 0,
+                "processing": 0,
+                "completed": 0,
+                "failed": 0,
+                "active": 0,
+                "last_error": None,
+            },
+            "progress": {"total_sources": 0, "total_embedded": 0, "total_missing": 0, "percent": 0.0, "active": False},
+            "worker": embedding_worker.snapshot(),
+            "backfill": dict(_embedding_backfill),
+            "items": [],
+            "items_total": 0,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    async with pool.acquire() as conn:
+        model_rows = await conn.fetch(
+            """SELECT m.id, m.name, m.dimensions, m.enabled,
+                      p.id AS provider_id, p.name AS provider_name, p.enabled AS provider_enabled
+               FROM llm_models m
+               JOIN llm_providers p ON p.id = m.provider_id
+               WHERE m.model_type = 'embedding'
+               ORDER BY m.id"""
+        )
+        models = [
+            {
+                "id": int(r["id"]),
+                "name": r["name"],
+                "dimensions": r["dimensions"],
+                "enabled": bool(r["enabled"]),
+                "provider_id": int(r["provider_id"]),
+                "provider_name": r["provider_name"],
+                "provider_enabled": bool(r["provider_enabled"]),
+            }
+            for r in model_rows
+        ]
+        selected_model_id = model_id
+        if selected_model_id is None and models:
+            active_m = next((m for m in models if m["enabled"] and m["provider_enabled"]), models[0])
+            selected_model_id = int(active_m["id"])
+
+        trades_total = int(await conn.fetchval("SELECT COUNT(*) FROM trades") or 0)
+        signals_total = int(await conn.fetchval("SELECT COUNT(*) FROM signals") or 0)
+        trades_embedded = int(
+            await conn.fetchval(
+                """SELECT COUNT(*) FROM trades t
+                   WHERE EXISTS (
+                     SELECT 1 FROM memory_documents md
+                     WHERE md.source_type IN ('trade_historical', 'trade_exit')
+                       AND md.source_id = t.id::text
+                       AND md.embedding_status = 'ready'
+                       AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                   )""",
+                selected_model_id,
+            )
+            or 0
+        )
+        signals_embedded = int(
+            await conn.fetchval(
+                """SELECT COUNT(*) FROM signals s
+                   WHERE EXISTS (
+                     SELECT 1 FROM memory_documents md
+                     WHERE md.source_type = 'signal'
+                       AND md.source_id = s.id::text
+                       AND md.embedding_status = 'ready'
+                       AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                   )""",
+                selected_model_id,
+            )
+            or 0
+        )
+        doc_row = await conn.fetchrow(
+            "SELECT COUNT(*) AS documents, COUNT(*) FILTER (WHERE embedding_status='ready') AS ready FROM memory_documents"
+        )
+        job_rows = await conn.fetch("SELECT status, COUNT(*) AS cnt FROM embedding_jobs GROUP BY status")
+        job_counts = {"pending": 0, "queued": 0, "processing": 0, "completed": 0, "failed": 0}
+        for jr in job_rows:
+            st = str(jr["status"])
+            if st in job_counts:
+                job_counts[st] = int(jr["cnt"])
+        jobs_active = job_counts["pending"] + job_counts["queued"] + job_counts["processing"]
+        last_job_err = await conn.fetchval(
+            "SELECT last_error FROM embedding_jobs WHERE status='failed' AND last_error IS NOT NULL ORDER BY id DESC LIMIT 1"
+        )
+
+        items = []
+        items_total = 0
+        if tab == "jobs":
+            items_total = jobs_active + job_counts["failed"]
+            rows = await conn.fetch(
+                """SELECT id, status, attempts, last_error,
+                          EXTRACT(EPOCH FROM created_at) AS ts,
+                          document->>'source_type' AS source_type,
+                          document->>'source_id' AS source_id,
+                          document->>'symbol' AS symbol,
+                          document->>'strategy' AS strategy
+                   FROM embedding_jobs
+                   WHERE status IN ('pending', 'queued', 'processing', 'failed')
+                   ORDER BY id DESC
+                   LIMIT $1 OFFSET $2""",
+                limit,
+                offset,
+            )
+            items = [
+                {
+                    "id": int(r["id"]),
+                    "source": "signal" if r["source_type"] == "signal" else "trade",
+                    "source_type": r["source_type"],
+                    "source_id": r["source_id"],
+                    "symbol": r["symbol"],
+                    "strategy": r["strategy"],
+                    "ts": float(r["ts"]) if r["ts"] is not None else None,
+                    "status": r["status"],
+                    "attempts": int(r["attempts"] or 0),
+                    "error": r["last_error"],
+                    "summary": r["last_error"] or f"Deneme: {int(r['attempts'] or 0)}",
+                }
+                for r in rows
+            ]
+        else:
+            is_ready = tab == "ready"
+            exists_op = "EXISTS" if is_ready else "NOT EXISTS"
+            trade_status_sql = (
+                "'ready'"
+                if is_ready
+                else """CASE WHEN EXISTS (
+                                 SELECT 1 FROM embedding_jobs j
+                                 WHERE j.status IN ('pending','queued','processing')
+                                   AND j.document->>'source_type' IN ('trade_historical','trade_exit')
+                                   AND j.document->>'source_id' = t.id::text
+                               ) THEN 'queued' ELSE 'missing' END"""
+            )
+            signal_status_sql = (
+                "'ready'"
+                if is_ready
+                else """CASE WHEN EXISTS (
+                                 SELECT 1 FROM embedding_jobs j
+                                 WHERE j.status IN ('pending','queued','processing')
+                                   AND j.document->>'source_type' = 'signal'
+                                   AND j.document->>'source_id' = s.id::text
+                               ) THEN 'queued' ELSE 'missing' END"""
+            )
+            parts = []
+            if source in ("all", "trade"):
+                parts.append(
+                    f"""SELECT 'trade' AS source, t.id::text AS source_id, t.symbol, t.strategy,
+                               COALESCE(t.exit_time, t.entry_time, 0) AS ts,
+                               {trade_status_sql} AS status,
+                               t.reason AS summary
+                        FROM trades t
+                        WHERE {exists_op} (
+                          SELECT 1 FROM memory_documents md
+                          WHERE md.source_type IN ('trade_historical', 'trade_exit')
+                            AND md.source_id = t.id::text
+                            AND md.embedding_status = 'ready'
+                            AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                        )"""
+                )
+            if source in ("all", "signal"):
+                parts.append(
+                    f"""SELECT 'signal' AS source, s.id::text AS source_id, s.symbol, s.strategy,
+                               COALESCE(s.timestamp, 0) AS ts,
+                               {signal_status_sql} AS status,
+                               s.reason AS summary
+                        FROM signals s
+                        WHERE {exists_op} (
+                          SELECT 1 FROM memory_documents md
+                          WHERE md.source_type = 'signal'
+                            AND md.source_id = s.id::text
+                            AND md.embedding_status = 'ready'
+                            AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                        )"""
+                )
+            union_sql = " UNION ALL ".join(parts)
+            items_total = int(await conn.fetchval(f"SELECT COUNT(*) FROM ({union_sql}) sub", selected_model_id) or 0)
+            rows = await conn.fetch(
+                f"SELECT * FROM ({union_sql}) sub ORDER BY ts DESC LIMIT $2 OFFSET $3",
+                selected_model_id,
+                limit,
+                offset,
+            )
+            items = [
+                {
+                    "source": r["source"],
+                    "source_id": r["source_id"],
+                    "symbol": r["symbol"],
+                    "strategy": r["strategy"],
+                    "ts": float(r["ts"]) if r["ts"] is not None else None,
+                    "status": r["status"],
+                    "error": None,
+                    "summary": r["summary"],
+                }
+                for r in rows
+            ]
+
+    total_sources = trades_total + signals_total
+    total_embedded = trades_embedded + signals_embedded
+    total_missing = max(0, total_sources - total_embedded)
+    percent = round((total_embedded / total_sources) * 100, 1) if total_sources > 0 else 0.0
+    active = bool(_embedding_backfill["status"] == "running" or jobs_active > 0)
+
+    return {
+        "enabled": True,
+        "models": models,
+        "selected_model_id": selected_model_id,
+        "counts": {
+            "trades_total": trades_total,
+            "trades_embedded": trades_embedded,
+            "signals_total": signals_total,
+            "signals_embedded": signals_embedded,
+            "documents": int(doc_row["documents"]) if doc_row else 0,
+            "ready": int(doc_row["ready"]) if doc_row else 0,
+        },
+        "jobs": {**job_counts, "active": jobs_active, "last_error": last_job_err},
+        "progress": {
+            "total_sources": total_sources,
+            "total_embedded": total_embedded,
+            "total_missing": total_missing,
+            "percent": percent,
+            "active": active,
+        },
+        "worker": embedding_worker.snapshot(),
+        "backfill": dict(_embedding_backfill),
+        "items": items,
+        "items_total": items_total,
+        "limit": limit,
+        "offset": offset,
+    }
+
 
 @router.post("/api/memory/backfill")
-async def memory_backfill(request: Request = None):
+async def memory_backfill(payload: dict | None = Body(default=None), request: Request = None):
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
-    if not _main_pg_pool(): raise HTTPException(status_code=503, detail="PostgreSQL memory backend aktif değil")
-    if _embedding_backfill["status"] == "running": return {"ok": False, **_embedding_backfill}
-    _embedding_backfill.update({"status": "running", "queued": 0, "message": "Kayıtlar embedding kuyruğuna alınıyor"})
+    if not _main_pg_pool():
+        raise HTTPException(status_code=503, detail="PostgreSQL memory backend aktif değil")
+    if _embedding_backfill["status"] == "running":
+        return {"ok": False, **_embedding_backfill}
+
+    req_model_id = payload.get("model_id") if isinstance(payload, dict) else None
+    req_model_id = int(req_model_id) if req_model_id not in (None, "") else None
+    only_missing = bool(payload.get("only_missing", True)) if isinstance(payload, dict) else True
+
+    cfg = await database.get_embedding_llm_config(req_model_id)
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Aktif embedding modeli bulunamadı")
+    resolved_model_id = int(cfg["model"]["id"])
+
+    _embedding_backfill.update(
+        {
+            "status": "running",
+            "queued": 0,
+            "total_candidates": 0,
+            "skipped": 0,
+            "model_id": resolved_model_id,
+            "started_at": time.time(),
+            "finished_at": None,
+            "message": "Kayıtlar embedding kuyruğuna alınıyor",
+        }
+    )
+
     async def enqueue_existing():
         try:
             queued = 0
             async with _main_pg_pool().acquire() as conn:
-                trades = [dict(row) for row in await conn.fetch("SELECT * FROM trades ORDER BY id")]
-                signals = [dict(row) for row in await conn.fetch("SELECT * FROM signals ORDER BY id")]
+                if only_missing:
+                    trades = [
+                        dict(row)
+                        for row in await conn.fetch(
+                            """SELECT * FROM trades t
+                               WHERE NOT EXISTS (
+                                 SELECT 1 FROM memory_documents md
+                                 WHERE md.source_type IN ('trade_historical', 'trade_exit')
+                                   AND md.source_id = t.id::text
+                                   AND md.embedding_status = 'ready'
+                                   AND md.embedding_model_id = $1
+                               )
+                               AND NOT EXISTS (
+                                 SELECT 1 FROM embedding_jobs j
+                                 WHERE j.status IN ('pending', 'queued', 'processing')
+                                   AND j.document->>'source_type' IN ('trade_historical', 'trade_exit')
+                                   AND j.document->>'source_id' = t.id::text
+                               )
+                               ORDER BY t.id""",
+                            resolved_model_id,
+                        )
+                    ]
+                    signals = [
+                        dict(row)
+                        for row in await conn.fetch(
+                            """SELECT * FROM signals s
+                               WHERE NOT EXISTS (
+                                 SELECT 1 FROM memory_documents md
+                                 WHERE md.source_type = 'signal'
+                                   AND md.source_id = s.id::text
+                                   AND md.embedding_status = 'ready'
+                                   AND md.embedding_model_id = $1
+                               )
+                               AND NOT EXISTS (
+                                 SELECT 1 FROM embedding_jobs j
+                                 WHERE j.status IN ('pending', 'queued', 'processing')
+                                   AND j.document->>'source_type' = 'signal'
+                                   AND j.document->>'source_id' = s.id::text
+                               )
+                               ORDER BY s.id""",
+                            resolved_model_id,
+                        )
+                    ]
+                else:
+                    trades = [dict(row) for row in await conn.fetch("SELECT * FROM trades ORDER BY id")]
+                    signals = [dict(row) for row in await conn.fetch("SELECT * FROM signals ORDER BY id")]
+
+            total_candidates = len(trades) + len(signals)
+            _embedding_backfill["total_candidates"] = total_candidates
+
             for trade in trades:
-                doc = trade_document("historical", trade.get("symbol") or "unknown", trade, {"action": "HISTORICAL_TRADE", "timestamp": trade.get("exit_time")})
+                doc = trade_document(
+                    "historical",
+                    trade.get("symbol") or "unknown",
+                    trade,
+                    {"action": "HISTORICAL_TRADE", "timestamp": trade.get("exit_time")},
+                )
+                doc["model_id"] = resolved_model_id
                 queued += int(await embedding_worker.enqueue_persistent(doc))
+                _embedding_backfill["queued"] = queued
             for signal in signals:
-                queued += int(await embedding_worker.enqueue_persistent(signal_document(signal)))
-            _embedding_backfill.update({"status": "completed", "queued": queued, "message": "Embedding kuyruğu hazır; worker kayıtları işliyor"})
+                doc = signal_document(signal)
+                doc["model_id"] = resolved_model_id
+                queued += int(await embedding_worker.enqueue_persistent(doc))
+                _embedding_backfill["queued"] = queued
+
+            _embedding_backfill.update(
+                {
+                    "status": "completed",
+                    "queued": queued,
+                    "finished_at": time.time(),
+                    "message": "Embedding kuyruğu hazır; worker kayıtları işliyor"
+                    if queued > 0
+                    else "Kuyruğa eklenecek yeni kayıt bulunamadı",
+                }
+            )
         except Exception as exc:
-            _embedding_backfill.update({"status": "error", "message": str(exc)})
+            _embedding_backfill.update(
+                {
+                    "status": "error",
+                    "finished_at": time.time(),
+                    "message": str(exc),
+                }
+            )
+
     _start_background(enqueue_existing, "embedding-backfill", single_pass=True)
     return {"ok": True, **_embedding_backfill}
+
+
+@router.post("/api/memory/embeddings/retry-failed")
+async def retry_failed_embeddings(request: Request = None):
+    from app.api_common import require_admin as _require_admin
+
+    _require_admin(request)
+    pool = _main_pg_pool()
+    if not pool:
+        raise HTTPException(status_code=503, detail="PostgreSQL memory backend aktif değil")
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """UPDATE embedding_jobs
+               SET status='pending', attempts=0, available_at=now(), locked_at=NULL, last_error=NULL
+               WHERE status='failed'
+               RETURNING id"""
+        )
+    await embedding_worker._fill_from_persistence()
+    return {"ok": True, "retried": len(rows)}
+
 
 @router.post("/api/memory/repair-historical")
 async def repair_historical_memory(request: Request = None):
     """Rebuild historical trade memory without inventing unavailable market data."""
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
-    if not _main_pg_pool(): raise HTTPException(status_code=503, detail="PostgreSQL memory backend aktif değil")
-    if _embedding_repair["status"] == "running": return {"ok": False, **_embedding_repair}
+    if not _main_pg_pool():
+        raise HTTPException(status_code=503, detail="PostgreSQL memory backend aktif değil")
+    if _embedding_repair["status"] == "running":
+        return {"ok": False, **_embedding_repair}
     _embedding_repair.update({"status": "running", "queued": 0, "message": "Tarihsel snapshot'lar onarılıyor"})
+
     async def repair():
         try:
             queued = 0
@@ -336,8 +798,10 @@ async def repair_historical_memory(request: Request = None):
                 for trade in trades:
                     context = trade.get("entry_context")
                     if isinstance(context, str):
-                        try: context = json.loads(context)
-                        except json.JSONDecodeError: context = {}
+                        try:
+                            context = json.loads(context)
+                        except json.JSONDecodeError:
+                            context = {}
                     context = context if isinstance(context, dict) else {}
                     technical = context.get("technical") if isinstance(context.get("technical"), dict) else {}
                     # Reconstruct OHLCV-based indicators around the original
@@ -347,70 +811,157 @@ async def repair_historical_memory(request: Request = None):
                         symbol = str(trade.get("symbol") or "").upper()
                         rows_5m = await fetch_klines(symbol, "5m", 300, max(0, entry_ms - 300 * 5 * 60 * 1000))
                         rows_1d = await fetch_klines(symbol, "1d", 250, max(0, entry_ms - 250 * 86400 * 1000))
+
                         def pack(rows):
-                            return {"opens": [float(r[1]) for r in rows], "highs": [float(r[2]) for r in rows], "lows": [float(r[3]) for r in rows], "closes": [float(r[4]) for r in rows], "volumes": [float(r[5]) for r in rows]}
-                        rebuilt = calculate_snapshot(symbol, float(trade.get("entry_price") or 0), {"5m": pack(rows_5m), "1d": pack(rows_1d)}, {"source": "historical_reconstruction", "spread_pct": None, "bid_qty": 0, "ask_qty": 0}, 0, float(trade.get("entry_price") or 0) * float(trade.get("quantity") or 0), "5m")
+                            return {
+                                "opens": [float(r[1]) for r in rows],
+                                "highs": [float(r[2]) for r in rows],
+                                "lows": [float(r[3]) for r in rows],
+                                "closes": [float(r[4]) for r in rows],
+                                "volumes": [float(r[5]) for r in rows],
+                            }
+
+                        rebuilt = calculate_snapshot(
+                            symbol,
+                            float(trade.get("entry_price") or 0),
+                            {"5m": pack(rows_5m), "1d": pack(rows_1d)},
+                            {"source": "historical_reconstruction", "spread_pct": None, "bid_qty": 0, "ask_qty": 0},
+                            0,
+                            float(trade.get("entry_price") or 0) * float(trade.get("quantity") or 0),
+                            "5m",
+                        )
                         technical = rebuilt if rebuilt.get("data_ready") else technical
                     except Exception as exc:
                         _embedding_repair["message"] = f"Bazı kayıtlar yeniden hesaplanamadı: {exc}"
                     liquidity = technical.get("liquidity") if isinstance(technical.get("liquidity"), dict) else {}
-                    missing = [key for key in ("spread_pct", "orderbook_depth_try", "orderflow_imbalance") if liquidity.get(key) in (None, 0, 0.0)]
-                    technical["liquidity"] = {**liquidity, "spread_pct": None, "orderbook_depth_try": None, "depth_multiplier": None, "orderflow_imbalance": None, "source": "historical_reconstruction", "missing_fields": missing}
+                    missing = [
+                        key
+                        for key in ("spread_pct", "orderbook_depth_try", "orderflow_imbalance")
+                        if liquidity.get(key) in (None, 0, 0.0)
+                    ]
+                    technical["liquidity"] = {
+                        **liquidity,
+                        "spread_pct": None,
+                        "orderbook_depth_try": None,
+                        "depth_multiplier": None,
+                        "orderflow_imbalance": None,
+                        "source": "historical_reconstruction",
+                        "missing_fields": missing,
+                    }
                     context["technical"] = technical
                     context["data_provenance"] = "historical_reconstruction"
-                    context["data_quality"] = {"missing_fields": missing, "note": "Historical order-book data was not available; no values were estimated."}
+                    context["data_quality"] = {
+                        "missing_fields": missing,
+                        "note": "Historical order-book data was not available; no values were estimated.",
+                    }
                     trade["entry_context"] = context
                     source_id = str(trade.get("id"))
-                    await conn.execute("DELETE FROM memory_embeddings WHERE memory_document_id IN (SELECT id FROM memory_documents WHERE source_type='trade_historical' AND source_id=$1)", source_id)
-                    await conn.execute("DELETE FROM memory_documents WHERE source_type='trade_historical' AND source_id=$1", source_id)
-                    doc = trade_document("historical", trade.get("symbol") or "unknown", trade, {"action": "HISTORICAL_TRADE", "timestamp": trade.get("exit_time")})
+                    await conn.execute(
+                        "DELETE FROM memory_embeddings WHERE memory_document_id IN (SELECT id FROM memory_documents WHERE source_type='trade_historical' AND source_id=$1)",
+                        source_id,
+                    )
+                    await conn.execute(
+                        "DELETE FROM memory_documents WHERE source_type='trade_historical' AND source_id=$1", source_id
+                    )
+                    doc = trade_document(
+                        "historical",
+                        trade.get("symbol") or "unknown",
+                        trade,
+                        {"action": "HISTORICAL_TRADE", "timestamp": trade.get("exit_time")},
+                    )
                     queued += int(await embedding_worker.enqueue_persistent(doc))
-            _embedding_repair.update({"status": "completed", "queued": queued, "message": "Eksik tarihsel likidite alanları tahmin edilmeden yeniden embedding kuyruğuna alındı"})
+            _embedding_repair.update(
+                {
+                    "status": "completed",
+                    "queued": queued,
+                    "message": "Eksik tarihsel likidite alanları tahmin edilmeden yeniden embedding kuyruğuna alındı",
+                }
+            )
         except Exception as exc:
             _embedding_repair.update({"status": "error", "message": str(exc)})
+
     _start_background(repair, "historical-memory-repair", single_pass=True)
     return {"ok": True, **_embedding_repair}
+
 
 @router.get("/api/migration/status")
 async def migration_status():
     return dict(migration_monitor.state)
 
+
 @router.post("/api/migration/start")
 async def migration_start(payload: dict = None, request: Request = None):
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     body = payload or {}
     source = str(body.get("source") or os.getenv("MIGRATION_SOURCE_PATH") or "legacy-pasif")
-    if migration_monitor.state["status"] == "running": return {"ok": False, "message": "Migration zaten çalışıyor"}
+    if migration_monitor.state["status"] == "running":
+        return {"ok": False, "message": "Migration zaten çalışıyor"}
     # V-21: SQLite migration kalıcı olarak kaldırıldı → 410 Gone (400 "bad
     # request" kullanıcıyı girdiyi düzeltmeye çalıştırıyordu).
-    try: info = migration_monitor.inspect_source(source)
-    except Exception as exc: raise HTTPException(status_code=410, detail=str(exc))
+    try:
+        info = migration_monitor.inspect_source(source)
+    except Exception as exc:
+        raise HTTPException(status_code=410, detail=str(exc))
     database_url = os.getenv("DATABASE_URL", "").strip()
-    if not database_url: raise HTTPException(status_code=503, detail="DATABASE_URL tanımlı değil")
-    migration_monitor.state.update({"source":info, "status":"queued", "phase":"queued", "progress":0, "message":"Migration kuyruğa alındı"})
+    if not database_url:
+        raise HTTPException(status_code=503, detail="DATABASE_URL tanımlı değil")
+    migration_monitor.state.update(
+        {"source": info, "status": "queued", "phase": "queued", "progress": 0, "message": "Migration kuyruğa alındı"}
+    )
     _start_background(partial(migration_monitor.run, source, database_url), "legacy-migration-check", single_pass=True)
-    return {"ok":True, "source":info}
+    return {"ok": True, "source": info}
+
 
 @router.post("/api/memory/retrieve")
 async def memory_retrieve(payload: dict = None, request: Request = None):
     # G-13: her çağrı ücretli/uzak bir embedding + vektör arama + log yazımı
     # yapıyordu; admin kapısı ve hız sınırı yoktu. İkisi de eklendi.
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     if not rate_limit("memory-retrieve", rate_per_sec=1.0, burst=5):
         raise HTTPException(status_code=429, detail="Hafıza sorgusu çok sık çağrıldı; lütfen bekleyin")
-    if not _main_pg_pool(): raise HTTPException(status_code=503, detail="PostgreSQL memory backend aktif değil")
+    if not _main_pg_pool():
+        raise HTTPException(status_code=503, detail="PostgreSQL memory backend aktif değil")
     body = payload or {}
     text = str(body.get("query", "")).strip()
-    if not text: raise HTTPException(status_code=400, detail="query gerekli")
+    if not text:
+        raise HTTPException(status_code=400, detail="query gerekli")
     embedded = await llm_analysis.embedding(text, body.get("model_id"))
     if embedded.get("status") == "disabled":
-        return {"query": text, "results": [], "count": 0, "status": "disabled", "message": embedded.get("error", "Embedding modeli aktif değil")}
-    if embedded.get("status") != "ok": raise HTTPException(status_code=502, detail=embedded.get("error", "Embedding üretilemedi"))
+        return {
+            "query": text,
+            "results": [],
+            "count": 0,
+            "status": "disabled",
+            "message": embedded.get("error", "Embedding modeli aktif değil"),
+        }
+    if embedded.get("status") != "ok":
+        raise HTTPException(status_code=502, detail=embedded.get("error", "Embedding üretilemedi"))
     requested_symbol = str(body.get("symbol")).strip().upper() if body.get("symbol") else None
     async with _main_pg_pool().acquire() as conn:
-        rows = await memory_service.retrieve(conn, embedded["vector"], limit=body.get("limit", 8), layer=body.get("layer"), symbol=requested_symbol, strategy=body.get("strategy"), timeframe=body.get("timeframe"), model_id=embedded.get("model_id"), query_text=text)
-        await conn.execute("INSERT INTO memory_retrieval_logs(query_scope,query_text_hash,filters,model_id,result_ids,latency_ms) VALUES($1,$2,$3::jsonb,$4,$5::jsonb,$6)", body.get("scope", "memory"), memory_service.content_hash(text), json.dumps({k: body.get(k) for k in ("layer", "symbol", "strategy", "timeframe") if body.get(k) is not None}), embedded.get("model_id"), json.dumps([r.get("id") for r in rows]), None)
+        rows = await memory_service.retrieve(
+            conn,
+            embedded["vector"],
+            limit=body.get("limit", 8),
+            layer=body.get("layer"),
+            symbol=requested_symbol,
+            strategy=body.get("strategy"),
+            timeframe=body.get("timeframe"),
+            model_id=embedded.get("model_id"),
+            query_text=text,
+        )
+        await conn.execute(
+            "INSERT INTO memory_retrieval_logs(query_scope,query_text_hash,filters,model_id,result_ids,latency_ms) VALUES($1,$2,$3::jsonb,$4,$5::jsonb,$6)",
+            body.get("scope", "memory"),
+            memory_service.content_hash(text),
+            json.dumps(
+                {k: body.get(k) for k in ("layer", "symbol", "strategy", "timeframe") if body.get(k) is not None}
+            ),
+            embedded.get("model_id"),
+            json.dumps([r.get("id") for r in rows]),
+            None,
+        )
     return {"query": text, "results": rows, "count": len(rows)}
-
