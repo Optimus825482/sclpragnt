@@ -481,7 +481,8 @@ async def memory_embeddings_overview(
     db_error = None
 
     try:
-        async with pool.acquire() as conn:
+        async with pool.acquire() as conn, conn.transaction():
+            await conn.execute("SET LOCAL max_parallel_workers_per_gather = 0")
             trades_total = int(await conn.fetchval("SELECT COUNT(*) FROM trades") or 0)
             signals_total = int(await conn.fetchval("SELECT COUNT(*) FROM signals") or 0)
             trades_embedded = int(
@@ -710,7 +711,8 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
     async def enqueue_existing():
         try:
             queued = 0
-            async with _main_pg_pool().acquire() as conn:
+            async with _main_pg_pool().acquire() as conn, conn.transaction():
+                await conn.execute("SET LOCAL max_parallel_workers_per_gather = 0")
                 if only_missing:
                     trades = [
                         dict(row)

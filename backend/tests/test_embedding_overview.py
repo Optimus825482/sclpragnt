@@ -36,6 +36,13 @@ class _FakeConn:
         self.calls.append(("fetchrow", sql, args))
         return self.fetchrow_value
 
+    async def execute(self, sql, *args):
+        self.calls.append(("execute", sql, args))
+        return "OK"
+
+    def transaction(self):
+        return _AcquireCtx(self)
+
 
 class _AcquireCtx:
     def __init__(self, conn):
@@ -156,6 +163,7 @@ class EmbeddingOverviewRouterTests(unittest.TestCase):
         assert out["jobs"]["last_error"] == "timeout"
         assert len(out["items"]) == 1
         assert out["items"][0]["symbol"] == "BTCTRY"
+        assert any(c[0] == "execute" and "max_parallel_workers_per_gather = 0" in c[1] for c in conn.calls)
 
     def test_backfill_validates_model_and_enqueues_missing_with_model_id(self):
         conn = _FakeConn(

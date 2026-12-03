@@ -24,6 +24,7 @@ services:
     # = %91 dolu, sunucuda 1.7 GB swap kullanımda. 1G limit bellek baskısı
     # yaratıyordu → 1.5G. (Toplam limitler 2560+1536+1024+256+512 ≈ 5.9G < 7.7G.)
     mem_limit: 1536m
+    shm_size: 256m
     cpus: 1.5
     deploy:
       resources:
