@@ -917,9 +917,47 @@ async def report(day: date | None = None, include_archived: bool = False) -> dic
                 args,
             ).fetchall()
         ]
-        return rows
+        learning_stats = {
+            "m5_evaluations": 0,
+            "m5_instincts": 0,
+            "total_evaluations": 0,
+            "total_instincts": 0,
+            "last_eval_at": None,
+        }
+        try:
+            is_sqlite = conn.__class__.__module__.startswith("sqlite3")
 
-    rows = await database._run_db(op)
+            def _table_exists(tbl: str) -> bool:
+                if is_sqlite:
+                    return bool(
+                        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone()
+                    )
+                return bool(
+                    conn.execute("SELECT 1 FROM information_schema.tables WHERE table_name=?", (tbl,)).fetchone()
+                )
+
+            if _table_exists("agent_experiences"):
+                r_exp = conn.execute(
+                    "SELECT COUNT(*), MAX(created_at) FROM agent_experiences WHERE strategy = 'M5_SQUEEZE'"
+                ).fetchone()
+                learning_stats["m5_evaluations"] = int((r_exp[0] if r_exp else 0) or 0)
+                if r_exp and r_exp[1] is not None:
+                    learning_stats["last_eval_at"] = str(r_exp[1])
+            if _table_exists("agent_evaluations"):
+                r_ev = conn.execute("SELECT COUNT(*) FROM agent_evaluations").fetchone()
+                learning_stats["total_evaluations"] = int((r_ev[0] if r_ev else 0) or 0)
+            if _table_exists("trading_instincts"):
+                r_in_m5 = conn.execute(
+                    "SELECT COUNT(*) FROM trading_instincts WHERE strategy = 'M5_SQUEEZE'"
+                ).fetchone()
+                r_in_tot = conn.execute("SELECT COUNT(*) FROM trading_instincts").fetchone()
+                learning_stats["m5_instincts"] = int((r_in_m5[0] if r_in_m5 else 0) or 0)
+                learning_stats["total_instincts"] = int((r_in_tot[0] if r_in_tot else 0) or 0)
+        except Exception:
+            pass
+        return rows, learning_stats
+
+    rows, learning_stats = await database._run_db(op)
     opened = [r for r in rows if r["status"] in ("open", "closed")]
     closed = [r for r in rows if r["status"] == "closed"]
     blocked = [r for r in rows if r["status"] == "blocked"]
@@ -960,5 +998,6 @@ async def report(day: date | None = None, include_archived: bool = False) -> dic
             "profit_factor": round(pf, 2),
         },
         "by_exit_reason": list(by_reason.values()),
+        "learning": learning_stats,
         "rows": rows,
     }

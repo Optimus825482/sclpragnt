@@ -3296,6 +3296,26 @@ async def _close_trade(trade_id: int, symbol: str, exit_price: float, now: float
             }
         )
 
+        try:
+            from app import agent_learning as _agent_learning
+
+            await _agent_learning.record_paper_trade_outcome(
+                {
+                    "trade_id": f"ap-{trade_id}",
+                    "symbol": symbol,
+                    "strategy": "AUTO_PAPER",
+                    "entry_price": entry_price,
+                    "exit_price": fill_price,
+                    "pnl": pnl,
+                    "pnl_pct": pnl_pct,
+                    "commission": total_commission,
+                    "reason": reason,
+                    "entry_action": "BUY_SIGNAL",
+                }
+            )
+        except Exception as learn_exc:
+            logger.debug("auto_paper learning kaydi atlandi: %s", learn_exc)
+
         logger.info(
             "auto_paper %s: KAPANDI (%s) çıkış=%.6f PnL=%.2f %s (%+.2f%%) süre=%.0fs",
             symbol,

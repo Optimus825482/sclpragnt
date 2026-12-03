@@ -60,6 +60,13 @@ type M5Report = {
     wins: number;
     net_try: number;
   }>;
+  learning?: {
+    m5_evaluations: number;
+    m5_instincts: number;
+    total_evaluations: number;
+    total_instincts: number;
+    last_eval_at?: string | null;
+  };
   rows: M5Row[];
 };
 
@@ -191,6 +198,33 @@ export default function M5SqueezePaperTab({
           <p className="text-xl font-bold text-sky-300 mt-1">{s.profit_factor.toFixed(2)}</p>
         </div>
       </div>
+
+      {/* Öğrenme & Değerlendirme Sayacı */}
+      {data.learning && (
+        <div className="card bg-bunker-950 flex flex-wrap items-center justify-between gap-3 border-sky-400/25">
+          <div className="flex flex-wrap items-center gap-4 font-mono text-xs">
+            <span className="text-sky-300 font-semibold">🧠 ÖĞRENME & DEĞERLENDİRME</span>
+            <span className="text-bunker-muted">
+              M5 Eval:{" "}
+              <strong className="text-white tabular-nums">{data.learning.m5_evaluations}</strong>
+            </span>
+            <span className="text-bunker-muted">
+              M5 Instinct:{" "}
+              <strong className="text-purple-300 tabular-nums">{data.learning.m5_instincts}</strong>
+            </span>
+            <span className="text-bunker-muted">
+              Sistem Toplamı:{" "}
+              <strong className="text-neon-green tabular-nums">{data.learning.total_evaluations}</strong> eval ·{" "}
+              <strong className="text-neon-green tabular-nums">{data.learning.total_instincts}</strong> instinct
+            </span>
+          </div>
+          {data.learning.last_eval_at && (
+            <span className="font-mono text-[11px] text-bunker-muted">
+              Son kayıt: {data.learning.last_eval_at}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Çıkış nedenleri */}
       {data.by_exit_reason.length > 0 && (

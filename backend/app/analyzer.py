@@ -1003,7 +1003,9 @@ class ScalpAnalyzer:
             symbol, symbol.replace("TRY", ""), try_balance + sell_value - commission, trade, sig
         )
         try:
-            await agent_learning.record_paper_trade_outcome(trade)
+            await agent_learning.record_paper_trade_outcome(
+                {**trade, "entry_action": trade.get("entry_action") or "BUY_SIGNAL"}
+            )
         except Exception as learning_error:
             print(f"[Learning] paper outcome kaydedilemedi: {learning_error}")
         closed_strategy = pos.get("strategy")

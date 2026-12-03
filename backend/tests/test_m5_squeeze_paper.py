@@ -124,6 +124,8 @@ class M5SqueezePaperLifecycleTests(unittest.TestCase):
         assert rep["summary"]["closed"] == 1
         assert rep["summary"]["blocked"] == 1
         assert rep["summary"]["wins"] == 1
+        assert "learning" in rep
+        assert rep["learning"]["m5_evaluations"] == 0
         assert mon["summary"]["open_count"] == 0
         conn.close()
 
