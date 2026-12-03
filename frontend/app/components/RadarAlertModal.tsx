@@ -6,6 +6,13 @@ import { useLiveMessages, useLiveReconnect } from "../lib/liveSocket";
 import { API_BASE, apiRequest } from "../lib/api";
 import { installAlertAudioUnlock, playAlertSound, vibrateAlert } from "../lib/alertAudio";
 import { pickMissedAlerts, rowKey, symTimeKey, type NotificationHistoryRow } from "../lib/missedAlerts";
+import {
+  broadcastAlertDismiss,
+  buildAlertSyncKeys,
+  isAlertDismissed,
+  keysMatch,
+  subscribeAlertDismiss,
+} from "../lib/alertSync";
 import { fmtDateTime, formatPrice } from "../lib/format";
 import { SCORE_LABEL, SCORE_TOOLTIP, hitProbLabel, netTargetText } from "../lib/userUi";
 import SymbolLink from "./SymbolLink";
@@ -55,6 +62,7 @@ export type RadarAlertItem = {
   green?: number | null;
   strength?: number | null;
   signals?: Record<string, unknown> | null;
+  _syncKeys?: string[];
 };
 
 // NOT (2026-10-07): Global taraması v4'ün içine alındığında "global" türü
@@ -90,6 +98,10 @@ export default function RadarAlertModal() {
   // Canlı (WS) gelen bildirim anahtarları: yeniden bağlanınca REST telafisi aynısını tekrar göstermesin.
   const seenRef = useRef<Set<string>>(new Set());
   const dialogRef = useRef<HTMLElement | null>(null);
+  const itemRef = useRef<RadarAlertItem | null>(null);
+  const kindRef = useRef<AlertKind>("radar");
+  itemRef.current = item;
+  kindRef.current = kind;
 
   const showNext = useCallback((next: RadarAlertItem | null, nextKind: AlertKind = "radar") => {
     if (next) {
@@ -141,8 +153,14 @@ export default function RadarAlertModal() {
     // tazelemesidir — modal'ı tekrar açıp sesi yeniden çalmamalı. Panel
     // tablosu bu satırları yine kullanır (sayfa kendi `loadState` çağrısıyla).
     const freshRows = rows.filter((r) => !r.updated);
-    const entries: RadarAlertItem[] = freshRows.map((raw) => {
-      return {
+    const entries: RadarAlertItem[] = [];
+    for (const raw of freshRows) {
+      const syncKeys = buildAlertSyncKeys(raw as RadarAlertItem & { event_key?: string | number }, alertKind);
+      if (isAlertDismissed(syncKeys)) {
+        for (const k of syncKeys) seenRef.current.add(k);
+        continue;
+      }
+      entries.push({
         ...raw,
         id: raw.id ?? (raw as any).event_key ?? `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         symbol: raw.symbol,
@@ -152,8 +170,9 @@ export default function RadarAlertModal() {
         title: raw.title,
         alertKind: raw.alertKind ?? (raw.kind === "erken" || raw.kind === "yukselis" ? raw.kind : undefined),
         triggered_at: raw.triggered_at ?? raw.detected_at ?? Date.now() / 1000,
-      };
-    });
+        _syncKeys: syncKeys,
+      });
+    }
     if (entries.length === 0) return;
     for (const raw of freshRows) {
       const probe = { id: raw.id ?? (raw as any).event_key, symbol: raw.symbol, detected_at: raw.detected_at ?? raw.triggered_at };
@@ -181,18 +200,54 @@ export default function RadarAlertModal() {
         const history: NotificationHistoryRow[] = Array.isArray(data?.history) ? data.history : [];
         const missed = pickMissedAlerts(history, { sinceMs: since, nowMs: Date.now(), seen: seenRef.current });
         if (missed.length === 0) return;
-        for (const row of missed) { seenRef.current.add(rowKey(row)); seenRef.current.add(symTimeKey(row)); }
-        enqueue(missed.map((row) => ({
-          ...(row as RadarAlertItem),
-          id: row.id,
-          message: row.message || "Yeni radar fırsatı",
-          triggered_at: Number(row.detected_at) || Date.now() / 1000,
-        })), "radar");
+        const undismissed: RadarAlertItem[] = [];
+        for (const row of missed) {
+          seenRef.current.add(rowKey(row));
+          seenRef.current.add(symTimeKey(row));
+          const syncKeys = buildAlertSyncKeys(row, "radar");
+          if (isAlertDismissed(syncKeys)) continue;
+          undismissed.push({
+            ...(row as RadarAlertItem),
+            id: row.id,
+            message: row.message || "Yeni radar fırsatı",
+            triggered_at: Number(row.detected_at) || Date.now() / 1000,
+            _syncKeys: syncKeys,
+          });
+        }
+        if (undismissed.length === 0) return;
+        enqueue(undismissed, "radar");
       } catch { /* ağ henüz hazır değil: bir sonraki yeniden bağlanmada denenir */ }
     })();
   }, [enqueue]));
 
-  const close = useCallback(() => showNext(null), [showNext]);
+  useEffect(() => {
+    return subscribeAlertDismiss((dismissedKeys) => {
+      for (const k of dismissedKeys) seenRef.current.add(k);
+      setQueue((prev) =>
+        prev.filter((q) => !keysMatch(q.item._syncKeys ?? buildAlertSyncKeys(q.item, q.kind), dismissedKeys)),
+      );
+      const current = itemRef.current;
+      if (current) {
+        const activeKeys = current._syncKeys?.length
+          ? current._syncKeys
+          : buildAlertSyncKeys(current, kindRef.current);
+        if (keysMatch(activeKeys, dismissedKeys)) {
+          showNext(null);
+        }
+      }
+    });
+  }, [showNext]);
+
+  const close = useCallback(() => {
+    const current = itemRef.current;
+    if (current) {
+      const keys = current._syncKeys?.length
+        ? current._syncKeys
+        : buildAlertSyncKeys(current, kindRef.current);
+      broadcastAlertDismiss(keys);
+    }
+    showNext(null);
+  }, [showNext]);
 
   // Erişilebilirlik: açılınca odak pencereye (ANLAŞILDI düğmesine) taşınır, Escape kapatır,
   // Tab pencere içinde döner, kapanınca odak önceki öğeye geri verilir.
