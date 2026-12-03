@@ -24,6 +24,7 @@ const LlmVsRulesTab = lazy(() => import("./LlmVsRulesTab"));
 const CombinedRisingTab = lazy(() => import("./CombinedRisingTab"));
 const LargeMovePaperTab = lazy(() => import("./LargeMovePaperTab"));
 const A5MultiFactorPaperTab = lazy(() => import("./A5MultiFactorPaperTab"));
+const M5SqueezePaperTab = lazy(() => import("./M5SqueezePaperTab"));
 
 // NOT (denetim #48): `num` / `pct` / `fmtDt` artık `lib/format.ts`'ten geliyor.
 // Bu sayfa kendi kopyalarını taşıyordu ve `fmtDt`, `format.ts`'teki
@@ -1623,7 +1624,7 @@ function SelfLearningTab() {
 function AdminReportsPage() {
   const { role } = useAuth();
   const isAdmin = role === "admin";
-  const [tab, setTab] = useState<"overview" | "radar" | "positions" | "llm_compare" | "symbols" | "mtf" | "daily_first" | "daily_rising" | "large_move_paper" | "a5_multi_factor" | "advanced">("overview");
+  const [tab, setTab] = useState<"overview" | "radar" | "positions" | "llm_compare" | "symbols" | "mtf" | "daily_first" | "daily_rising" | "large_move_paper" | "a5_multi_factor" | "m5_squeeze_paper" | "advanced">("overview");
   const [advancedSubTab, setAdvancedSubTab] = useState("velocity");
   // VARSAYILAN: "bu deploy" görünümü. `day=all` + arşiv kapalı = yalnız rapor
   // başlangıcı (2026-10-07 11:30) SONRASI veri. `selectedDay` bir güne
@@ -1649,6 +1650,7 @@ function AdminReportsPage() {
     { id: "positions", label: "💼 Otonom Pozisyonlar", icon: "💼" },
     { id: "large_move_paper", label: "Büyük Hareket Paper", icon: "paper" },
     { id: "a5_multi_factor", label: "⚡ A5 Çoklu-Faktör 1s", icon: "⚡" },
+    { id: "m5_squeeze_paper", label: "🌀 M5 Squeeze Paper", icon: "🌀" },
     { id: "llm_compare", label: "🤖 Kural vs LLM", icon: "🤖" },
     { id: "symbols", label: "📈 Sembol Başarısı", icon: "📈" },
     { id: "mtf", label: "🧠 MTF Konfluans", icon: "🧠" },
@@ -1796,6 +1798,7 @@ function AdminReportsPage() {
         {tab === "daily_rising" && <CombinedRisingTab includeArchived={includeArchived} />}
         {tab === "large_move_paper" && isAdmin && <LargeMovePaperTab day={selectedDay} includeArchived={includeArchived} />}
         {tab === "a5_multi_factor" && isAdmin && <A5MultiFactorPaperTab day={selectedDay} includeArchived={includeArchived} />}
+        {tab === "m5_squeeze_paper" && isAdmin && <M5SqueezePaperTab day={selectedDay} includeArchived={includeArchived} />}
       </Suspense>
       {tab === "advanced" && isAdmin && (
         <div className="space-y-4">

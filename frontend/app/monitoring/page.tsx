@@ -15,6 +15,7 @@ import UserRadar from "../components/user/UserRadar";
 import { RadarScanLogButton } from "../components/admin/RadarScanLogModal";
 import SuperScanList from "../components/SuperScanList";
 import { useIsUserView } from "../lib/adminView";
+import M5SqueezeMonitorTab from "./M5SqueezeMonitorTab";
 
 type NotificationSettings = {
   enabled: boolean;
@@ -660,8 +661,8 @@ function AdminMonitoringPage() {
   }, []);
   const savedTab = savedUi.activeTab;
   // 2026-11-25 (kullanıcı isteği): MA kesişim gösterimleri kaldırıldı.
-  const [activeTab, setActiveTab] = useState<"candidates" | "watchlist" | "notifications" | "overview" | "super">(
-    savedTab === "watchlist" || savedTab === "notifications" || savedTab === "overview" || savedTab === "super" ? savedTab : "candidates");
+  const [activeTab, setActiveTab] = useState<"candidates" | "watchlist" | "notifications" | "overview" | "super" | "m5_squeeze">(
+    savedTab === "watchlist" || savedTab === "notifications" || savedTab === "overview" || savedTab === "super" || savedTab === "m5_squeeze" ? savedTab : "candidates");
 
   // Filtreleme / sıralama
   const savedMode = savedUi.filterMode;
@@ -1234,6 +1235,18 @@ function AdminMonitoringPage() {
 
           <button
             type="button"
+            onClick={() => setActiveTab("m5_squeeze")}
+            className={`rounded-xl px-4 py-2 font-mono text-xs sm:text-sm font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
+              activeTab === "m5_squeeze"
+                ? "bg-purple-400/15 text-purple-200 border border-purple-400/40 shadow-sm"
+                : "text-bunker-muted hover:text-white hover:bg-bunker-900"
+            }`}
+          >
+            <span>🌀</span> M5 Squeeze
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab("overview")}
             className={`rounded-xl px-4 py-2 font-mono text-xs sm:text-sm font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
               activeTab === "overview"
@@ -1290,6 +1303,8 @@ function AdminMonitoringPage() {
           <SuperScanList />
         </section>
       )}
+
+      {activeTab === "m5_squeeze" && <M5SqueezeMonitorTab />}
 
       {/* BÖLÜM 1: 🎯 YÜKSELME ADAYLARI */}
       {(activeTab === "candidates" || activeTab === "overview") && (
