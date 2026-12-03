@@ -1673,6 +1673,7 @@ def _normalize_usage_entry(entry):
         "requests": max(0, int(entry.get("requests") or 0)),
         "reset_at": float(entry["reset_at"]) if entry.get("reset_at") is not None else None,
         "updated_at": float(entry["updated_at"]) if entry.get("updated_at") is not None else None,
+        "imported_at": float(entry["imported_at"]) if entry.get("imported_at") is not None else None,
     }
 
 
@@ -1815,16 +1816,25 @@ async def import_embedding_token_usage_csv(csv_text: str) -> dict:
     for row in reader:
         if not isinstance(row, dict):
             continue
-        model_name = str(row.get("model") or "").strip().lower()
+        norm = {str(k or "").strip().lower(): v for k, v in row.items()}
+        model_name = str(norm.get("model") or "").strip().lower()
         if not model_name:
             continue
         rows_parsed += 1
+        raw_tok = norm.get("text_token_total")
+        if raw_tok in (None, ""):
+            raw_tok = norm.get("total_tokens")
+        if raw_tok in (None, ""):
+            raw_tok = norm.get("tokens")
         try:
-            tokens = max(0, int(float(row.get("text_token_total") or 0)))
+            tokens = max(0, int(float(raw_tok or 0)))
         except (TypeError, ValueError):
             tokens = 0
+        raw_req = norm.get("num_of_requests")
+        if raw_req in (None, ""):
+            raw_req = norm.get("requests")
         try:
-            reqs = max(0, int(float(row.get("num_of_requests") or 0)))
+            reqs = max(0, int(float(raw_req or 0)))
         except (TypeError, ValueError):
             reqs = 0
         bucket = per_model.setdefault(model_name, {"total_tokens": 0, "requests": 0})
@@ -1846,6 +1856,7 @@ async def import_embedding_token_usage_csv(csv_text: str) -> dict:
             "model_ids": matching_ids,
             "total_tokens": stats["total_tokens"],
             "requests": stats["requests"],
+            "remaining_estimated_tokens": max(0, 200_000_000 - stats["total_tokens"]) if "voyage" in m_name else None,
         }
 
     def op(conn):

@@ -22,6 +22,7 @@ type TokenUsage = {
   requests: number;
   reset_at: number | null;
   updated_at: number | null;
+  imported_at?: number | null;
   is_voyage: boolean;
   free_quota_tokens: number | null;
   remaining_estimated_tokens: number | null;
@@ -287,14 +288,20 @@ export default function EmbeddingsPage() {
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body?.detail || "Voyage CSV içe aktarılamadı");
-      const matchedNames = Object.keys(body?.matched || {});
+      const matchedEntries = Object.entries(body?.matched || {}) as Array<[string, { total_tokens?: number }]>;
       const unmatchedNames = Object.keys(body?.unmatched || {});
+      const matchedText =
+        matchedEntries.length > 0
+          ? matchedEntries
+              .map(([name, info]) => `${name}: ${Number(info?.total_tokens ?? 0).toLocaleString("tr-TR")} token`)
+              .join(" · ")
+          : "yok";
       setNotice(
-        `CSV yüklendi (${body?.rows_parsed ?? 0} satır) · Eşleşen: ${matchedNames.join(", ") || "yok"}${
+        `CSV yüklendi (${body?.rows_parsed ?? 0} satır) · Güncellenen: ${matchedText}${
           unmatchedNames.length ? ` · Sistemde ekli olmayan: ${unmatchedNames.join(", ")}` : ""
         }`,
       );
-      await loadOverview({ silent: true });
+      await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Voyage CSV içe aktarılamadı");
     } finally {
@@ -609,6 +616,7 @@ export default function EmbeddingsPage() {
               </div>
               <p className="text-[11px] text-bunker-muted mt-1.5">
                 Son sıfırlama: {tokenUsage.reset_at ? fmtDateTime(tokenUsage.reset_at) : "—"}
+                {tokenUsage.imported_at ? ` · Son CSV: ${fmtDateTime(tokenUsage.imported_at)}` : ""}
               </p>
             </div>
           ) : (
