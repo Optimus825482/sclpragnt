@@ -5818,6 +5818,21 @@ async def _exit_signal_queue(symbol: str, entry_ts: float, now_ts: float) -> Non
         logger.warning("exit_signal %s: kuyruga eklenemedi: %s", symbol, exc)
 
 
+def _format_exit_telemetry(drivers: dict) -> str:
+    """Yeni Global TBR / Vadeli BSR / Üst Fitil telemetrisini log satırına ekler."""
+    parts: list[str] = []
+    gl = drivers.get("global_tbr")
+    if gl is not None:
+        parts.append(f"GL %{float(gl) * 100.0:.0f}")
+    bsr = drivers.get("futures_bsr")
+    if bsr is not None:
+        parts.append(f"BSR {float(bsr):.2f}")
+    wick = drivers.get("upper_wick_ratio")
+    if wick is not None:
+        parts.append(f"Fitil {float(wick):.2f}")
+    return " · ".join(parts) if parts else "GL/BSR —"
+
+
 async def _exit_signal_log(
     user_id: int, symbol: str, price: float, entry: float | None, peak: float, drivers: dict, res: dict, profile: dict
 ) -> None:
@@ -5825,9 +5840,9 @@ async def _exit_signal_log(
         conn.execute(
             """insert into exit_signal_log
                (user_id, symbol, price, entry_price, peak_price, pnl_pct, dd_pct, atr_pct,
-                depth_imbalance, cvd, buy_ratio, big_net, score, need, drivers_detail,
-                decision, reason, mode, profile_source)
-               values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                depth_imbalance, cvd, buy_ratio, big_net, global_tbr, futures_bsr, upper_wick_ratio,
+                score, need, drivers_detail, decision, reason, mode, profile_source)
+               values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (
                 user_id,
                 symbol,
@@ -5841,6 +5856,9 @@ async def _exit_signal_log(
                 drivers.get("cvd"),
                 drivers.get("buy_ratio"),
                 drivers.get("big_net"),
+                drivers.get("global_tbr"),
+                drivers.get("futures_bsr"),
+                drivers.get("upper_wick_ratio"),
                 res.get("score"),
                 res.get("need"),
                 ", ".join(res.get("drivers") or []),
@@ -6080,6 +6098,8 @@ async def exit_signal_loop():
                     _seviye = exit_signals.next_level_note(res, peak)
                     if _seviye:
                         res = dict(res, reason=f"{res.get('reason')} · {_seviye}")
+                    _telemetry = _format_exit_telemetry(drivers)
+                    res = dict(res, reason=f"{res.get('reason')} · {_telemetry}")
                     last_dec, last_ts = _EXIT_SIGNAL_LAST.get(key, ("", 0.0))
                     every = float(getattr(config, "EXIT_SIGNAL_LOG_EVERY_SEC", 60))
                     if res["decision"] != last_dec or (now_ts - last_ts) >= every:
@@ -6144,13 +6164,15 @@ async def binance_exit_signals(request: Request, symbol: str | None = None, limi
         if symbol:
             return conn.execute(
                 """select id, symbol, ts, price, pnl_pct, dd_pct, decision, reason, score, need,
-                          depth_imbalance, cvd, buy_ratio, outcome, followup_pct, profile_source
+                          depth_imbalance, cvd, buy_ratio, outcome, followup_pct, profile_source,
+                          global_tbr, futures_bsr, upper_wick_ratio
                    from exit_signal_log where symbol=%s order by id desc limit %s""",
                 (symbol.upper(), limit),
             ).fetchall()
         return conn.execute(
             """select id, symbol, ts, price, pnl_pct, dd_pct, decision, reason, score, need,
-                      depth_imbalance, cvd, buy_ratio, outcome, followup_pct, profile_source
+                      depth_imbalance, cvd, buy_ratio, outcome, followup_pct, profile_source,
+                      global_tbr, futures_bsr, upper_wick_ratio
                from exit_signal_log order by id desc limit %s""",
             (limit,),
         ).fetchall()
@@ -6176,6 +6198,9 @@ async def binance_exit_signals(request: Request, symbol: str | None = None, limi
                 "outcome": r[13],
                 "followup_pct": r[14],
                 "profile_source": r[15],
+                "global_tbr": r[16],
+                "futures_bsr": r[17],
+                "upper_wick_ratio": r[18],
             }
         )
     return {"ok": True, "signals": out}

@@ -16,6 +16,7 @@ import { RadarScanLogButton } from "../components/admin/RadarScanLogModal";
 import SuperScanList from "../components/SuperScanList";
 import { useIsUserView } from "../lib/adminView";
 import M5SqueezeMonitorTab from "./M5SqueezeMonitorTab";
+import FuturesIgnitionTab from "./FuturesIgnitionTab";
 
 type NotificationSettings = {
   enabled: boolean;
@@ -661,8 +662,8 @@ function AdminMonitoringPage() {
   }, []);
   const savedTab = savedUi.activeTab;
   // 2026-11-25 (kullanıcı isteği): MA kesişim gösterimleri kaldırıldı.
-  const [activeTab, setActiveTab] = useState<"candidates" | "watchlist" | "notifications" | "overview" | "super" | "m5_squeeze">(
-    savedTab === "watchlist" || savedTab === "notifications" || savedTab === "overview" || savedTab === "super" || savedTab === "m5_squeeze" ? savedTab : "candidates");
+  const [activeTab, setActiveTab] = useState<"candidates" | "watchlist" | "notifications" | "overview" | "super" | "m5_squeeze" | "futures_ignition">(
+    savedTab === "watchlist" || savedTab === "notifications" || savedTab === "overview" || savedTab === "super" || savedTab === "m5_squeeze" || savedTab === "futures_ignition" ? savedTab : "candidates");
 
   // Filtreleme / sıralama
   const savedMode = savedUi.filterMode;
@@ -1247,6 +1248,18 @@ function AdminMonitoringPage() {
 
           <button
             type="button"
+            onClick={() => setActiveTab("futures_ignition")}
+            className={`rounded-xl px-4 py-2 font-mono text-xs sm:text-sm font-bold transition-colors active:scale-[0.97] flex items-center gap-2 whitespace-nowrap ${
+              activeTab === "futures_ignition"
+                ? "bg-orange-500/15 text-orange-200 border border-orange-400/40 shadow-sm"
+                : "text-bunker-muted hover:text-white hover:bg-bunker-900"
+            }`}
+          >
+            <span>🔥</span> Vadeli Ateşleme
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab("overview")}
             className={`rounded-xl px-4 py-2 font-mono text-xs sm:text-sm font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
               activeTab === "overview"
@@ -1305,6 +1318,10 @@ function AdminMonitoringPage() {
       )}
 
       {activeTab === "m5_squeeze" && <M5SqueezeMonitorTab />}
+      {activeTab === "futures_ignition" && <FuturesIgnitionTab />}
+      {(activeTab === "candidates" || activeTab === "overview") && (
+        <FuturesIgnitionTab compact onOpenTab={() => setActiveTab("futures_ignition")} />
+      )}
 
       {/* BÖLÜM 1: 🎯 YÜKSELME ADAYLARI */}
       {(activeTab === "candidates" || activeTab === "overview") && (

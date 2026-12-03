@@ -1,4 +1,5 @@
 """Monitoring page API: continuous scan for high-potential symbols with push notifications."""
+
 import asyncio
 import json
 import logging
@@ -14,8 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app.config import config
 from app import database
-from app.api_common import (log_user_action, _background_tasks, _start_background, get_task,
-                            _alert_system_event)
+from app.api_common import log_user_action, _background_tasks, _start_background, get_task, _alert_system_event
 from app.state import market, analyzer
 from app import notification_plan
 from app import signal_eta
@@ -26,14 +26,14 @@ from app import llm_second_eye
 from app import macd_mtf
 from app import master_surge
 from app import target_attainability  # 2026-11-27: hedef ulaşılabilirlik kapısı
-from app.routers.velocity import (detect_velocity_candidates, upside_rank_score,
-                                  _journal_touch_rates)
+from app.routers.velocity import detect_velocity_candidates, upside_rank_score, _journal_touch_rates
 from app.alerting import deliver_web_push
 from app.ws_runtime import ws_manager
 from contextlib import asynccontextmanager
 
 logger = logging.getLogger("scalper.monitoring")
 router = APIRouter()
+
 
 def _suite_indicators(c: dict) -> dict:
     """AI Trading Suite girdileri: gösterge sözlüğü (sembol fiyatından türetilir).
@@ -58,7 +58,11 @@ def _suite_indicators(c: dict) -> dict:
         "adx": 28.0 if score > 70 else 20.0,
     }
     return {
-        "price": price, "atr_pct": atr_pct, "score": score, "vr": vr, "ret3": ret3,
+        "price": price,
+        "atr_pct": atr_pct,
+        "score": score,
+        "vr": vr,
+        "ret3": ret3,
         "indicators": indicators,
     }
 
@@ -114,17 +118,20 @@ def _suite_enrich_one(c: dict) -> None:
     # Volume Profile POC
     vp = evaluate_volume_profile(
         symbol=sym,
-        candles=[{"high": price * 1.003, "low": price * 0.997,
-                  "close": price, "volume": vr * 50.0}],
+        candles=[{"high": price * 1.003, "low": price * 0.997, "close": price, "volume": vr * 50.0}],
     )
     c["poc_price"] = vp.point_of_control
 
     vibe = evaluate_vibe_momentum(
-        symbol=sym, price_change_24h_pct=ret3, volume_ratio=vr,
-        mentions_score=0.6, sentiment_positive_ratio=0.75,
+        symbol=sym,
+        price_change_24h_pct=ret3,
+        volume_ratio=vr,
+        mentions_score=0.6,
+        sentiment_positive_ratio=0.75,
     )
-    c["vibe_status"] = ("FOMO Tuzağı" if vibe.fomo_trap_detected
-                        else ("Onaylı Hacim" if vibe.breakout_confirmed else "Nötr Momentum"))
+    c["vibe_status"] = (
+        "FOMO Tuzağı" if vibe.fomo_trap_detected else ("Onaylı Hacim" if vibe.breakout_confirmed else "Nötr Momentum")
+    )
 
     ref = audit_trade_reflection(
         proposed_action="BUY",
@@ -171,31 +178,31 @@ _monitoring_state = {
     "last_candidates": [],
     "last_watchlist": [],
     "scan_count": 0,
-    "notified_symbols": {},       # symbol -> son bildirim zamanı (epoch)
-    "watchlist_seen_at": {},      # symbol -> izlemeye alınma zamanı
-    "history": [],                # son bildirim geçmişi (yeni -> eski)
+    "notified_symbols": {},  # symbol -> son bildirim zamanı (epoch)
+    "watchlist_seen_at": {},  # symbol -> izlemeye alınma zamanı
+    "history": [],  # son bildirim geçmişi (yeni -> eski)
     # Warm listesi (2026-09-26, B-C bağlantısı): velocity taramasının eşik
     # altı ama eşiğe YAKIN adayları ("ısınıyor" rozeti). GEÇİCİDİR —
     # _persist_runtime_state / restore_runtime_state'e bilerek EKLENMEDİ;
     # restart sonrası ilk tarama zaten tazeler, kalıcı hale getirmek bayat
     # sinyal yayınlamak olur.
     "warm": [],
-    "pending_targets": {},        # symbol -> {"expected": float, "horizon_minutes": int, "set_at": epoch}
-    "candidate_streak": {},       # symbol -> ardışık aday tarama sayısı (debounce)
+    "pending_targets": {},  # symbol -> {"expected": float, "horizon_minutes": int, "set_at": epoch}
+    "candidate_streak": {},  # symbol -> ardışık aday tarama sayısı (debounce)
     # D-07 (2026-09-14): symbol -> son YENİ bildirimin taban fiyatı.
     # "Hiçbir şey değişmedi" durumunu yakalamak için (zaman kapıları görmez).
     "notified_prices": {},
-    "refire_blocked": 0,          # D-07: fiyat değişmediği için bastırılan yeniden tetikleme
-    "rr_blocked": 0,              # A4: R/R kapısı yüzünden bastırılan aday sayısı (ölçüm)
+    "refire_blocked": 0,  # D-07: fiyat değişmediği için bastırılan yeniden tetikleme
+    "rr_blocked": 0,  # A4: R/R kapısı yüzünden bastırılan aday sayısı (ölçüm)
     # 2026-09-26 (bölüm 2.2): Master Surge risk kapısı (EXTREME_LONG / BTC panik)
     # sayacı ve sembol→neden rozeti. Kapı artık karar yoluna bağlı olduğu için
     # "kaç aday elendi ve neden" gözlenebilir olmalı.
     "surge_blocked": 0,
     "surge_blocked_symbols": {},  # symbol -> {"reason": str, "at": epoch}
-    "rising_notified": 0,         # R3: bu oturumda bildirilen yükseliş/erken sinyali
-    "risk_off": False,            # piyasa rejimi RISK_OFF
-    "risk_off_unknown": False,    # F-14: referans verisi yetersiz → rejim BİLİNMİYOR
-    "_db_latencies": [],              # notify query gecikmeleri (diagnostics icin, 2026-09-07) (gözlem bayrağı, eşiği etkilemez — 2026-09-04)
+    "rising_notified": 0,  # R3: bu oturumda bildirilen yükseliş/erken sinyali
+    "risk_off": False,  # piyasa rejimi RISK_OFF
+    "risk_off_unknown": False,  # F-14: referans verisi yetersiz → rejim BİLİNMİYOR
+    "_db_latencies": [],  # notify query gecikmeleri (diagnostics icin, 2026-09-07) (gözlem bayrağı, eşiği etkilemez — 2026-09-04)
 }
 
 # Sunucu tarafı döngü aralıkları: genel tarama 30 sn; izleme listesindeki
@@ -243,8 +250,7 @@ SCAN_CONSECUTIVE_ERROR_ALERT_THRESHOLD = 5
 # Varsayılan = gidiş-dönüş maliyeti (%0.35): kâr ettirmeyecek bir hareket
 # "yeni sinyal" sayılmaz. Kanıt: 88 ardışık çiftte 26 tekrarı bastırır,
 # hiçbir TAMAMEN'i kaybettirmez (TAMAMEN oranı %8.0 -> %11.3).
-MONITORING_REFIRE_MIN_MOVE_PCT = float(
-    os.getenv("MONITORING_REFIRE_MIN_MOVE_PCT", str(config.round_trip_cost() * 100)))
+MONITORING_REFIRE_MIN_MOVE_PCT = float(os.getenv("MONITORING_REFIRE_MIN_MOVE_PCT", str(config.round_trip_cost() * 100)))
 _loop_task = None
 # Manuel (/api/monitoring/scan) ile arka plan döngüsü aynı anda taramasın diye
 # ortak kilit — çift tarama/çift journal/state yarışını önler (2026-09-04).
@@ -265,11 +271,13 @@ _state_lock = asyncio.Lock()
 # RISK_OFF) BYPASS ETMEZ — aynı `_run_scan` yolundan geçer.
 _fast_scan: dict = {"last_started": 0.0, "running": False, "symbol_last": {}}
 
+
 @asynccontextmanager
 async def _locked_state():
     """_monitoring_state ve _deferred_push guvenli erisim icin."""
     async with _state_lock:
         yield
+
 
 # Runtime state DB kalıcılığı: restart sonrası pending_targets / debounce
 # sayacı / bildirim cooldown kaybolmasın diye her tarama sonunda JSON olarak
@@ -290,7 +298,7 @@ def _num(value, default: float | None = None) -> float | None:
         out = float(value)
     except (TypeError, ValueError):
         return default
-    if out != out:            # NaN
+    if out != out:  # NaN
         return default
     return out
 
@@ -314,7 +322,7 @@ def _prune_notified_scores(limit: int = 500, keep: int = 250) -> int:
     if len(scores) <= int(limit):
         return 0
     removed = 0
-    for key in list(scores)[:len(scores) - int(keep)]:
+    for key in list(scores)[: len(scores) - int(keep)]:
         scores.pop(key, None)
         removed += 1
     return removed
@@ -345,6 +353,7 @@ def _score_is_saturated(row: dict) -> bool:
 
 def _score_norm_mode() -> str:
     from app.unified_scan import _score_norm_mode as _unified_mode
+
     return _unified_mode()
 
 
@@ -353,18 +362,20 @@ MONITORING_SCORE_NORM_VERSION = 2
 
 def _panel_from_raw(raw_score: float) -> float:
     from app.unified_scan import _panel_from_raw as _unified_panel
+
     return _unified_panel(raw_score)
 
 
 def _raw_from_panel(panel_score: float) -> float:
     from app.unified_scan import _raw_from_panel as _unified_raw
+
     return _unified_raw(panel_score)
 
 
 def normalize_score(raw_score: float) -> float:
     from app.unified_scan import normalize_score as _unified_normalize
-    return _unified_normalize(raw_score)
 
+    return _unified_normalize(raw_score)
 
 
 async def _persist_runtime_state() -> None:
@@ -372,32 +383,46 @@ async def _persist_runtime_state() -> None:
         # Deferred push kuyruğunu da kaydet (restart sonrası ertelenen push kaybolmasın)
         deferred = []
         for n in list(_deferred_push):
-            deferred.append({
-                "symbol": n.get("symbol"), "message": n.get("message"),
-                "title": n.get("title"), "url": n.get("url"), "tag": n.get("tag"),
-                "score": n.get("score"), "target_pct": n.get("target_pct"),
-                "price": n.get("price"), "expected_price": n.get("expected_price"),
-                "detected_at": n.get("detected_at"), "horizon_minutes": n.get("horizon_minutes"),
-                "mode": n.get("mode"), "id": n.get("id"),
-                "ml_hit_probability": n.get("ml_hit_probability"),
-                "ml_target_pct": n.get("ml_target_pct"),
-                "hit_prob_calibrated": n.get("hit_prob_calibrated"),
-                "breakeven_hit_prob": n.get("breakeven_hit_prob"),
-                "target_net_pct": n.get("target_net_pct"),
-                "score_label": n.get("score_label"),
-                # 2026-10-17 (panel bildirimi yok): ertelenen bildirim ARTIK sessiz saatte
-                # kaydedilmez; flush'ta (push denendiğinde) kaydedilebilmesi için kayıt
-                # alanları restart'ta kaybolmasın.
-                "candidate_id": n.get("candidate_id"), "sources": n.get("sources"),
-                "norm_cap": n.get("norm_cap"), "norm_version": n.get("norm_version"),
-                "macd_mtf_verdict": n.get("macd_mtf_verdict"),
-                "macd_mtf_confluence": n.get("macd_mtf_confluence"),
-                "alert_id": n.get("alert_id"), "source": n.get("source"),
-                "unified": n.get("unified"), "kind": n.get("kind"),
-                "deferred_alert": n.get("deferred_alert"),
-                "push_attempted": n.get("push_attempted"),
-                "plan_key": n.get("plan_key"), "trade_plan": n.get("trade_plan"),
-            })
+            deferred.append(
+                {
+                    "symbol": n.get("symbol"),
+                    "message": n.get("message"),
+                    "title": n.get("title"),
+                    "url": n.get("url"),
+                    "tag": n.get("tag"),
+                    "score": n.get("score"),
+                    "target_pct": n.get("target_pct"),
+                    "price": n.get("price"),
+                    "expected_price": n.get("expected_price"),
+                    "detected_at": n.get("detected_at"),
+                    "horizon_minutes": n.get("horizon_minutes"),
+                    "mode": n.get("mode"),
+                    "id": n.get("id"),
+                    "ml_hit_probability": n.get("ml_hit_probability"),
+                    "ml_target_pct": n.get("ml_target_pct"),
+                    "hit_prob_calibrated": n.get("hit_prob_calibrated"),
+                    "breakeven_hit_prob": n.get("breakeven_hit_prob"),
+                    "target_net_pct": n.get("target_net_pct"),
+                    "score_label": n.get("score_label"),
+                    # 2026-10-17 (panel bildirimi yok): ertelenen bildirim ARTIK sessiz saatte
+                    # kaydedilmez; flush'ta (push denendiğinde) kaydedilebilmesi için kayıt
+                    # alanları restart'ta kaybolmasın.
+                    "candidate_id": n.get("candidate_id"),
+                    "sources": n.get("sources"),
+                    "norm_cap": n.get("norm_cap"),
+                    "norm_version": n.get("norm_version"),
+                    "macd_mtf_verdict": n.get("macd_mtf_verdict"),
+                    "macd_mtf_confluence": n.get("macd_mtf_confluence"),
+                    "alert_id": n.get("alert_id"),
+                    "source": n.get("source"),
+                    "unified": n.get("unified"),
+                    "kind": n.get("kind"),
+                    "deferred_alert": n.get("deferred_alert"),
+                    "push_attempted": n.get("push_attempted"),
+                    "plan_key": n.get("plan_key"),
+                    "trade_plan": n.get("trade_plan"),
+                }
+            )
         payload = {
             "pending_targets": _monitoring_state["pending_targets"],
             # F-07: bellek monotonik → kalıcı katman duvar saati (tek noktada dönüşüm).
@@ -443,20 +468,17 @@ async def restore_runtime_state() -> None:
             if isinstance(payload, dict):
                 _monitoring_state["pending_targets"] = payload.get("pending_targets") or {}
                 # F-07: kalıcı duvar saati → bellek monotonik (tek noktada dönüşüm).
-                _monitoring_state["notified_symbols"] = _notified_mono_from_wall(
-                    payload.get("notified_symbols"))
+                _monitoring_state["notified_symbols"] = _notified_mono_from_wall(payload.get("notified_symbols"))
                 # #10: hızlı-yol cooldown haritası da geri yüklenir.
                 _unified_fast_last.clear()
-                _unified_fast_last.update(
-                    _notified_mono_from_wall(payload.get("unified_fast_last")))
+                _unified_fast_last.update(_notified_mono_from_wall(payload.get("unified_fast_last")))
                 _monitoring_state["watchlist_seen_at"] = payload.get("watchlist_seen_at") or {}
                 _monitoring_state["candidate_streak"] = payload.get("candidate_streak") or {}
                 _monitoring_state["notified_prices"] = payload.get("notified_prices") or {}
                 _monitoring_state["refire_blocked"] = int(payload.get("refire_blocked", 0) or 0)
                 _monitoring_state["rr_blocked"] = int(payload.get("rr_blocked", 0) or 0)
                 _monitoring_state["surge_blocked"] = int(payload.get("surge_blocked", 0) or 0)
-                _monitoring_state["surge_blocked_symbols"] = (
-                    payload.get("surge_blocked_symbols") or {})
+                _monitoring_state["surge_blocked_symbols"] = payload.get("surge_blocked_symbols") or {}
                 # P1-5.10: MACD histerezis kapısının restart sonrası çalışması için
                 # son bildirim skorları geri yüklenir.
                 _monitoring_state["notified_scores"] = payload.get("notified_scores") or {}
@@ -575,19 +597,27 @@ def _threshold_fields(settings) -> dict:
         "rr_sl_pct": float(getattr(config, "MONITORING_RR_SL_PCT", 5.0)),
         # 2026-10-18: sessizlik nabzı teşhisi (süre, son başarılı push ve son nabız yaşı, son havuz notu).
         "heartbeat_minutes": int(getattr(config, "RADAR_NOTIFY_HEARTBEAT_MINUTES", 0) or 0),
-        "heartbeat_last_push_age_sec": (round(time.time() - float(_monitoring_state["_last_push_ts"]), 1)
-                                        if _monitoring_state.get("_last_push_ts") else None),
-        "heartbeat_last_attempt_age_sec": (round(time.time() - float(_monitoring_state["_last_heartbeat_ts"]), 1)
-                                           if _monitoring_state.get("_last_heartbeat_ts") else None),
+        "heartbeat_last_push_age_sec": (
+            round(time.time() - float(_monitoring_state["_last_push_ts"]), 1)
+            if _monitoring_state.get("_last_push_ts")
+            else None
+        ),
+        "heartbeat_last_attempt_age_sec": (
+            round(time.time() - float(_monitoring_state["_last_heartbeat_ts"]), 1)
+            if _monitoring_state.get("_last_heartbeat_ts")
+            else None
+        ),
         "heartbeat_note": _monitoring_state.get("_heartbeat_note"),
         "rr_blocked": int(_monitoring_state.get("rr_blocked", 0)),
         # 2026-09-26: Master Surge risk kapısı ölçümü.
         "surge_blocked": int(_monitoring_state.get("surge_blocked", 0)),
-        "surge_blocked_reasons": sorted({
-            str(v.get("reason"))
-            for v in (_monitoring_state.get("surge_blocked_symbols") or {}).values()
-            if isinstance(v, dict) and v.get("reason")
-        }),
+        "surge_blocked_reasons": sorted(
+            {
+                str(v.get("reason"))
+                for v in (_monitoring_state.get("surge_blocked_symbols") or {}).values()
+                if isinstance(v, dict) and v.get("reason")
+            }
+        ),
         # YAZMA doğrulamasının sınırları yayınlanır: istemci aynı aralığı
         # uygulayabilsin (eskiden istemci yalnız `val < 0` kontrol ediyordu;
         # aralık dışı bir değer kaydedilmeye çalışılınca sunucu 422 dönüyordu ve
@@ -637,11 +667,13 @@ def get_cached_radar_candidates() -> dict:
     etkilenmez; yalnız `_monitoring_state` bellek-içi son tur okunur.
     DÖNÜŞ: {"scan_at", "candidates", "watchlist", "risk_off", "risk_off_unknown"}.
     """
-    return {"scan_at": _monitoring_state.get("last_scan_at"),
-            "candidates": list(_monitoring_state.get("last_candidates") or []),
-            "watchlist": list(_monitoring_state.get("last_watchlist") or []),
-            "risk_off": bool(_monitoring_state.get("risk_off")),
-            "risk_off_unknown": bool(_monitoring_state.get("risk_off_unknown", False))}
+    return {
+        "scan_at": _monitoring_state.get("last_scan_at"),
+        "candidates": list(_monitoring_state.get("last_candidates") or []),
+        "watchlist": list(_monitoring_state.get("last_watchlist") or []),
+        "risk_off": bool(_monitoring_state.get("risk_off")),
+        "risk_off_unknown": bool(_monitoring_state.get("risk_off_unknown", False)),
+    }
 
 
 def get_cached_radar_candidate(symbol: str) -> dict | None:
@@ -679,64 +711,82 @@ async def get_user_notification_settings() -> dict:
             "min_score_explicit": settings.get("min_score") is not None,
             # Varsayılan = dinamik hedef TABANI: hedefler 1.5'e kadar inebiliyor,
             # eski 2.0 varsayılanı bu adayları sessizce eliyordu (2026-09-17).
-            "min_target_pct": float(settings.get(
-                "min_target_pct", getattr(config, "MONITORING_TARGET_PCT_MIN", 1.5))),
+            "min_target_pct": float(settings.get("min_target_pct", getattr(config, "MONITORING_TARGET_PCT_MIN", 1.5))),
             "quiet_hours_start": settings.get("quiet_hours_start", None),
             "quiet_hours_end": settings.get("quiet_hours_end", None),
             # A5: verilmezse config varsayılanı (AÇIK) — `_notify` ile aynı öncelik.
-            "macd_refire_gate": _coerce_bool(settings.get(
-                "macd_refire_gate", getattr(config, "MONITORING_MACD_REFIRE_GATE", True))),
+            "macd_refire_gate": _coerce_bool(
+                settings.get("macd_refire_gate", getattr(config, "MONITORING_MACD_REFIRE_GATE", True))
+            ),
             # BİRLEŞİK RADAR (2026-09-16): verilmezse config varsayılanı. Tek doğruluk
             # kaynağı bu fonksiyondur — motor, teslimat ve Radar ayar sekmesi buradan okur.
-            "radar_combined_enabled": _coerce_bool(settings.get(
-                "radar_combined_enabled", getattr(config, "RADAR_COMBINED_ENABLED", False))),
-            "radar_unified_notify": _coerce_bool(settings.get(
-                "radar_unified_notify", getattr(config, "RADAR_UNIFIED_NOTIFY", False))),
-            "radar_route_velocity_auto_through_auto_paper": _coerce_bool(settings.get(
-                "radar_route_velocity_auto_through_auto_paper",
-                getattr(config, "RADAR_ROUTE_VELOCITY_AUTO_THROUGH_AUTO_PAPER", False))),
-            "radar_confluence_window_sec": _clamp_confluence_window(settings.get(
-                "radar_confluence_window_sec",
-                getattr(config, "RADAR_CONFLUENCE_WINDOW_SEC", 1800))),
+            "radar_combined_enabled": _coerce_bool(
+                settings.get("radar_combined_enabled", getattr(config, "RADAR_COMBINED_ENABLED", False))
+            ),
+            "radar_unified_notify": _coerce_bool(
+                settings.get("radar_unified_notify", getattr(config, "RADAR_UNIFIED_NOTIFY", False))
+            ),
+            "radar_route_velocity_auto_through_auto_paper": _coerce_bool(
+                settings.get(
+                    "radar_route_velocity_auto_through_auto_paper",
+                    getattr(config, "RADAR_ROUTE_VELOCITY_AUTO_THROUGH_AUTO_PAPER", False),
+                )
+            ),
+            "radar_confluence_window_sec": _clamp_confluence_window(
+                settings.get("radar_confluence_window_sec", getattr(config, "RADAR_CONFLUENCE_WINDOW_SEC", 1800))
+            ),
             # KOMBİNE YÜKSELİŞ (2026-10-11): tek WhatsApp kanalının ayarları.
             # Ayar deposu `monitoring_notification_settings`; verilmezse config
             # varsayılanı. Döngü ve elle-gönderim bunları buradan okur.
-            "combined_rising_enabled": _coerce_setting_bool(settings.get(
-                "combined_rising_enabled", getattr(config, "COMBINED_RISING_ENABLED", True))),
-            "combined_rising_top_n": _clamp_int(settings.get(
-                "combined_rising_top_n", getattr(config, "COMBINED_RISING_TOP_N", 3)), 1, 10),
-            "combined_rising_min_score": _clamp_float(settings.get(
-                "combined_rising_min_score", getattr(config, "COMBINED_RISING_MIN_SCORE", 10.0)), 0.0, 100.0),
-            "combined_rising_start_hour": _clamp_int(settings.get(
-                "combined_rising_start_hour", getattr(config, "COMBINED_RISING_START_HOUR", 9)), 0, 23),
-            "combined_rising_end_hour": _clamp_int(settings.get(
-                "combined_rising_end_hour", getattr(config, "COMBINED_RISING_END_HOUR", 23)), 0, 23),
-            "combined_rising_list_min": _clamp_int(settings.get(
-                "combined_rising_list_min", getattr(config, "COMBINED_RISING_LIST_MIN", 30)), 5, 120),
-            "combined_rising_track_min": _clamp_int(settings.get(
-                "combined_rising_track_min", getattr(config, "COMBINED_RISING_TRACK_MIN", 10)), 1, 60),
+            "combined_rising_enabled": _coerce_setting_bool(
+                settings.get("combined_rising_enabled", getattr(config, "COMBINED_RISING_ENABLED", True))
+            ),
+            "combined_rising_top_n": _clamp_int(
+                settings.get("combined_rising_top_n", getattr(config, "COMBINED_RISING_TOP_N", 3)), 1, 10
+            ),
+            "combined_rising_min_score": _clamp_float(
+                settings.get("combined_rising_min_score", getattr(config, "COMBINED_RISING_MIN_SCORE", 10.0)),
+                0.0,
+                100.0,
+            ),
+            "combined_rising_start_hour": _clamp_int(
+                settings.get("combined_rising_start_hour", getattr(config, "COMBINED_RISING_START_HOUR", 9)), 0, 23
+            ),
+            "combined_rising_end_hour": _clamp_int(
+                settings.get("combined_rising_end_hour", getattr(config, "COMBINED_RISING_END_HOUR", 23)), 0, 23
+            ),
+            "combined_rising_list_min": _clamp_int(
+                settings.get("combined_rising_list_min", getattr(config, "COMBINED_RISING_LIST_MIN", 30)), 5, 120
+            ),
+            "combined_rising_track_min": _clamp_int(
+                settings.get("combined_rising_track_min", getattr(config, "COMBINED_RISING_TRACK_MIN", 10)), 1, 60
+            ),
         }
     except Exception:
-        return {"enabled": True, "min_score": config.MONITORING_MIN_SCORE_DEFAULT,
-                "min_score_explicit": False,
-                "min_target_pct": float(getattr(config, "MONITORING_TARGET_PCT_MIN", 1.5)),
-                "quiet_hours_start": None, "quiet_hours_end": None,
-                "macd_refire_gate": bool(getattr(config, "MONITORING_MACD_REFIRE_GATE", True)),
-                # Hata durumunda da RADAR anahtarları VAR OLMALI — yoksa motor/teslimat
-                # anahtarı bulamayıp sessizce yanlış dala gider.
-                "radar_combined_enabled": bool(getattr(config, "RADAR_COMBINED_ENABLED", False)),
-                "radar_unified_notify": bool(getattr(config, "RADAR_UNIFIED_NOTIFY", False)),
-                "radar_route_velocity_auto_through_auto_paper": bool(
-                    getattr(config, "RADAR_ROUTE_VELOCITY_AUTO_THROUGH_AUTO_PAPER", False)),
-                "radar_confluence_window_sec": int(
-                    getattr(config, "RADAR_CONFLUENCE_WINDOW_SEC", 1800)),
-                "combined_rising_enabled": bool(getattr(config, "COMBINED_RISING_ENABLED", True)),
-                "combined_rising_top_n": int(getattr(config, "COMBINED_RISING_TOP_N", 3)),
-                "combined_rising_min_score": float(getattr(config, "COMBINED_RISING_MIN_SCORE", 10.0)),
-                "combined_rising_start_hour": int(getattr(config, "COMBINED_RISING_START_HOUR", 9)),
-                "combined_rising_end_hour": int(getattr(config, "COMBINED_RISING_END_HOUR", 23)),
-                "combined_rising_list_min": int(getattr(config, "COMBINED_RISING_LIST_MIN", 30)),
-                "combined_rising_track_min": int(getattr(config, "COMBINED_RISING_TRACK_MIN", 10))}
+        return {
+            "enabled": True,
+            "min_score": config.MONITORING_MIN_SCORE_DEFAULT,
+            "min_score_explicit": False,
+            "min_target_pct": float(getattr(config, "MONITORING_TARGET_PCT_MIN", 1.5)),
+            "quiet_hours_start": None,
+            "quiet_hours_end": None,
+            "macd_refire_gate": bool(getattr(config, "MONITORING_MACD_REFIRE_GATE", True)),
+            # Hata durumunda da RADAR anahtarları VAR OLMALI — yoksa motor/teslimat
+            # anahtarı bulamayıp sessizce yanlış dala gider.
+            "radar_combined_enabled": bool(getattr(config, "RADAR_COMBINED_ENABLED", False)),
+            "radar_unified_notify": bool(getattr(config, "RADAR_UNIFIED_NOTIFY", False)),
+            "radar_route_velocity_auto_through_auto_paper": bool(
+                getattr(config, "RADAR_ROUTE_VELOCITY_AUTO_THROUGH_AUTO_PAPER", False)
+            ),
+            "radar_confluence_window_sec": int(getattr(config, "RADAR_CONFLUENCE_WINDOW_SEC", 1800)),
+            "combined_rising_enabled": bool(getattr(config, "COMBINED_RISING_ENABLED", True)),
+            "combined_rising_top_n": int(getattr(config, "COMBINED_RISING_TOP_N", 3)),
+            "combined_rising_min_score": float(getattr(config, "COMBINED_RISING_MIN_SCORE", 10.0)),
+            "combined_rising_start_hour": int(getattr(config, "COMBINED_RISING_START_HOUR", 9)),
+            "combined_rising_end_hour": int(getattr(config, "COMBINED_RISING_END_HOUR", 23)),
+            "combined_rising_list_min": int(getattr(config, "COMBINED_RISING_LIST_MIN", 30)),
+            "combined_rising_track_min": int(getattr(config, "COMBINED_RISING_TRACK_MIN", 10)),
+        }
 
 
 def _coerce_setting_bool(value) -> bool:
@@ -801,11 +851,14 @@ async def get_monitoring_settings():
     async with _locked_state():
         risk_off = bool(_monitoring_state["risk_off"])
         risk_off_unknown = bool(_monitoring_state.get("risk_off_unknown", False))
-    return {"paper_only": True, "scope": "global_admin",
-            "risk_off": risk_off,
-            "risk_off_unknown": risk_off_unknown,
-            **_threshold_fields(settings),
-            **settings}
+    return {
+        "paper_only": True,
+        "scope": "global_admin",
+        "risk_off": risk_off,
+        "risk_off_unknown": risk_off_unknown,
+        **_threshold_fields(settings),
+        **settings,
+    }
 
 
 def _coerce_bool(value) -> bool:
@@ -849,7 +902,9 @@ def _radar_confluence_window(value) -> int:
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="radar_confluence_window_sec sayısal olmalı (sn)")
     if not (60 <= window <= 21600):
-        raise HTTPException(status_code=422, detail="radar_confluence_window_sec 60-21600 sn (6 saat) aralığında olmalı")
+        raise HTTPException(
+            status_code=422, detail="radar_confluence_window_sec 60-21600 sn (6 saat) aralığında olmalı"
+        )
     return window
 
 
@@ -886,18 +941,20 @@ def _parse_core_settings(merged: dict, payload: dict) -> tuple[bool, float | Non
         try:
             min_score = float(merged.get("min_score", config.MONITORING_MIN_SCORE_DEFAULT))
         except (TypeError, ValueError):
-            raise HTTPException(status_code=422, detail="min_score sayısal olmalı (0-100 panel); varsayılana dönmek için null gönderin")
+            raise HTTPException(
+                status_code=422, detail="min_score sayısal olmalı (0-100 panel); varsayılana dönmek için null gönderin"
+            )
         if not (0.0 <= min_score <= 100.0):
             raise HTTPException(status_code=422, detail="min_score 0-100 aralığında olmalı")
     try:
-        min_target = float(merged.get(
-            "min_target_pct", getattr(config, "MONITORING_TARGET_PCT_MIN", 1.5)))
+        min_target = float(merged.get("min_target_pct", getattr(config, "MONITORING_TARGET_PCT_MIN", 1.5)))
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="min_target_pct sayısal olmalı")
     if not (config.MONITORING_TARGET_PCT_MIN <= min_target <= config.MONITORING_TARGET_PCT_MAX):
         raise HTTPException(
             status_code=422,
-            detail=f"min_target_pct {config.MONITORING_TARGET_PCT_MIN}-{config.MONITORING_TARGET_PCT_MAX} aralığında olmalı")
+            detail=f"min_target_pct {config.MONITORING_TARGET_PCT_MIN}-{config.MONITORING_TARGET_PCT_MAX} aralığında olmalı",
+        )
     quiet_start = merged.get("quiet_hours_start", None)
     quiet_end = merged.get("quiet_hours_end", None)
     if quiet_start not in (None, ""):
@@ -914,24 +971,26 @@ def _parse_core_settings(merged: dict, payload: dict) -> tuple[bool, float | Non
 def _parse_combined_rising_settings(merged: dict) -> dict:
     """KOMBİNE YÜKSELİŞ doğrulaması: geçersiz girdi → 422 (state bozulmaz)."""
     try:
-        combined_top_n = int(float(merged.get(
-            "combined_rising_top_n", getattr(config, "COMBINED_RISING_TOP_N", 3))))
+        combined_top_n = int(float(merged.get("combined_rising_top_n", getattr(config, "COMBINED_RISING_TOP_N", 3))))
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="combined_rising_top_n sayısal olmalı")
     if not (1 <= combined_top_n <= 10):
         raise HTTPException(status_code=422, detail="combined_rising_top_n 1-10 aralığında olmalı")
     try:
-        combined_min_score = float(merged.get(
-            "combined_rising_min_score", getattr(config, "COMBINED_RISING_MIN_SCORE", 10.0)))
+        combined_min_score = float(
+            merged.get("combined_rising_min_score", getattr(config, "COMBINED_RISING_MIN_SCORE", 10.0))
+        )
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="combined_rising_min_score sayısal olmalı")
     if not (0.0 <= combined_min_score <= 100.0):
         raise HTTPException(status_code=422, detail="combined_rising_min_score 0-100 aralığında olmalı")
     try:
-        combined_start = int(float(merged.get(
-            "combined_rising_start_hour", getattr(config, "COMBINED_RISING_START_HOUR", 9))))
-        combined_end = int(float(merged.get(
-            "combined_rising_end_hour", getattr(config, "COMBINED_RISING_END_HOUR", 23))))
+        combined_start = int(
+            float(merged.get("combined_rising_start_hour", getattr(config, "COMBINED_RISING_START_HOUR", 9)))
+        )
+        combined_end = int(
+            float(merged.get("combined_rising_end_hour", getattr(config, "COMBINED_RISING_END_HOUR", 23)))
+        )
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="combined_rising saatleri sayısal olmalı (0-23)")
     if not (0 <= combined_start <= 23 and 0 <= combined_end <= 23):
@@ -939,10 +998,12 @@ def _parse_combined_rising_settings(merged: dict) -> dict:
     if combined_start > combined_end:
         raise HTTPException(status_code=422, detail="combined_rising başlangıç saati bitişten büyük olamaz")
     try:
-        combined_list_min = int(float(merged.get(
-            "combined_rising_list_min", getattr(config, "COMBINED_RISING_LIST_MIN", 30))))
-        combined_track_min = int(float(merged.get(
-            "combined_rising_track_min", getattr(config, "COMBINED_RISING_TRACK_MIN", 10))))
+        combined_list_min = int(
+            float(merged.get("combined_rising_list_min", getattr(config, "COMBINED_RISING_LIST_MIN", 30)))
+        )
+        combined_track_min = int(
+            float(merged.get("combined_rising_track_min", getattr(config, "COMBINED_RISING_TRACK_MIN", 10)))
+        )
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="combined_rising periyotları sayısal olmalı (dk)")
     if not (5 <= combined_list_min <= 120):
@@ -976,20 +1037,32 @@ async def update_monitoring_settings(payload: dict, request: Request):
     aday kapısı varsayılan ham eşiğe (`MONITORING_MIN_RAW_SCORE`) döner.
     """
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     if not isinstance(payload, dict):
         raise HTTPException(status_code=422, detail="Gövde bir JSON nesnesi olmalı")
     existing = await get_user_notification_settings()
-    editable = ("enabled", "min_score", "min_target_pct",
-                "quiet_hours_start", "quiet_hours_end", "macd_refire_gate",
-                # BİRLEŞİK RADAR (2026-09-16): aynı ayar deposu, aynı merge semantiği.
-                "radar_combined_enabled", "radar_confluence_window_sec",
-                "radar_unified_notify", "radar_route_velocity_auto_through_auto_paper",
-                # KOMBİNE YÜKSELİŞ (2026-10-11): tek WhatsApp kanalı ayarları.
-                "combined_rising_enabled", "combined_rising_top_n",
-                "combined_rising_min_score", "combined_rising_start_hour",
-                "combined_rising_end_hour", "combined_rising_list_min",
-                "combined_rising_track_min")
+    editable = (
+        "enabled",
+        "min_score",
+        "min_target_pct",
+        "quiet_hours_start",
+        "quiet_hours_end",
+        "macd_refire_gate",
+        # BİRLEŞİK RADAR (2026-09-16): aynı ayar deposu, aynı merge semantiği.
+        "radar_combined_enabled",
+        "radar_confluence_window_sec",
+        "radar_unified_notify",
+        "radar_route_velocity_auto_through_auto_paper",
+        # KOMBİNE YÜKSELİŞ (2026-10-11): tek WhatsApp kanalı ayarları.
+        "combined_rising_enabled",
+        "combined_rising_top_n",
+        "combined_rising_min_score",
+        "combined_rising_start_hour",
+        "combined_rising_end_hour",
+        "combined_rising_list_min",
+        "combined_rising_track_min",
+    )
     merged = {**existing, **{k: payload[k] for k in editable if k in payload}}
 
     # --- Doğrulama (geçersiz girdi → 422, state BOZULMAZ) ---
@@ -1007,41 +1080,56 @@ async def update_monitoring_settings(payload: dict, request: Request):
         "quiet_hours_end": quiet_end,
         # A5: MACD-teyitli yeniden bildirim kapısı (admin aç/kapa). Verilmezse
         # config varsayılanı korunur — `_notify` aynı önceliği uygular.
-        "macd_refire_gate": _coerce_bool(merged.get(
-            "macd_refire_gate", getattr(config, "MONITORING_MACD_REFIRE_GATE", True))),
+        "macd_refire_gate": _coerce_bool(
+            merged.get("macd_refire_gate", getattr(config, "MONITORING_MACD_REFIRE_GATE", True))
+        ),
         # BİRLEŞİK RADAR (2026-09-16): varsayılanlar config.RADAR_*'dan, admin
         # üzerine yazabilir. Kapalıyken hiçbir üretim yolu değişmez.
-        "radar_combined_enabled": _coerce_bool(merged.get(
-            "radar_combined_enabled", getattr(config, "RADAR_COMBINED_ENABLED", False))),
-        "radar_unified_notify": _coerce_bool(merged.get(
-            "radar_unified_notify", getattr(config, "RADAR_UNIFIED_NOTIFY", False))),
-        "radar_route_velocity_auto_through_auto_paper": _coerce_bool(merged.get(
-            "radar_route_velocity_auto_through_auto_paper",
-            getattr(config, "RADAR_ROUTE_VELOCITY_AUTO_THROUGH_AUTO_PAPER", False))),
+        "radar_combined_enabled": _coerce_bool(
+            merged.get("radar_combined_enabled", getattr(config, "RADAR_COMBINED_ENABLED", False))
+        ),
+        "radar_unified_notify": _coerce_bool(
+            merged.get("radar_unified_notify", getattr(config, "RADAR_UNIFIED_NOTIFY", False))
+        ),
+        "radar_route_velocity_auto_through_auto_paper": _coerce_bool(
+            merged.get(
+                "radar_route_velocity_auto_through_auto_paper",
+                getattr(config, "RADAR_ROUTE_VELOCITY_AUTO_THROUGH_AUTO_PAPER", False),
+            )
+        ),
         "radar_confluence_window_sec": _radar_confluence_window(
-            merged.get("radar_confluence_window_sec",
-                       getattr(config, "RADAR_CONFLUENCE_WINDOW_SEC", 1800))),
+            merged.get("radar_confluence_window_sec", getattr(config, "RADAR_CONFLUENCE_WINDOW_SEC", 1800))
+        ),
         # KOMBİNE YÜKSELİŞ (2026-10-11): tek WhatsApp kanalı ayarları.
-        "combined_rising_enabled": _coerce_bool(merged.get(
-            "combined_rising_enabled", getattr(config, "COMBINED_RISING_ENABLED", True))),
+        "combined_rising_enabled": _coerce_bool(
+            merged.get("combined_rising_enabled", getattr(config, "COMBINED_RISING_ENABLED", True))
+        ),
         **combined,
     }
     await database.set_llm_setting("monitoring_notification_settings", json.dumps(settings))
     # PERFORMANS (2026-09-26): /state settings önbelleğini tazele — aksi halde
     # yeni eşik TTL boyunca (5 sn) panelde eski görünür.
     _state_invalidate_settings_cache()
-    await log_user_action(None, None, "monitoring", "MONITORING_SETTINGS_UPDATE",
-                          details={"settings": {k: v for k, v in settings.items() if k != "enabled"},
-                                   "scope": "global_admin"},
-                          request=request)
+    await log_user_action(
+        None,
+        None,
+        "monitoring",
+        "MONITORING_SETTINGS_UPDATE",
+        details={"settings": {k: v for k, v in settings.items() if k != "enabled"}, "scope": "global_admin"},
+        request=request,
+    )
     async with _locked_state():
         risk_off = bool(_monitoring_state["risk_off"])
         risk_off_unknown = bool(_monitoring_state.get("risk_off_unknown", False))
-    return {"paper_only": True, "ok": True, "scope": "global_admin",
-            "risk_off": risk_off,
-            "risk_off_unknown": risk_off_unknown,
-            **_threshold_fields(settings),
-            **settings}
+    return {
+        "paper_only": True,
+        "ok": True,
+        "scope": "global_admin",
+        "risk_off": risk_off,
+        "risk_off_unknown": risk_off_unknown,
+        **_threshold_fields(settings),
+        **settings,
+    }
 
 
 # Otonom paper trade (monitoring bildiriminden tetiklenen, 2026-09-04)
@@ -1151,6 +1239,8 @@ def _notif_whatsapp_text(notif: dict) -> str:
 async def _broadcast_user_whatsapp(notif: dict) -> None:
     """WhatsApp gönderimi KALDIRILDI (2026-11-25) — hiçbir mesaj gönderilmez."""
     return
+
+
 def _deferred_is_stale(notif: dict, now: float) -> bool:
     """TTL kontrolü: hedef ufku (+2 dk tolerans) geçtiyse bayat push gönderilmez."""
     try:
@@ -1176,8 +1266,7 @@ async def _deferred_deliver_one(notif: dict) -> bool | None:
         # Sink politikası (kayıt yazılmadan önce push'u da keser).
         _reason = _notification_policy.evaluate(notif)
         if _reason:
-            logger.info("ertelenen bildirim politikayla düşürüldü %s: %s",
-                        notif.get("symbol"), _reason)
+            logger.info("ertelenen bildirim politikayla düşürüldü %s: %s", notif.get("symbol"), _reason)
             return None
     ok = await _send_push(notif)
     notif["push_success"] = ok
@@ -1248,8 +1337,11 @@ async def _flush_deferred_push():
         return
     vapid_configured = _vapid_configured()
     if not vapid_configured:
-        logger.warning("Monitoring: VAPID yapılandırılmamış — ertelenen push'lar teslim "
-                       "edilemez; TTL dolunca düşürülecek (%d kuyrukta)", len(_deferred_push))
+        logger.warning(
+            "Monitoring: VAPID yapılandırılmamış — ertelenen push'lar teslim "
+            "edilemez; TTL dolunca düşürülecek (%d kuyrukta)",
+            len(_deferred_push),
+        )
     sent = 0
     dropped = 0
     survivors = deque(maxlen=_deferred_push.maxlen)
@@ -1364,6 +1456,7 @@ async def _batch_prices(symbols: list[str]) -> dict[str, float]:
     if missing:
         try:
             from app.binance_tr_public import ticker_price as _tp
+
             rows = await _tp(missing)
             for r in rows or []:
                 try:
@@ -1647,8 +1740,16 @@ def _master_surge_gate_enabled() -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
-async def _heartbeat_notification(candidates_list, notified, settings, quiet: bool, now: float,
-                                  now_mono: float, pending_by_symbol, heartbeat_pool=None) -> dict | None:
+async def _heartbeat_notification(
+    candidates_list,
+    notified,
+    settings,
+    quiet: bool,
+    now: float,
+    now_mono: float,
+    pending_by_symbol,
+    heartbeat_pool=None,
+) -> dict | None:
     """2026-10-18 SESSİZLİK NABZI (düzeltilmiş): RADAR_NOTIFY_HEARTBEAT_MINUTES boyunca hiç başarılı push
     gitmediyse ve bu turda push gidecek yeni bildirim yoksa, TARAMA LİSTESİNDEKİ en yüksek skorlu aday
     (eşik/teyit şartı aranmaz; kapalı modlar ve unified hariç) "TEYİTSİZ · " başlığıyla bildirim olarak
@@ -1705,9 +1806,14 @@ async def _heartbeat_notification(candidates_list, notified, settings, quiet: bo
         # Teşhis: süre doldu ama uygun aday yok — 5 dakikada en çok bir kez logla (log gürültüsü olmasın).
         if now - float(_monitoring_state.get("_heartbeat_noaday_log_ts") or 0) >= 300:
             _monitoring_state["_heartbeat_noaday_log_ts"] = now
-            logger.info("sessizlik nabzı: %.0f dk push yok ama uygun aday yok (havuz=%d: aday=%d izleme=%d, bekleyen=%d)",
-                        (now - float(last)) / 60, len(pool), len(candidates_list or []),
-                        len(heartbeat_pool or []), len(pending_syms))
+            logger.info(
+                "sessizlik nabzı: %.0f dk push yok ama uygun aday yok (havuz=%d: aday=%d izleme=%d, bekleyen=%d)",
+                (now - float(last)) / 60,
+                len(pool),
+                len(candidates_list or []),
+                len(heartbeat_pool or []),
+                len(pending_syms),
+            )
         _monitoring_state["_heartbeat_note"] = {"at": now, "pool": len(pool), "picked": None}
         return None
     sym = str(pick.get("symbol") or "").upper()
@@ -1722,8 +1828,12 @@ async def _heartbeat_notification(candidates_list, notified, settings, quiet: bo
     base_px = _num(notif.get("price"), 0.0) or 0.0
     if base_px > 0:
         _monitoring_state["notified_prices"][sym] = base_px
-    logger.info("sessizlik nabzı: %.0f dk push yok → tarama listesinin en yüksek skorlu adayı %s (skor %s) teyitsiz push",
-                (now - float(last)) / 60, sym, notif.get("score"))
+    logger.info(
+        "sessizlik nabzı: %.0f dk push yok → tarama listesinin en yüksek skorlu adayı %s (skor %s) teyitsiz push",
+        (now - float(last)) / 60,
+        sym,
+        notif.get("score"),
+    )
     return notif
 
 
@@ -1733,8 +1843,9 @@ def _target_gates_skipped() -> bool:
     Bu iki kapı zincir hedeflerine (≥%1,5) göre kurulmuştu; ölçülmüş hedef %0,5'e kadar iner ve dürüstlük
     `target_net_pct` ile taşınır. Kapalı tutmak için `RADAR_TARGET_MEASURED_SKIP_TARGET_GATES=0`.
     """
-    return (str(getattr(config, "RADAR_TARGET_MODE", "measured")).strip().lower() == "measured"
-            and bool(getattr(config, "RADAR_TARGET_MEASURED_SKIP_TARGET_GATES", True)))
+    return str(getattr(config, "RADAR_TARGET_MODE", "measured")).strip().lower() == "measured" and bool(
+        getattr(config, "RADAR_TARGET_MEASURED_SKIP_TARGET_GATES", True)
+    )
 
 
 def _rr_gate_blocks(price: float, target_pct: float) -> bool:
@@ -1788,6 +1899,7 @@ def _rising_risk_block_reason(symbol: str) -> tuple[str | None, dict]:
         return None, evidence
     try:
         from app.macro_sentiment_service import get_cached_btc_compass
+
         macro = get_cached_btc_compass(max_age_sec=60.0)
     except Exception:
         macro = None
@@ -1811,14 +1923,16 @@ def _rising_risk_block_reason(symbol: str) -> tuple[str | None, dict]:
     # hâl geçicidir → türev servisi adayın vadeli sembolünü haritalayabilir.
     try:
         from app.derivatives_service import get_cached_derivatives_intel
+
         deriv = get_cached_derivatives_intel(sym, max_age_sec=900.0)
     except Exception:
         deriv = None
     if isinstance(deriv, dict):
         # `crowded_long_danger` kanonik bayraktır (`derivatives_service`);
         # `funding_state == EXTREME_LONG` ile aynı koşulu taşır.
-        crowded = bool(deriv.get("crowded_long_danger")) or \
-            str(deriv.get("funding_state") or "").upper() == "EXTREME_LONG"
+        crowded = (
+            bool(deriv.get("crowded_long_danger")) or str(deriv.get("funding_state") or "").upper() == "EXTREME_LONG"
+        )
         if crowded and sym not in ("BTCTRY", "BTCUSDT"):
             evidence["funding_state"] = deriv.get("funding_state")
             evidence["crowded_long_danger"] = True
@@ -1843,7 +1957,11 @@ def _notification_base_price(sym: str, c: dict, first_price: float | None) -> fl
             if divergence > TICKER_DIVERGENCE_WARN_PCT:
                 logger.warning(
                     "[monitoring] ticker/aday fiyat ayrisimi %.1f%%: %s ticker=%s aday=%s",
-                    divergence, sym, ticker_price, price)
+                    divergence,
+                    sym,
+                    ticker_price,
+                    price,
+                )
     if base_price <= 0:
         base_price = price
     return base_price
@@ -1865,7 +1983,9 @@ def _notification_prefixes(c: dict, sources: list, is_4way: bool) -> tuple[str, 
     if _surge_block:
         prefix_str = title_prefix = f"⛔ RİSK KAPISI ({_surge_block}) · "
     # 2026-10-17: rejim kalkanı rozeti — bildirim gider, başlık/mesaj "⚠ BTC REJİM" ile başlar.
-    _regime_badge = (c.get("master_surge") or {}).get("regime_badge") if isinstance(c.get("master_surge"), dict) else None
+    _regime_badge = (
+        (c.get("master_surge") or {}).get("regime_badge") if isinstance(c.get("master_surge"), dict) else None
+    )
     if _regime_badge:
         prefix_str = "⚠ BTC REJİM · " + prefix_str
         title_prefix = "⚠ BTC REJİM · " + title_prefix
@@ -1881,7 +2001,8 @@ def _notification_metric_fields(target: float, c: dict, horizon: int) -> dict:
     """
     return {
         **notify_metrics.notification_metrics(
-            target, c.get("atr_pct") if c.get("atr_pct") is not None else c.get("atr_pct_15m"), horizon),
+            target, c.get("atr_pct") if c.get("atr_pct") is not None else c.get("atr_pct_15m"), horizon
+        ),
         "rr": round(_rr_ratio(target), 3) if _rr_ratio(target) is not None else None,
         "sl_pct": float(getattr(config, "MONITORING_RR_SL_PCT", 5.0) or 0.0),
         # A3: satırın yazıldığı ölçek sürümü + cap. Okuma tarafı bu etiketle
@@ -1903,8 +2024,7 @@ def _build_notification(sym, c, settings, first_price: float | None = None) -> d
     # mesaja ve zarfa eklenir → kullanıcı TEK bildirimde hangi algoritmaların
     # hemfikir olduğunu görür.
     unified_pass = bool(c.get("unified_pass"))
-    score = (float(c.get("unified_score") or 0) if unified_pass
-             else normalize_score(c.get("velocity_score", 0)))
+    score = float(c.get("unified_score") or 0) if unified_pass else normalize_score(c.get("velocity_score", 0))
     sources = list(c.get("unified_sources") or [])
     target = float(c.get("target_pct", 2.0) or 0)
     base_price = _notification_base_price(sym, c, first_price)
@@ -1914,13 +2034,18 @@ def _build_notification(sym, c, settings, first_price: float | None = None) -> d
     ml_prob = c.get("ml_hit_probability")
     # 2026-10-18 (RADAR_NOTIFY_SHOW_ML_PROB, varsayılan KAPALI): ham ML % kalibre değil (ECE 0,22–0,37) → push
     # başlığına/mesajına EKLENMEZ. `ml_hit_probability` payload/DB'de ölçüm için aynen kalır.
-    ml_pct_str = (f" | ML %{ml_prob * 100:.0f}"
-                  if (ml_prob is not None and getattr(config, "RADAR_NOTIFY_SHOW_ML_PROB", False)) else "")
+    ml_pct_str = (
+        f" | ML %{ml_prob * 100:.0f}"
+        if (ml_prob is not None and getattr(config, "RADAR_NOTIFY_SHOW_ML_PROB", False))
+        else ""
+    )
     is_4way = bool(c.get("confluence_4way") or len(sources) >= 4)
     # MACD MTF konfluans snapshot'ı — senkron önbellek okuması (bloklamaz).
     mtf_compact = macd_mtf.cached_compact(sym)
     prefix_str, title_prefix, _surge_block, _confluence_gate = _notification_prefixes(c, sources, is_4way)
-    _regime_badge = (c.get("master_surge") or {}).get("regime_badge") if isinstance(c.get("master_surge"), dict) else None
+    _regime_badge = (
+        (c.get("master_surge") or {}).get("regime_badge") if isinstance(c.get("master_surge"), dict) else None
+    )
     message = (
         f"{prefix_str}{sym} | Skor: {score:.1f} | Potansiyel: +%{target:g} ({horizon}dk){ml_pct_str} | "
         f"Anlık: {base_price:.6f} TRY | Beklenen: {expected_price:.6f} TRY"
@@ -2066,6 +2191,7 @@ async def _record_history(entries):
 def _notify_day_key(now: float) -> str:
     """Epoch → Europe/Istanbul takvim günü (YYYY-MM-DD) — günlük tavan anahtarı."""
     from zoneinfo import ZoneInfo
+
     return datetime.fromtimestamp(float(now), ZoneInfo("Europe/Istanbul")).strftime("%Y-%m-%d")
 
 
@@ -2127,7 +2253,7 @@ def _is_leadlag_confirmed(candidate: dict) -> bool:
         # global_lead_lag.py bildirimi görünüm gereği `sources=["velocity"]` taşır;
         # teyit izi görünmez `lead_lag` alanındadır.
         return True
-    hint = f'{candidate.get("strategy") or ""} {candidate.get("mode") or ""}'.lower()
+    hint = f"{candidate.get('strategy') or ''} {candidate.get('mode') or ''}".lower()
     if "global" in hint or "lead_lag" in hint or "leadlag" in hint:
         return True
     return "global" in _candidate_source_labels(candidate, include_kind=True)
@@ -2146,8 +2272,9 @@ def _note_notify_skip(sym: str, text: str) -> None:
         pass
 
 
-def _notify_new_gates(sym: str, c: dict, score: float, base_px: float, settings: dict,
-                      now: float, now_mono: float) -> str | None:
+def _notify_new_gates(
+    sym: str, c: dict, score: float, base_px: float, settings: dict, now: float, now_mono: float
+) -> str | None:
     """YENİ bildirim yolunun kapıları: debounce, cooldown, bekleyen hedef, fiyat değişimi,
     R/R, MACD histerezisi, velocity-only izleme, günlük/soğuma politikası.
 
@@ -2175,8 +2302,7 @@ def _notify_new_gates(sym: str, c: dict, score: float, base_px: float, settings:
         _monitoring_state["pending_targets"].pop(sym, None)
     # D-07: fiyat son bildirimden beri yeterince değişmediyse aynı sinyalin tekrarı sayılır.
     last_px = _num(_monitoring_state["notified_prices"].get(sym), 0.0) or 0.0
-    if last_px > 0 and base_px > 0 and (
-            abs(base_px - last_px) / last_px * 100 < MONITORING_REFIRE_MIN_MOVE_PCT):
+    if last_px > 0 and base_px > 0 and (abs(base_px - last_px) / last_px * 100 < MONITORING_REFIRE_MIN_MOVE_PCT):
         _monitoring_state["refire_blocked"] = int(_monitoring_state.get("refire_blocked", 0)) + 1
         return "fiyat son bildirimden beri yeterince değişmedi"
     # A4: R/R kapısı — düşük risk/ödül adayı yalnızca YENİ bildirimde engellenir.
@@ -2184,8 +2310,7 @@ def _notify_new_gates(sym: str, c: dict, score: float, base_px: float, settings:
         _monitoring_state["rr_blocked"] = int(_monitoring_state.get("rr_blocked", 0)) + 1
         return "risk/ödül kapısı"
     # A5: MACD-teyitli histerezis — skor yükselmediyse ve MACD teyidi zayıfsa yeniden bildirim yok.
-    if bool((settings or {}).get("macd_refire_gate",
-                                 getattr(config, "MONITORING_MACD_REFIRE_GATE", True))):
+    if bool((settings or {}).get("macd_refire_gate", getattr(config, "MONITORING_MACD_REFIRE_GATE", True))):
         _ns = _monitoring_state.setdefault("notified_scores", {})
         prev_score = _ns.get(sym)
         macd_strong = bool(c.get("macd_bullish") or c.get("macd_rising"))
@@ -2204,9 +2329,18 @@ def _notify_new_gates(sym: str, c: dict, score: float, base_px: float, settings:
     return None
 
 
-async def _notify_finalize(notified: list, new_entries: list, plan_batch: list, candidates_list: list,
-                           settings: dict, quiet: bool, now: float, now_mono: float,
-                           pending_by_symbol: dict, heartbeat_pool) -> list:
+async def _notify_finalize(
+    notified: list,
+    new_entries: list,
+    plan_batch: list,
+    candidates_list: list,
+    settings: dict,
+    quiet: bool,
+    now: float,
+    now_mono: float,
+    pending_by_symbol: dict,
+    heartbeat_pool,
+) -> list:
     """Döngü sonrası: plan ekleme, politika ön-kontrolü, sessizlik nabzı, blok düşürme."""
     if plan_batch:
         # Güncellenen (zaten bildirilmiş) adayın planı saklıysa yeniden kurulmaz.
@@ -2221,8 +2355,9 @@ async def _notify_finalize(notified: list, new_entries: list, plan_batch: list, 
     # /LLM ikinci göz yollarına GİRMEZ. Otonom giriş kuralları burada dokunulmaz.
     # 2026-10-18 SESSİZLİK NABZI: politikaya takılanlar aşağıda düşer; nabız BURADA eklenir.
     try:
-        _hb = await _heartbeat_notification(candidates_list, notified, settings, quiet, now, now_mono,
-                                            pending_by_symbol, heartbeat_pool=heartbeat_pool)
+        _hb = await _heartbeat_notification(
+            candidates_list, notified, settings, quiet, now, now_mono, pending_by_symbol, heartbeat_pool=heartbeat_pool
+        )
     except Exception as exc:  # noqa: BLE001 — nabız hiçbir zaman tarama turunu düşürmez
         logger.warning("sessizlik nabzı hatası: %s", exc)
         _hb = None
@@ -2232,8 +2367,12 @@ async def _notify_finalize(notified: list, new_entries: list, plan_batch: list, 
     _policy_blocked = [n for n in notified if n.get("policy_blocked")]
     if _policy_blocked:
         for n in _policy_blocked:
-            logger.info("bildirim politikası: %s (mod=%s) teslimden düşürüldü — %s",
-                        n.get("symbol"), n.get("mode"), n.get("policy_blocked"))
+            logger.info(
+                "bildirim politikası: %s (mod=%s) teslimden düşürüldü — %s",
+                n.get("symbol"),
+                n.get("mode"),
+                n.get("policy_blocked"),
+            )
             _note_notify_skip(n.get("symbol"), str(n.get("policy_blocked")))
         notified = [n for n in notified if not n.get("policy_blocked")]
         if not notified:
@@ -2248,9 +2387,17 @@ async def _notify_finalize(notified: list, new_entries: list, plan_batch: list, 
     return notified
 
 
-async def _notify_update_existing(sym: str, c: dict, settings: dict, score: float, target: float,
-                                  pending_by_symbol: dict, now: float,
-                                  notified: list, plan_batch: list) -> bool:
+async def _notify_update_existing(
+    sym: str,
+    c: dict,
+    settings: dict,
+    score: float,
+    target: float,
+    pending_by_symbol: dict,
+    now: float,
+    notified: list,
+    plan_batch: list,
+) -> bool:
     """Ufku dolmamış BEKLİYOR bildirimi varsa onu GÜNCELLER (veya dondurur).
 
     Döner: True → bu aday işlendi (çağıran `continue` etmeli); False → mevcut kayıt yok.
@@ -2263,8 +2410,10 @@ async def _notify_update_existing(sym: str, c: dict, settings: dict, score: floa
     existing_pending = pending_by_symbol.get(sym)
     if not existing_pending:
         return False
-    if not (now - float(existing_pending.get("detected_at") or 0)
-            < (int(existing_pending.get("horizon_minutes") or horizon_min) + 2) * 60):
+    if not (
+        now - float(existing_pending.get("detected_at") or 0)
+        < (int(existing_pending.get("horizon_minutes") or horizon_min) + 2) * 60
+    ):
         return False
     # Mevcut BEKLIYOR bildirimi guncelle (detected_at korunur); ML alanlari
     # da guncellenir (aksi halde guncelleme yolunda kaybolurdu, 2026-09-04).
@@ -2300,8 +2449,8 @@ async def _notify_update_existing(sym: str, c: dict, settings: dict, score: floa
         candidate_id=cand_id_keep,
         # 2026-10-18: hedef yenilendi → kalibre isabet / başabaş isabet de yeniden hesaplanır
         metrics=notify_metrics.notification_metrics(
-            target, c.get("atr_pct") if c.get("atr_pct") is not None else c.get("atr_pct_15m"),
-            horizon_keep),
+            target, c.get("atr_pct") if c.get("atr_pct") is not None else c.get("atr_pct_15m"), horizon_keep
+        ),
     )
     # Eski kayitlar kalir - sinyal tarihcesi icin
     # Bildirim olarak da ekle (push için)
@@ -2324,8 +2473,7 @@ async def _notify_update_existing(sym: str, c: dict, settings: dict, score: floa
     return True
 
 
-def _notify_score_gate(c: dict, settings: dict, min_raw: float, eff_min_score: float,
-                       now: float):
+def _notify_score_gate(c: dict, settings: dict, min_raw: float, eff_min_score: float, now: float):
     """Aday skor/eşik/surge kapısı. Döner: (geçti: bool, score, target)."""
     sym = str(c.get("symbol", "") or "").upper()
     # BİRLEŞİK SİNYAL (2026-09-17): füzyon-tek adaylar (radar ham skor kapısını
@@ -2362,21 +2510,21 @@ def _notify_score_gate(c: dict, settings: dict, min_raw: float, eff_min_score: f
     # passes/exhausted/üst fitil/spread; kombine liste de aynısı.
     _surge_block = gate_candidate(c)
     if _surge_block:
-        _monitoring_state["surge_blocked"] = int(
-            _monitoring_state.get("surge_blocked", 0)) + 1
+        _monitoring_state["surge_blocked"] = int(_monitoring_state.get("surge_blocked", 0)) + 1
         # Neden rozeti: bildirim ÜRETİLMEZ ama panel/rapor blok nedenini
         # görebilsin (sessiz eleme olmaz). Sınırlı tutulur (GÖREV 5 deseni).
         _sb = _monitoring_state.setdefault("surge_blocked_symbols", {})
         _sb[sym] = {"reason": _surge_block, "at": now}
         if len(_sb) > 250:
-            for k in sorted(_sb, key=lambda s: _sb[s].get("at", 0))[:len(_sb) - 250]:
+            for k in sorted(_sb, key=lambda s: _sb[s].get("at", 0))[: len(_sb) - 250]:
                 _sb.pop(k, None)
         return False, score, target
     return True, score, target
 
 
-def _notify_record_new(sym: str, c: dict, notif: dict, score: float, base_px: float,
-                       now: float, now_mono: float, new_entries: list) -> None:
+def _notify_record_new(
+    sym: str, c: dict, notif: dict, score: float, base_px: float, now: float, now_mono: float, new_entries: list
+) -> None:
     """Kabul edilen YENİ bildirimin yan etkileri: sayımlar, cooldown, bekleyen hedef, budama."""
     notif["updated"] = False
     new_entries.append(notif)
@@ -2451,8 +2599,11 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
     eff_min_score = _effective_min_score(settings)
     quiet = _in_quiet_hours(settings)
     _monitoring_state["_notify_skip"] = {}
-    _monitoring_state["_notify_context"] = {"quiet_hours": bool(quiet), "vapid": bool(_vapid_configured()),
-                                            "heartbeat_minutes": int(getattr(config, "RADAR_NOTIFY_HEARTBEAT_MINUTES", 0) or 0)}
+    _monitoring_state["_notify_context"] = {
+        "quiet_hours": bool(quiet),
+        "vapid": bool(_vapid_configured()),
+        "heartbeat_minutes": int(getattr(config, "RADAR_NOTIFY_HEARTBEAT_MINUTES", 0) or 0),
+    }
     # F-07: `now` duvar saati — KALICI/yayınlanan alanlar (detected_at,
     # pending_targets.set_at, DB horizon karşılaştırması) buna bağlı.
     now = time.time()
@@ -2461,7 +2612,7 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
     # NTP adımıyla sıçrayınca tüm sembollerin cooldown'u aynı anda doluyordu.
     now_mono = time.monotonic()
     notified = []
-    new_entries = []     # Yeni bildirimler
+    new_entries = []  # Yeni bildirimler
     plan_batch: list = []  # işlem planı döngü sonunda eşzamanlı eklenir
     # N+1 önlemi: aday sembollerinin BEKLİYOR kayıtlarını tek toplu sorguyla çek
     # (2026-09-05). Eşik altı adaylar pending kontrolüne girmez; yine de tüm
@@ -2470,7 +2621,8 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
     try:
         _t0 = time.time()
         pending_by_symbol = await database.get_pending_monitoring_notifications(
-            [str(c.get("symbol", "") or "").upper() for c in candidates_list])
+            [str(c.get("symbol", "") or "").upper() for c in candidates_list]
+        )
         _t1 = time.time()
         _db_lat = (_t1 - _t0) * 1000
         _monitoring_state.setdefault("_db_latencies", []).append(_db_lat)
@@ -2489,8 +2641,7 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
             continue
 
         # Ufku dolmamış BEKLİYOR bildirimi varsa güncelle (veya dondur) ve adayı bitir.
-        if await _notify_update_existing(sym, c, settings, score, target, pending_by_symbol,
-                                         now, notified, plan_batch):
+        if await _notify_update_existing(sym, c, settings, score, target, pending_by_symbol, now, notified, plan_batch):
             continue
         # D-07: taban fiyat — taze ticker, yoksa adayın kendi fiyatı (tek taban).
         cand_px = _num(c.get("price"), 0.0) or 0.0
@@ -2505,8 +2656,18 @@ async def _notify(candidates_list, settings, heartbeat_pool=None) -> list:
         notified.append(notif)
         _notify_record_new(sym, c, notif, score, base_px, now, now_mono, new_entries)
     # Döngü sonrası: plan/politika/nabız aşamaları (bkz. `_notify_finalize`).
-    return await _notify_finalize(notified, new_entries, plan_batch, candidates_list, settings,
-                                  quiet, now, now_mono, pending_by_symbol, heartbeat_pool)
+    return await _notify_finalize(
+        notified,
+        new_entries,
+        plan_batch,
+        candidates_list,
+        settings,
+        quiet,
+        now,
+        now_mono,
+        pending_by_symbol,
+        heartbeat_pool,
+    )
 
 
 def _vapid_configured() -> bool:
@@ -2551,11 +2712,17 @@ async def _register_push_notifications(entries: list) -> list:
         await _record_history(fresh)
         for n in fresh:
             _link_pending_notification(n)
-    kept = [n for n in entries if not n.get("policy_blocked") or n.get("notify_tier") == _notification_policy.TIER_HEARTBEAT]
+    kept = [
+        n for n in entries if not n.get("policy_blocked") or n.get("notify_tier") == _notification_policy.TIER_HEARTBEAT
+    ]
     for n in entries:
         if n.get("policy_blocked") and n.get("notify_tier") != _notification_policy.TIER_HEARTBEAT:
-            logger.info("bildirim politikası: %s (mod=%s) kayıttan düşürüldü — %s",
-                        n.get("symbol"), n.get("mode"), n.get("policy_blocked"))
+            logger.info(
+                "bildirim politikası: %s (mod=%s) kayıttan düşürüldü — %s",
+                n.get("symbol"),
+                n.get("mode"),
+                n.get("policy_blocked"),
+            )
     if kept:
         _monitoring_state["history"] = (kept + _monitoring_state["history"])[:HISTORY_LIMIT]
     return kept
@@ -2577,9 +2744,12 @@ def _scan_boot_grace(new_notifs: list) -> tuple[list, bool]:
     boot_suppress = float(getattr(config, "BOOT_SUPPRESS_SECONDS", 60))
     in_boot_grace = (time.time() - boot_time) < boot_suppress and not bool(os.getenv("PYTEST_CURRENT_TEST"))
     if in_boot_grace and new_notifs:
-        logger.info("Monitoring boot grace period aktif (kalan: %.0f sn) — %d adet push bildirimi bastırıldı "
-                    "(push denenmediği için kayıt/yayın da yok).",
-                    max(0.0, boot_suppress - (time.time() - boot_time)), len(new_notifs))
+        logger.info(
+            "Monitoring boot grace period aktif (kalan: %.0f sn) — %d adet push bildirimi bastırıldı "
+            "(push denenmediği için kayıt/yayın da yok).",
+            max(0.0, boot_suppress - (time.time() - boot_time)),
+            len(new_notifs),
+        )
         # Harici push fırtınası bastırılır; push denenmediği için bildirim de üretilmez
         # (otonom paper aşağıda eskisi gibi sürer).
         new_notifs = []
@@ -2640,13 +2810,18 @@ async def _scan_push_new(new_notifs: list, quiet: bool, vapid_configured: bool) 
                 # 2026-11-10: NEDEN gönderilemediği loglanır (abonelik yok / ölü /
                 # teslimat hatası). Eskiden yalnız "gönderilemedi" yazıyordu ve
                 # kök neden (ör. hiç kayıtlı cihaz olmaması) görünmüyordu.
-                logger.warning("Monitoring push gönderilemedi: %s (neden=%s)",
-                               notif.get("symbol"), notif.get("push_skip_reason") or "bilinmiyor")
+                logger.warning(
+                    "Monitoring push gönderilemedi: %s (neden=%s)",
+                    notif.get("symbol"),
+                    notif.get("push_skip_reason") or "bilinmiyor",
+                )
         attempted = list(new_notifs)
     elif not quiet:
         # VAPID yok: push DENENEMEZ → bildirim kaydedilmez/yayınlanmaz (panel bildirimi yok).
-        logger.info("Monitoring push atlandı: VAPID_PRIVATE_KEY yapılandırılmamış (%d aday; "
-                    "bildirim kaydı/yayını yok)", len(new_notifs))
+        logger.info(
+            "Monitoring push atlandı: VAPID_PRIVATE_KEY yapılandırılmamış (%d aday; bildirim kaydı/yayını yok)",
+            len(new_notifs),
+        )
         for notif in new_notifs:
             notif["push_success"] = False
     else:
@@ -2678,6 +2853,7 @@ async def _scan_auto_paper(notified: list, attempted: list) -> None:
     # `try_open_from_notification` içindedir (push gitmeyen aday orada engellenir ve logda görünür).
     try:
         from app.routers.auto_paper import try_open_from_notification
+
         _attempted_ids = {id(n) for n in attempted}
         for notif in notified:
             # P1-3 (2026-10-07): LLM kararı bu noktada HENÜZ yok (fire-and-forget
@@ -2752,7 +2928,9 @@ async def _deliver_scan_notifications(notified: list) -> None:
     # LLM İKİNCİ GÖZ (2026-09-26): push denenen yeni bildirimler şemalı LLM
     # onayına gönderilir; karar ayrı bir bildirim olarak ekrana düşer.
     # 2026-10-18: sessizlik nabzı (teyitsiz) LLM maliyeti doğurmaz.
-    _maybe_llm_second_eye([n for n in _delivered(attempted) if n.get("notify_tier") != _notification_policy.TIER_HEARTBEAT])
+    _maybe_llm_second_eye(
+        [n for n in _delivered(attempted) if n.get("notify_tier") != _notification_policy.TIER_HEARTBEAT]
+    )
 
 
 async def _llm_second_eye_task(notif: dict) -> None:
@@ -2794,6 +2972,7 @@ async def _llm_second_eye_task(notif: dict) -> None:
     # 2026-10-16 (sinyal politikası): zarf modu devre dışıysa push/WS yapılmaz; karar
     # (fail-open giriş dahil) aşağıda aynen sürer, yalnız kullanıcıya bildirim gitmez.
     from app import notification_policy as _notif_policy
+
     _policy_reason = _notif_policy.evaluate(envelope)
     if _policy_reason:
         envelope["policy_blocked"] = _policy_reason
@@ -2822,7 +3001,8 @@ async def _llm_second_eye_task(notif: dict) -> None:
         _nid = notif.get("id")
         if _nid is not None:
             await database.update_monitoring_notification_llm_verdict(
-                _nid, verdict, confidence=confidence, reasons=reasons)
+                _nid, verdict, confidence=confidence, reasons=reasons
+            )
     except Exception as exc:
         logger.debug("LLM kararı bildirim satırına yazılamadı %s: %s", sym, exc)
     # P1-3: ertelenmiş otonom girişi karar yazıldıktan SONRA dene. Karar alanları
@@ -2837,11 +3017,13 @@ async def _llm_second_eye_task(notif: dict) -> None:
     try:
         if envelope.get("sent_via_push") and not envelope.get("policy_blocked"):  # 2026-10-28: yalnız push GİTTİYSE
             await ws_manager.broadcast({"type": "monitoring_alert", "data": [envelope]})
-            logger.info("LLM ikinci göz kararı yayınlandı: %s → %s",
-                        sym, str(envelope.get("llm_verdict")))
+            logger.info("LLM ikinci göz kararı yayınlandı: %s → %s", sym, str(envelope.get("llm_verdict")))
         else:
-            logger.info("LLM ikinci göz kararı (push denenmedi, bildirim üretilmedi): %s → %s",
-                        sym, str(envelope.get("llm_verdict")))
+            logger.info(
+                "LLM ikinci göz kararı (push denenmedi, bildirim üretilmedi): %s → %s",
+                sym,
+                str(envelope.get("llm_verdict")),
+            )
     except Exception as exc:
         logger.debug("LLM ikinci göz WS yayını %s: %s", sym, exc)
 
@@ -2868,8 +3050,9 @@ def _maybe_llm_second_eye(notified) -> None:
             continue
         if _llm_second_eye_inflight >= LLM_SECOND_EYE_MAX_CONCURRENCY:
             sym = notif.get("symbol") if isinstance(notif, dict) else None
-            logger.debug("LLM ikinci göz atlandı (eşzamanlılık tavanı %d dolu): %s",
-                         LLM_SECOND_EYE_MAX_CONCURRENCY, sym)
+            logger.debug(
+                "LLM ikinci göz atlandı (eşzamanlılık tavanı %d dolu): %s", LLM_SECOND_EYE_MAX_CONCURRENCY, sym
+            )
             if isinstance(notif, dict) and notif.get("_llm_entry_deferred"):
                 fallback = asyncio.create_task(_post_llm_second_eye_entry(notif, None))
                 _background_tasks.add(fallback)
@@ -2925,6 +3108,7 @@ async def _post_llm_second_eye_entry(notif: dict, envelope: dict | None) -> None
                 merged[k] = envelope.get(k)
     try:
         from app.routers.auto_paper import try_open_from_notification
+
         await try_open_from_notification(merged)
     except Exception as exc:
         logger.debug("LLM sonrası otonom giriş %s: %s", notif.get("symbol"), exc)
@@ -2940,7 +3124,7 @@ async def _post_llm_second_eye_entry(notif: dict, envelope: dict | None) -> None
 # push + WS `monitoring_alert` + otonom paper. MACD MONITOR sayfası gözlem
 # için AYNEN çalışır (kanıt kaydı + sayfa-içi WS olayları korunur).
 # ---------------------------------------------------------------------------
-_unified_fast_last: dict[str, float] = {}   # symbol → son hızlı-yol zamanı (monotonik)
+_unified_fast_last: dict[str, float] = {}  # symbol → son hızlı-yol zamanı (monotonik)
 
 
 def _unified_fast_prune(ttl_sec: float | None = None) -> None:
@@ -2953,12 +3137,10 @@ def _unified_fast_prune(ttl_sec: float | None = None) -> None:
     """
     if not _unified_fast_last:
         return
-    ttl = float(ttl_sec if ttl_sec is not None
-                else getattr(config, "UNIFIED_FAST_COOLDOWN_SEC", 1800))
+    ttl = float(ttl_sec if ttl_sec is not None else getattr(config, "UNIFIED_FAST_COOLDOWN_SEC", 1800))
     now_mono = time.monotonic()
     if ttl > 0:
-        for sym in [s for s, ts in _unified_fast_last.items()
-                    if (now_mono - float(ts)) > (ttl * 2 + 300.0)]:
+        for sym in [s for s, ts in _unified_fast_last.items() if (now_mono - float(ts)) > (ttl * 2 + 300.0)]:
             _unified_fast_last.pop(sym, None)
     if len(_unified_fast_last) > 500:
         for sym in sorted(_unified_fast_last, key=_unified_fast_last.get)[:-250]:
@@ -3086,8 +3268,9 @@ def _fast_notify_track(sym: str, candidate: dict, notif: dict, now_mono: float) 
     # uygulanıyordu; hızlı yol ise kaydı EZİYORDU. Artık mevcut `pending_targets`
     # kaydının giriş fiyatı korunur ve yalnız hedef yüzdesi tazelenir.
     _existing_pending = _monitoring_state["pending_targets"].get(sym) or {}
-    _entry_px = (_num(_existing_pending.get("entry_price"), 0.0)
-                 or _num(_existing_pending.get("price"), 0.0) or 0.0) or base_px
+    _entry_px = (
+        _num(_existing_pending.get("entry_price"), 0.0) or _num(_existing_pending.get("price"), 0.0) or 0.0
+    ) or base_px
     _target_pct = _num(candidate.get("target_pct"), 0.0) or 0.0
     _expected = _entry_px * (1 + _target_pct / 100) if _entry_px > 0 else 0.0
     if _expected > 0:
@@ -3126,18 +3309,25 @@ async def _fast_notify_deliver(sym: str, kind: str, candidate: dict, notif: dict
         # hattı olarak kimlik garanti edilir (idempotent: aynı ms+sembol).
         _cid = notif.get("candidate_id") or f"uni-{kind or 'fast'}-{int(time.time() * 1000)}-{sym}"
         notif["candidate_id"] = _cid
-        await database.save_velocity_candidates([{
-            "candidate_id": _cid,
-            "created_at": float(notif.get("detected_at") or time.time()),
-            "symbol": sym,
-            "price": float(candidate.get("price") or 0),
-            "target_pct": float(candidate.get("target_pct") or 2.0),
-            "atr_pct": 0.0, "volume_ratio": 0.0, "ret3_pct": 0.0,
-            "velocity_score": 0.0, "passes": False, "rank": None,
-        }])
+        await database.save_velocity_candidates(
+            [
+                {
+                    "candidate_id": _cid,
+                    "created_at": float(notif.get("detected_at") or time.time()),
+                    "symbol": sym,
+                    "price": float(candidate.get("price") or 0),
+                    "target_pct": float(candidate.get("target_pct") or 2.0),
+                    "atr_pct": 0.0,
+                    "volume_ratio": 0.0,
+                    "ret3_pct": 0.0,
+                    "velocity_score": 0.0,
+                    "passes": False,
+                    "rank": None,
+                }
+            ]
+        )
     except Exception as exc:
-        logger.warning("unified fast notify velocity adayı kaydedilemedi %s: %s", sym, exc,
-                       exc_info=True)
+        logger.warning("unified fast notify velocity adayı kaydedilemedi %s: %s", sym, exc, exc_info=True)
     # 2026-10-16 (sinyal politikası): lavabo blokladıysa (policy_blocked) hızlı yol
     # teslimi (geçmiş, push, otonom paper, WS) yapılmaz; ölçüm kaydı yukarıda alındı.
     if notif.get("policy_blocked"):
@@ -3172,6 +3362,7 @@ async def _fast_notify_deliver(sym: str, kind: str, candidate: dict, notif: dict
         notif["push_success"] = False
     try:
         from app.routers.auto_paper import try_open_from_notification
+
         await try_open_from_notification(notif)
     except Exception as exc:
         logger.debug("fast auto_paper %s: %s", sym, exc)
@@ -3180,9 +3371,13 @@ async def _fast_notify_deliver(sym: str, kind: str, candidate: dict, notif: dict
             await ws_manager.broadcast({"type": "monitoring_alert", "data": [notif]})
         except Exception as exc:
             logger.debug("fast WS broadcast: %s", exc)
-    logger.info("BİRLEŞİK SİNYAL: %s tetik=%s füzyon=%.1f kaynak=%s",
-                sym, kind, float(candidate.get("unified_score") or 0),
-                "+".join(notif.get("sources") or []))
+    logger.info(
+        "BİRLEŞİK SİNYAL: %s tetik=%s füzyon=%.1f kaynak=%s",
+        sym,
+        kind,
+        float(candidate.get("unified_score") or 0),
+        "+".join(notif.get("sources") or []),
+    )
     if notif.get("sent_via_push"):
         _maybe_llm_second_eye([notif])
 
@@ -3211,6 +3406,7 @@ async def _unified_fast_notify_impl(symbol: str, kind: str, score: float) -> dic
     _fast_notify_track(sym, candidate, notif, time.monotonic())
     await _fast_notify_deliver(sym, kind, candidate, notif)
     return notif
+
 
 # ---------------------------------------------------------------------------
 # YÜKSELİŞ SİNYALLERİ (R3, 2026-09-14)
@@ -3251,6 +3447,7 @@ async def _push_health_safe() -> dict:
         subscribers = 0
     try:
         from app.vapid import diagnose_vapid
+
         diag = diagnose_vapid()
         vapid_configured = bool(diag["configured"])
         vapid_public_key = diag["effective_public_key"]
@@ -3276,6 +3473,7 @@ def _rising_summary_safe() -> dict | None:
     """
     try:
         from app import rising_signals
+
         payload = rising_signals.rising_summary_payload()
     except Exception as exc:
         logger.debug("rising özeti alınamadı: %s", exc)
@@ -3318,9 +3516,17 @@ _RISING_TEXT_TEMPLATES = {
 }
 
 
-def _rising_text(candidate: dict, symbol: str, kind: str, label: str,
-                 target: float, score: float, price: float,
-                 expected_price: float, prox_txt: str) -> tuple[str, str]:
+def _rising_text(
+    candidate: dict,
+    symbol: str,
+    kind: str,
+    label: str,
+    target: float,
+    score: float,
+    price: float,
+    expected_price: float,
+    prox_txt: str,
+) -> tuple[str, str]:
     """Sinyal türüne göre (başlık, mesaj) üret.
 
     Özel türler `_RISING_TEXT_TEMPLATES` tablosundan gelir; bilinmeyen türler
@@ -3333,8 +3539,7 @@ def _rising_text(candidate: dict, symbol: str, kind: str, label: str,
         if kind == "kdj_dip":
             kdj_data = candidate.get("kdj") or {}
             extra["j_val"] = round(float(kdj_data.get("j", 0.0)), 1)
-        return (tpl[0].format(sym=symbol),
-                tpl[1].format(sym=symbol, target=target, price=price, **extra))
+        return (tpl[0].format(sym=symbol), tpl[1].format(sym=symbol, target=target, price=price, **extra))
     return (
         f"🎯 {symbol} · {label} +%{target:g} potansiyel",
         f"🎯 {symbol} | Skor: {score:.1f} | Potansiyel: +%{target:g} (5dk){prox_txt} | "
@@ -3362,8 +3567,7 @@ def _rising_tp_sl_defaults(kind: str, candidate: dict) -> dict:
             "sl_pct": candidate.get("sl_pct"),
             "confluence_4way": bool(candidate.get("confluence_4way")),
         }
-    return {"tp1_scalp_pct": tp1, "tp2_runner_pct": tp2, "sl_pct": sl,
-            "confluence_4way": True}
+    return {"tp1_scalp_pct": tp1, "tp2_runner_pct": tp2, "sl_pct": sl, "confluence_4way": True}
 
 
 def _build_rising_notification(candidate: dict, price: float) -> dict:
@@ -3392,8 +3596,7 @@ def _build_rising_notification(candidate: dict, price: float) -> dict:
     _risk_reason, _risk_evidence = _rising_risk_block_reason(symbol)
     _regime_badge = (_risk_evidence or {}).get("regime_badge")
     _badge_prefix = "⚠ BTC REJİM · " if _regime_badge else ""
-    _title, _message = _rising_text(candidate, symbol, kind, label, target,
-                                    score, price, expected_price, prox_txt)
+    _title, _message = _rising_text(candidate, symbol, kind, label, target, score, price, expected_price, prox_txt)
     _exits = _rising_tp_sl_defaults(kind, candidate)
     _mtf = macd_mtf.cached_compact(symbol) or {}
     return {
@@ -3462,13 +3665,20 @@ def _rising_partition_unified(notified: list) -> tuple[list, list]:
         # çift bildirim koruması aşılamaz (test_rising_is_suppressed...).
         _same_tur_pushed = sym in _unified_pushed_symbols
         _in_cooldown = unified_signals.recently_notified(sym)
-        _upgrade = (not _same_tur_pushed and _in_cooldown and
-                    unified_signals.should_upgrade_signal(sym, float(notif.get("score") or 0)))
+        _upgrade = (
+            not _same_tur_pushed
+            and _in_cooldown
+            and unified_signals.should_upgrade_signal(sym, float(notif.get("score") or 0))
+        )
         # 2026-10-17 TEYİT KURALI: yükseliş zarfı tek kaynaklıdır (["rising"]); bildirim
         # politikası (≥2 kaynak ∧ velocity ∧ mod ≠ unified) push'u keser. Ölçüm kaydı
         # (rising_alerts) ve otonom paper yolu DEĞİŞMEZ (otonom kurallar ayrıdır).
         # 2026-10-31: KDJ Osilatörü (#114) Spot Altcoin Dip Dönüşü push için doğrudan onaylıdır.
-        _is_whitelisted = notif.get("kind") in ("kdj_dip", "supertrend", "ema_bounce") or notif.get("source") in ("kdj_dip", "supertrend", "ema_bounce")
+        _is_whitelisted = notif.get("kind") in ("kdj_dip", "supertrend", "ema_bounce") or notif.get("source") in (
+            "kdj_dip",
+            "supertrend",
+            "ema_bounce",
+        )
         _policy_reason = None if _is_whitelisted else _notification_policy.evaluate(notif)
         if _policy_reason:
             notif["policy_blocked"] = _policy_reason
@@ -3500,8 +3710,7 @@ async def _rising_push_primary(primary: list, quiet: bool, deferred: list) -> li
         # teslimden bağımsız olarak "bu sembol için sinyal işlendi"
         # demektir. Push başarısızlığında yazılmadığı için aynı sembol
         # tekrar tekrar push edilebiliyordu.
-        unified_signals.note_notified(symbol=notif.get("symbol") or "",
-                                      score=float(notif.get("score") or 0))
+        unified_signals.note_notified(symbol=notif.get("symbol") or "", score=float(notif.get("score") or 0))
         alert_id = notif.get("alert_id")
         if alert_id:
             try:
@@ -3532,7 +3741,11 @@ async def _rising_deliver_legacy(notified: list, quiet: bool, deferred: list) ->
     # 2026-10-17 TEYİT KURALI burada da push'u keser (ölçüm + otonom paper aynen).
     _pushable = []
     for notif in notified:
-        _is_whitelisted = notif.get("kind") in ("kdj_dip", "supertrend", "ema_bounce") or notif.get("source") in ("kdj_dip", "supertrend", "ema_bounce")
+        _is_whitelisted = notif.get("kind") in ("kdj_dip", "supertrend", "ema_bounce") or notif.get("source") in (
+            "kdj_dip",
+            "supertrend",
+            "ema_bounce",
+        )
         _policy_reason = None if _is_whitelisted else _notification_policy.evaluate(notif)
         if _policy_reason:
             notif["policy_blocked"] = _policy_reason
@@ -3577,6 +3790,7 @@ async def _rising_auto_paper(notified: list) -> None:
     min_score = float(getattr(config, "RISING_AUTO_MIN_SCORE", 70) or 0)
     try:
         from app.routers.auto_paper import try_open_from_notification
+
         for notif in notified:
             if float(notif.get("score") or 0) < min_score:
                 continue
@@ -3587,8 +3801,7 @@ async def _rising_auto_paper(notified: list) -> None:
                 continue
             if isinstance(opened, dict) and opened.get("trade_id") and notif.get("alert_id"):
                 try:
-                    await database.mark_rising_alert_trade(int(notif["alert_id"]),
-                                                           int(opened["trade_id"]))
+                    await database.mark_rising_alert_trade(int(notif["alert_id"]), int(opened["trade_id"]))
                 except Exception as exc:
                     logger.debug("rising işlem bağı: %s", exc)
     except ImportError:
@@ -3653,6 +3866,7 @@ async def _rising_apply_dynamic_target(candidate: dict, symbol: str) -> float:
     Döner: uygulanan `target_pct`.
     """
     from app.routers import velocity as _velocity
+
     # DİNAMİK HEDEF (2026-09-17): yükseliş sinyalleri de sembol hedef öğrenme
     # durumundan geçer. `panel_score=False`: sinyal skoru `strength × 10` ile
     # SENTEZLENİR, velocity PANEL skoru değildir → PANEL ölçeğine bağlı bant ve
@@ -3672,17 +3886,21 @@ async def _rising_apply_dynamic_target(candidate: dict, symbol: str) -> float:
             learned_count = 0
     try:
         return _velocity.dynamic_target_pct(
-            float(candidate.get("score") or 0), base_target,
-            learned_pct=learned_target, learned_count=learned_count,
-            panel_score=False)
+            float(candidate.get("score") or 0),
+            base_target,
+            learned_pct=learned_target,
+            learned_count=learned_count,
+            panel_score=False,
+        )
     except Exception as exc:
         # Sessiz yutma YOK: hedef öğrenmesi burada devre dışı kalırsa görünmeli.
         logger.debug("yükseliş dinamik hedef uygulanamadı %s: %s", symbol, exc)
         return base_target
 
 
-async def _rising_handle_early(candidate: dict, symbol: str, notify_enabled: bool,
-                               summary: dict, rising_signals) -> bool:
+async def _rising_handle_early(
+    candidate: dict, symbol: str, notify_enabled: bool, summary: dict, rising_signals
+) -> bool:
     """ERKEN (KIND_EARLY) sinyali: push YOK, kanıt + izleme listesi. Döner: True → işlendi."""
     # Push GÖNDERILMEZ. Kanıt kaydı yapılır, ERKEN izleme listesine eklenir.
     # Bu sembol için sonraki KIND_STRENGTH sinyali "erken uyarılı" olarak
@@ -3704,13 +3922,15 @@ async def _rising_handle_early(candidate: dict, symbol: str, notify_enabled: boo
         summary["skipped_price"] += 1
         return True
     # Kanıt kaydı (ölçüm / panel görünümü için)
-    await database.record_rising_alert({
-        **candidate,
-        "price": float(price) if price else None,
-        "expected_price": None,
-        "created_at": time.time(),
-        "notified": False,
-    })
+    await database.record_rising_alert(
+        {
+            **candidate,
+            "price": float(price) if price else None,
+            "expected_price": None,
+            "created_at": time.time(),
+            "notified": False,
+        }
+    )
     # ERKEN izleme listesine kaydet (koşullar değişirse YÜKSELİŞ hızlanır)
     rising_signals.register_early_watch(candidate)
     # Histerezis anahtarını ilerlet (flood önleme)
@@ -3718,9 +3938,20 @@ async def _rising_handle_early(candidate: dict, symbol: str, notify_enabled: boo
     return True  # ← PUSH YOK
 
 
-def _rising_decide_fire(candidate: dict, symbol: str, price, now: float, settings: dict,
-                        notify_enabled: bool, unified_mode: bool, is_first_observation: bool,
-                        notified: list, max_per_scan: int, rising_signals, unified_signals):
+def _rising_decide_fire(
+    candidate: dict,
+    symbol: str,
+    price,
+    now: float,
+    settings: dict,
+    notify_enabled: bool,
+    unified_mode: bool,
+    is_first_observation: bool,
+    notified: list,
+    max_per_scan: int,
+    rising_signals,
+    unified_signals,
+):
     """YÜKSELİŞ sinyali ateşleme kararı. Döner: (fire: bool, update_change, risk_blocked)."""
     # Sessiz arm (ilk gözlem): restart fırtınasını engelle ama sinyali KAYDET —
     # panel ve rapor bundan beslenir, yalnız push/dialog yapılmaz.
@@ -3739,11 +3970,14 @@ def _rising_decide_fire(candidate: dict, symbol: str, price, now: float, setting
     # (kanıt satırı diğer bastırma yollarıyla aynı şekilde yine yazılır).
     _risk_reason, _ = _rising_risk_block_reason(symbol)
     risk_blocked = _risk_reason is not None
-    fire = (notify_enabled and not is_first_observation
-            and score_qualifies
-            and not risk_blocked
-            and rising_signals.should_fire(candidate, now)
-            and not (unified_mode and unified_signals.recently_notified(symbol)))
+    fire = (
+        notify_enabled
+        and not is_first_observation
+        and score_qualifies
+        and not risk_blocked
+        and rising_signals.should_fire(candidate, now)
+        and not (unified_mode and unified_signals.recently_notified(symbol))
+    )
     # ── UPDATE BİLDİRİMİ: cooldown/horizon içindeyken koşullar değiştiyse ──
     # Rising cooldown hâlâ aktifse (should_fire → False) ama önceki bildirimden
     # bu yana hedef veya sinyal gücü anlamlı değiştiyse kullanıcıya UPDATE push
@@ -3752,19 +3986,18 @@ def _rising_decide_fire(candidate: dict, symbol: str, price, now: float, setting
     update_change = None
     # P1-2: risk bloklu sinyal UPDATE ile de ateşlenmez (sert risk her
     # yolu kapatır — yoksa cooldown/horizon içi "güncelleme" kapıyı delerdi).
-    if (not fire and not risk_blocked and not is_first_observation
-            and notify_enabled and score_qualifies):
-        update_change = rising_signals.changed_since_last_fire(
-            candidate, float(price or 0))
+    if not fire and not risk_blocked and not is_first_observation and notify_enabled and score_qualifies:
+        update_change = rising_signals.changed_since_last_fire(candidate, float(price or 0))
         if update_change and len(notified) < max_per_scan:
             if not (unified_mode and unified_signals.recently_notified(symbol)):
-                fire = True   # UPDATE modunda ateşle
+                fire = True  # UPDATE modunda ateşle
                 candidate["_update_change"] = update_change  # mesaj için
     return fire, update_change, risk_blocked
 
 
-def _rising_build_notification(candidate: dict, symbol: str, price, quiet: bool,
-                               update_change, notify_enabled: bool, rising_signals):
+def _rising_build_notification(
+    candidate: dict, symbol: str, price, quiet: bool, update_change, notify_enabled: bool, rising_signals
+):
     """Push nesnesini kurar (erken-uyarı bayrağı + UPDATE etiketi)."""
     notif = _build_rising_notification(candidate, float(price)) if notify_enabled else None
     if notif is None:
@@ -3827,22 +4060,35 @@ async def _rising_process_candidate(candidate, symbol, ctx) -> dict | None:
         return None
 
     fire, update_change, _risk_blocked = _rising_decide_fire(
-        candidate, symbol, price, ctx["now"], ctx["settings"], notify_enabled,
-        ctx["unified_mode"], is_first_observation, ctx["notified"],
-        ctx["max_per_scan"], rising_signals, unified_signals)
+        candidate,
+        symbol,
+        price,
+        ctx["now"],
+        ctx["settings"],
+        notify_enabled,
+        ctx["unified_mode"],
+        is_first_observation,
+        ctx["notified"],
+        ctx["max_per_scan"],
+        rising_signals,
+        unified_signals,
+    )
     if fire and len(ctx["notified"]) >= ctx["max_per_scan"]:
         return None
-    notif = _rising_build_notification(candidate, symbol, price, ctx["quiet"],
-                                       update_change, notify_enabled, rising_signals)
+    notif = _rising_build_notification(
+        candidate, symbol, price, ctx["quiet"], update_change, notify_enabled, rising_signals
+    )
 
     # Kanıt katmanı: bildirimden ÖNCE yazılır ki her sinyal ölçülebilir olsun.
-    alert_id = await database.record_rising_alert({
-        **candidate,
-        "price": float(price) if notify_enabled else None,
-        "expected_price": notif["expected_price"] if notif else None,
-        "created_at": time.time(),
-        "notified": bool(fire),
-    })
+    alert_id = await database.record_rising_alert(
+        {
+            **candidate,
+            "price": float(price) if notify_enabled else None,
+            "expected_price": notif["expected_price"] if notif else None,
+            "created_at": time.time(),
+            "notified": bool(fire),
+        }
+    )
     if not fire:
         # Sessiz arm: durumu ilerlet (cooldown BAŞLATMA) ki cooldown'sız
         # ilk turda birikme olmasın.
@@ -3869,8 +4115,9 @@ async def _rising_finish_scan(ctx) -> None:
     notified = ctx["notified"]
     if not notified:
         return
-    await asyncio.gather(*(notification_plan.attach_plan(
-        n, signal_eta.bucket_for("rising", {"kind": n.get("kind")})) for n in notified))
+    await asyncio.gather(
+        *(notification_plan.attach_plan(n, signal_eta.bucket_for("rising", {"kind": n.get("kind")})) for n in notified)
+    )
     _monitoring_state["rising_notified"] = int(_monitoring_state.get("rising_notified", 0)) + len(notified)
     try:
         await _rising_deliver(notified)
@@ -3949,6 +4196,7 @@ async def _momentum_collect_pool() -> tuple[dict, list]:
     """5/15 tarama + short-squeeze. Döner: (by_sym, squeeze)."""
     try:
         from app.binance_tr_public import trading_symbols as _trading_syms
+
         tr_syms = [s for s in await _trading_syms("TRY")]
     except Exception:
         tr_syms = []
@@ -3958,8 +4206,12 @@ async def _momentum_collect_pool() -> tuple[dict, list]:
     )
     # Short-squeeze adayları (vadeli funding negatif) — aynı akışa girer.
     squeeze = await _short_squeeze_candidates(tr_syms)
-    pool = list(scan5.get("candidates") or []) + list(scan5.get("watchlist") or []) + \
-        list(scan15.get("candidates") or []) + list(scan15.get("watchlist") or [])
+    pool = (
+        list(scan5.get("candidates") or [])
+        + list(scan5.get("watchlist") or [])
+        + list(scan15.get("candidates") or [])
+        + list(scan15.get("watchlist") or [])
+    )
     # Sembol başına en iyi (upside_rank varsa ona göre)
     by_sym: dict[str, dict] = {}
     for c in pool:
@@ -4009,24 +4261,31 @@ async def _momentum_process_symbol(sym: str, c: dict, settings: dict, now: float
     _pot = await _compute_potential(sym, price)
     if _pot:
         notif["potential_pct"] = _pot.get("potential_pct")
-    row_id = await database.save_daily_rising({
-        "created_at": now, "symbol": sym, "price": price,
-        "target_pct": c.get("target_pct"),
-        "ceiling_pct": c.get("ceiling_pct"),
-        "ceiling_price": c.get("ceiling_price") or (
-            price * (1 + float(c["ceiling_pct"]) / 100.0) if c.get("ceiling_pct") else None),
-        "velocity_score": c.get("velocity_score"),
-        "ret_8h": c.get("ret_8h_pct"), "adx": c.get("adx_14"),
-        "atr_pct": c.get("atr_pct_15m") or c.get("atr_pct"),
-        "slope": c.get("slope_15m"),
-        "spread_pct": (market.orderflow.get(sym) or {}).get("spread_pct"),
-        "horizon_minutes": c.get("horizon_minutes"),
-        "notified": True,
-        "strategy": _strat,
-        "potential_pct": _pot.get("potential_pct") if _pot else None,
-        "details": {"daily_momentum_reason": c.get("daily_momentum_reason"),
-                    "funding_state": c.get("funding_state")},
-    })
+    row_id = await database.save_daily_rising(
+        {
+            "created_at": now,
+            "symbol": sym,
+            "price": price,
+            "target_pct": c.get("target_pct"),
+            "ceiling_pct": c.get("ceiling_pct"),
+            "ceiling_price": c.get("ceiling_price")
+            or (price * (1 + float(c["ceiling_pct"]) / 100.0) if c.get("ceiling_pct") else None),
+            "velocity_score": c.get("velocity_score"),
+            "ret_8h": c.get("ret_8h_pct"),
+            "adx": c.get("adx_14"),
+            "atr_pct": c.get("atr_pct_15m") or c.get("atr_pct"),
+            "slope": c.get("slope_15m"),
+            "spread_pct": (market.orderflow.get(sym) or {}).get("spread_pct"),
+            "horizon_minutes": c.get("horizon_minutes"),
+            "notified": True,
+            "strategy": _strat,
+            "potential_pct": _pot.get("potential_pct") if _pot else None,
+            "details": {
+                "daily_momentum_reason": c.get("daily_momentum_reason"),
+                "funding_state": c.get("funding_state"),
+            },
+        }
+    )
     # Mevcut bildirim teslim yolu: push + DB + otonom paper (auto-paper).
     try:
         await _deliver_scan_notifications([notif])
@@ -4036,11 +4295,13 @@ async def _momentum_process_symbol(sym: str, c: dict, settings: dict, now: float
         await database.mark_daily_rising_notified(row_id)
     logger.info("yükseliş adayı (%s): %s @ %.6f (tavan +%%%s)", _strat, sym, price, c.get("ceiling_pct"))
     return {
-        "symbol": sym, "price": price, "ceiling_pct": c.get("ceiling_pct"),
+        "symbol": sym,
+        "price": price,
+        "ceiling_pct": c.get("ceiling_pct"),
         "potential_pct": _pot.get("potential_pct") if _pot else None,
-        "strategy": _strat, "velocity_score": c.get("velocity_score"),
-        "target_probability": touch_probability(
-            c.get("ceiling_pct"), c.get("atr_pct_15m") or c.get("atr_pct")),
+        "strategy": _strat,
+        "velocity_score": c.get("velocity_score"),
+        "target_probability": touch_probability(c.get("ceiling_pct"), c.get("atr_pct_15m") or c.get("atr_pct")),
     }
 
 
@@ -4093,16 +4354,20 @@ async def daily_momentum_loop():
     Kanıt doldurma (`fill_daily_rising_outcomes`) her turda çalışır.
     """
     poll_sec = 60.0
-    logger.info("günlük momentum döngüsü başladı (tarama %02d:%02d %s, enabled=%s)",
-                config.DAILY_MOMENTUM_SCAN_HOUR, config.DAILY_MOMENTUM_SCAN_MINUTE,
-                config.DAILY_MOMENTUM_TZ, config.DAILY_MOMENTUM_ENABLED)
+    logger.info(
+        "günlük momentum döngüsü başladı (tarama %02d:%02d %s, enabled=%s)",
+        config.DAILY_MOMENTUM_SCAN_HOUR,
+        config.DAILY_MOMENTUM_SCAN_MINUTE,
+        config.DAILY_MOMENTUM_TZ,
+        config.DAILY_MOMENTUM_ENABLED,
+    )
 
     try:
         from zoneinfo import ZoneInfo
+
         _tz = ZoneInfo(config.DAILY_MOMENTUM_TZ)
     except Exception as exc:
-        logger.warning("günlük momentum saat dilimi yüklenemedi (%s), yerel saat kullanılır",
-                       exc)
+        logger.warning("günlük momentum saat dilimi yüklenemedi (%s), yerel saat kullanılır", exc)
         _tz = None
 
     await asyncio.sleep(120)
@@ -4116,9 +4381,9 @@ async def daily_momentum_loop():
                 # tur) tarama aynı gün yine koşar. Gün işareti yalnız BAŞARILI
                 # taramadan sonra konur; hata olursa sonraki turda yeniden denenir.
                 # Sembol tekrarları `DAILY_MOMENTUM_REPEAT_COOLDOWN_MIN` ile engellenir.
-                due = (lt.hour > config.DAILY_MOMENTUM_SCAN_HOUR
-                       or (lt.hour == config.DAILY_MOMENTUM_SCAN_HOUR
-                           and lt.minute >= config.DAILY_MOMENTUM_SCAN_MINUTE))
+                due = lt.hour > config.DAILY_MOMENTUM_SCAN_HOUR or (
+                    lt.hour == config.DAILY_MOMENTUM_SCAN_HOUR and lt.minute >= config.DAILY_MOMENTUM_SCAN_MINUTE
+                )
                 if due and _monitoring_state.get("daily_momentum_last_day") != today_key:
                     n = await _daily_momentum_scan_once()
                     _monitoring_state["daily_momentum_last_day"] = today_key
@@ -4129,8 +4394,7 @@ async def daily_momentum_loop():
             # kullanılırsa "Gerçekleşen Max" 24 saat boyunca "—" kalır.
             try:
                 _dr_rows = await _today_rising_rows(limit=100)
-                _dr_live = await _batch_prices(
-                    [str(r.get("symbol") or "").upper() for r in _dr_rows])
+                _dr_live = await _batch_prices([str(r.get("symbol") or "").upper() for r in _dr_rows])
                 await database.fill_daily_rising_outcomes(live_prices=_dr_live)
             except Exception:
                 logger.debug("monitoring: daily_rising outcome güncellemesi atlandı", exc_info=True)
@@ -4190,11 +4454,13 @@ def _combined_score(c: dict) -> float:
 
 def _combined_quality_score(c: dict) -> tuple[float, int, int]:
     from app.unified_scan import _combined_quality_score as _unified_quality
+
     return _unified_quality(c)
 
 
 async def _combined_scan_rows() -> list[dict]:
     from app.unified_scan import combined_scan_rows as _unified_scan
+
     return await _unified_scan()
 
 
@@ -4213,6 +4479,7 @@ async def _record_unified_outcomes(rows=None) -> int:
     """
     try:
         from app import unified_outcomes
+
         cache = _unified_outcome_scan_cache
         if rows is None:
             if not cache["rows"] or cache["recorded_at"] >= cache["generated_at"]:
@@ -4230,6 +4497,7 @@ async def _fill_unified_outcomes() -> int:
     """Ufku dolmuş journal satırlarının MFE/MAE/hit sonucunu doldur (hata yutar)."""
     try:
         from app import unified_outcomes
+
         return int(await unified_outcomes.fill_pending_outcomes() or 0)
     except Exception as exc:
         logger.debug("birleşik aday outcome doldurma: %s", exc)
@@ -4245,30 +4513,38 @@ async def _persist_combined_scan_rows(rows: list[dict]) -> None:
         try:
             last = await database.last_daily_rising_at(sym)
             if last is None or (now - last) >= cooldown:
-                await database.save_daily_rising({
-                    "created_at": now, "symbol": sym, "price": row["price"],
-                    "target_pct": row.get("target_pct"),
-                    "ceiling_pct": row["ceiling_pct"],
-                    "ceiling_price": row["ceiling_price"],
-                    "velocity_score": row["velocity_score"],
-                    "ret_8h": row["ret_8h_pct"], "adx": row["adx_14"],
-                    "atr_pct": row["atr_pct_15m"], "slope": row["slope_15m"],
-                    "spread_pct": (market.orderflow.get(sym) or {}).get("spread_pct"),
-                    "horizon_minutes": row.get("horizon_minutes"),
-                    "notified": False, "strategy": row["strategy"],
-                    "potential_pct": row["potential_pct"],
-                    "details": {"quality_score": row["quality_score"],
-                                "confirm_sources": row["confirm_sources"],
-                                "confirm_layers": row["confirm_layers"],
-                                "unified_sources": row["unified_sources"],
-                                "source": "combined_scan"},
-                })
+                await database.save_daily_rising(
+                    {
+                        "created_at": now,
+                        "symbol": sym,
+                        "price": row["price"],
+                        "target_pct": row.get("target_pct"),
+                        "ceiling_pct": row["ceiling_pct"],
+                        "ceiling_price": row["ceiling_price"],
+                        "velocity_score": row["velocity_score"],
+                        "ret_8h": row["ret_8h_pct"],
+                        "adx": row["adx_14"],
+                        "atr_pct": row["atr_pct_15m"],
+                        "slope": row["slope_15m"],
+                        "spread_pct": (market.orderflow.get(sym) or {}).get("spread_pct"),
+                        "horizon_minutes": row.get("horizon_minutes"),
+                        "notified": False,
+                        "strategy": row["strategy"],
+                        "potential_pct": row["potential_pct"],
+                        "details": {
+                            "quality_score": row["quality_score"],
+                            "confirm_sources": row["confirm_sources"],
+                            "confirm_layers": row["confirm_layers"],
+                            "unified_sources": row["unified_sources"],
+                            "source": "combined_scan",
+                        },
+                    }
+                )
         except Exception as exc:
             logger.debug("kombine aday kaydı (%s): %s", sym, exc)
 
 
-def _inherit_anchor_prices(top: list[dict], prev_candidates: list[dict],
-                           sent_at: float) -> list[dict]:
+def _inherit_anchor_prices(top: list[dict], prev_candidates: list[dict], sent_at: float) -> list[dict]:
     """Yeni liste adaylarına REFERANS (zincir başı) fiyat atar.
 
     Kullanıcı kuralı (2026-10-11): yeni listede bir sembol ÖNCEKİ listede de
@@ -4282,7 +4558,7 @@ def _inherit_anchor_prices(top: list[dict], prev_candidates: list[dict],
     eklenmiş kopya liste.
     """
     prev_by_symbol: dict[str, dict] = {}
-    for x in (prev_candidates or []):
+    for x in prev_candidates or []:
         s = str(x.get("symbol") or "").upper()
         if s:
             prev_by_symbol[s] = x
@@ -4297,9 +4573,16 @@ def _inherit_anchor_prices(top: list[dict], prev_candidates: list[dict],
         else:
             anchor_price = c.get("price")
             anchor_at = sent_at
-        built.append({**c, "notified_at": sent_at, "notify_price": c.get("price"),
-                      "anchor_price": anchor_price, "anchor_at": anchor_at,
-                      "carried": carried})
+        built.append(
+            {
+                **c,
+                "notified_at": sent_at,
+                "notify_price": c.get("price"),
+                "anchor_price": anchor_price,
+                "anchor_at": anchor_at,
+                "carried": carried,
+            }
+        )
     return built
 
 
@@ -4319,8 +4602,7 @@ async def _combined_list_rate_gate(list_min: int, force: bool) -> bool:
         if last and last.get("sent"):
             age = time.time() - float(last.get("sent_at") or 0)
             if age < (list_min * 60.0 - 60.0):
-                logger.info("kombine liste atlandı: son gönderim %d sn önce (< periyot)",
-                            int(age))
+                logger.info("kombine liste atlandı: son gönderim %d sn önce (< periyot)", int(age))
                 return False
     except Exception:
         pass
@@ -4351,11 +4633,11 @@ def _combined_list_select(cands: list, cfg: dict) -> tuple[list, float]:
     # 2026-10-15 (radar düzeltmesi): kapıya takılan satırlar (`blocked_by`,
     # `gate_candidate`) UI çıktısında kalır ama GÖNDERİLEN listeye ve
     # combined_paper'a GİRMEZ.
-    ranked = [c for c in cands
-              if not c.get("blocked_by") and float(c.get("scan_score") or 0) >= min_score]
+    ranked = [c for c in cands if not c.get("blocked_by") and float(c.get("scan_score") or 0) >= min_score]
     # 2026-10-15 (radar düzeltmesi): tekilleştirme SEMBOL bazında — aynı sembol
     # 5m+15m olarak TOP N'de iki yer kapamaz; ufuklar `horizons` rozeti.
     from app.unified_scan import dedup_rows_by_symbol as _dedup_by_symbol
+
     ranked = _dedup_by_symbol(ranked)
     return ranked[:n], min_score
 
@@ -4389,6 +4671,7 @@ async def _send_combined_list(*, cfg: dict | None = None, force: bool = False) -
     `force=True` (elle gönderim) bu korumayı atlar.
     """
     from app.whatsapp_notify import format_combined_list, send_whatsapp, whatsapp_enabled
+
     if not whatsapp_enabled():
         return False
     cfg = cfg or await combined_rising_settings()
@@ -4409,41 +4692,45 @@ async def _send_combined_list(*, cfg: dict | None = None, force: bool = False) -
     top, min_score = _combined_list_select(cands, cfg)
     if not top:
         best_all = float((cands[0].get("scan_score") if cands else 0) or 0)
-        logger.info("kombine liste atlandı: eşiği (%.1f) geçen aday yok (en iyi %.2f)",
-                    min_score, best_all)
+        logger.info("kombine liste atlandı: eşiği (%.1f) geçen aday yok (en iyi %.2f)", min_score, best_all)
         return False
     prev_candidates = await _combined_list_prev_candidates()
     sent_at = time.time()
     built = _inherit_anchor_prices(top, prev_candidates, sent_at)
     try:
         from zoneinfo import ZoneInfo
+
         _tz = ZoneInfo(config.DAILY_MOMENTUM_TZ)
     except Exception:
         _tz = None
     lt = datetime.now(_tz) if _tz else datetime.now()
     text = format_combined_list(top, n=n, title=f"🌅 KOMBİNE YÜKSELİŞ LİSTESİ · {lt.strftime('%H:%M')}")
     sent = await send_whatsapp(text)
-    row_id = await database.save_daily_rising_report({
-        "kind": COMBINED_LIST_KIND, "sent_at": sent_at, "sent": bool(sent),
-        "message": text,
-        # `notify_price`: bu listedeki fiyat (liste içi gösterim).
-        # `anchor_price`: zincirin başındaki (ilk bildirilen) referans fiyat.
-        "candidates": built,
-    })
+    row_id = await database.save_daily_rising_report(
+        {
+            "kind": COMBINED_LIST_KIND,
+            "sent_at": sent_at,
+            "sent": bool(sent),
+            "message": text,
+            # `notify_price`: bu listedeki fiyat (liste içi gösterim).
+            # `anchor_price`: zincirin başındaki (ilk bildirilen) referans fiyat.
+            "candidates": built,
+        }
+    )
     # OTONOM PAPER (ayrı 5.000 TL portföy, 2026-10-11): gönderilen listeyi bu
     # portföyde otomatik aç (serbest bakiyenin %10'u, potansiyele göre TP,
     # kâra geçince trailing). Gönderimi ETKİLEMEZ (hata yutar).
     if sent:
         try:
             from app import combined_paper
+
             # 2026-11-25 (kullanıcı): Kombine Paper kaldırıldı → liste gönderimi
             # artık kombine paper işlemi AÇMAZ (varsayılan kapalı).
             if getattr(config, "COMBINED_PAPER_ENABLED", False):
                 await combined_paper.on_combined_list_sent(built, report_id=row_id)
         except Exception as exc:
             logger.debug("kombine paper otonom açılış: %s", exc)
-    logger.info("kombine liste gönderildi: %d aday (en iyi puan %.1f)",
-                len(top), float(top[0].get("scan_score") or 0))
+    logger.info("kombine liste gönderildi: %d aday (en iyi puan %.1f)", len(top), float(top[0].get("scan_score") or 0))
     return sent
 
 
@@ -4467,8 +4754,7 @@ async def _status_peak_history(prev: dict) -> dict[str, float]:
     """Zirve takibi: önceki durum kayıtlarındaki birikmiş peak değerleri."""
     prev_peak: dict[str, float] = {}
     try:
-        statuses = await database.list_daily_rising_reports(
-            limit=50, days=1.0, kind=COMBINED_STATUS_KIND)
+        statuses = await database.list_daily_rising_reports(limit=50, days=1.0, kind=COMBINED_STATUS_KIND)
         for st in statuses:
             if int(st.get("id") or 0) <= int(prev.get("id") or 0):
                 continue
@@ -4509,13 +4795,17 @@ def _status_build_rows(prev_rows: list, _px: dict, prev_peak: dict[str, float]) 
         peak = prev_peak.get(sym)
         if chg is not None:
             peak = chg if peak is None else max(peak, chg)
-        rows.append({
-            "symbol": sym, "entry_price": e, "current_price": c_,
-            "change_pct": chg,
-            "peak_pct": round(peak, 2) if peak is not None else None,
-            "carried": bool(r.get("carried")),
-            "strategy": r.get("strategy"),
-        })
+        rows.append(
+            {
+                "symbol": sym,
+                "entry_price": e,
+                "current_price": c_,
+                "change_pct": chg,
+                "peak_pct": round(peak, 2) if peak is not None else None,
+                "carried": bool(r.get("carried")),
+                "strategy": r.get("strategy"),
+            }
+        )
     return rows
 
 
@@ -4531,6 +4821,7 @@ async def _send_combined_status(*, cfg: dict | None = None, force: bool = False)
     RESTART KORUMASI: son durumdan `track_min`'den az süre geçtiyse atlanır.
     """
     from app.whatsapp_notify import format_combined_status, send_whatsapp, whatsapp_enabled
+
     if not whatsapp_enabled():
         return False
     cfg = cfg or await combined_rising_settings()
@@ -4558,6 +4849,7 @@ async def _send_combined_status(*, cfg: dict | None = None, force: bool = False)
     rows = _status_build_rows(prev_rows, _px, prev_peak)
     try:
         from zoneinfo import ZoneInfo
+
         _tz = ZoneInfo(config.DAILY_MOMENTUM_TZ)
     except Exception:
         _tz = None
@@ -4566,13 +4858,18 @@ async def _send_combined_status(*, cfg: dict | None = None, force: bool = False)
     title = f"📊 Aday Durum Takibi · {lt.strftime('%H:%M')}"
     if is_last_before_next:
         title = f"🏁 Son Durum (Zirve) · {lt.strftime('%H:%M')}"
-    text = format_combined_status(rows, title=title, baseline_label=baseline,
-                                  show_peak=is_last_before_next)
+    text = format_combined_status(rows, title=title, baseline_label=baseline, show_peak=is_last_before_next)
     sent = await send_whatsapp(text)
-    await database.save_daily_rising_report({
-        "kind": COMBINED_STATUS_KIND, "sent_at": time.time(), "sent": bool(sent),
-        "message": text, "candidates": rows, "prev_report_id": prev.get("id"),
-    })
+    await database.save_daily_rising_report(
+        {
+            "kind": COMBINED_STATUS_KIND,
+            "sent_at": time.time(),
+            "sent": bool(sent),
+            "message": text,
+            "candidates": rows,
+            "prev_report_id": prev.get("id"),
+        }
+    )
     return sent
 
 
@@ -4608,6 +4905,7 @@ async def daily_rising_combined_loop():
     poll_sec = 30.0
     try:
         from zoneinfo import ZoneInfo
+
         _tz = ZoneInfo(config.DAILY_MOMENTUM_TZ)
     except Exception:
         _tz = None
@@ -4626,6 +4924,7 @@ async def daily_rising_combined_loop():
             cfg = await combined_rising_settings()
             if cfg.get("enabled"):
                 from app.whatsapp_notify import whatsapp_enabled
+
                 if whatsapp_enabled():
                     lt = datetime.now(_tz) if _tz else datetime.now()
                     list_min = max(1, int(cfg.get("list_min", 15)))
@@ -4633,26 +4932,24 @@ async def daily_rising_combined_loop():
                     in_window = _in_send_window(
                         lt.hour,
                         int(cfg.get("start_hour", getattr(config, "COMBINED_RISING_START_HOUR", 0))),
-                        int(cfg.get("end_hour", getattr(config, "COMBINED_RISING_END_HOUR", 23))))
+                        int(cfg.get("end_hour", getattr(config, "COMBINED_RISING_END_HOUR", 23))),
+                    )
                     if in_window:
                         now = time.time()
                         # --- LİSTE: son listeden list_min dk geçti mi? ---
                         last_list = await database.last_daily_rising_report(COMBINED_LIST_KIND)
-                        list_age = (now - float(last_list.get("sent_at") or 0)
-                                    if last_list else 1e9)
+                        list_age = now - float(last_list.get("sent_at") or 0) if last_list else 1e9
                         if (not startup_attempted) or list_age >= list_min * 60.0:
                             startup_attempted = True
                             await _send_combined_list(cfg=cfg)
                             # Liste gönderildiyse durum sayacı sıfırlanır.
                             last_status = await database.last_daily_rising_report(COMBINED_STATUS_KIND)
-                            status_age = (now - float(last_status.get("sent_at") or 0)
-                                          if last_status else 1e9)
+                            status_age = now - float(last_status.get("sent_at") or 0) if last_status else 1e9
                             if status_age < track_min * 60.0:
                                 continue
                         # --- DURUM: son durumdan track_min dk geçti mi? ---
                         last_status = await database.last_daily_rising_report(COMBINED_STATUS_KIND)
-                        status_age = (now - float(last_status.get("sent_at") or 0)
-                                      if last_status else 1e9)
+                        status_age = now - float(last_status.get("sent_at") or 0) if last_status else 1e9
                         if status_age >= track_min * 60.0:
                             await _send_combined_status(cfg=cfg)
         except asyncio.CancelledError:
@@ -4670,9 +4967,9 @@ async def daily_rising_combined_loop():
 
 
 @router.get("/api/daily-rising/reports")
-async def daily_rising_reports_list(request: Request = None, limit: int = 50,
-                                    days: float = 7.0, kind: str = "",
-                                    include_archived: bool = False):
+async def daily_rising_reports_list(
+    request: Request = None, limit: int = 50, days: float = 7.0, kind: str = "", include_archived: bool = False
+):
     """Kombine rapor geçmişi — Raporlar sayfasının 'Kombine Yükseliş' sekmesi.
 
     Kullanıcı isteği (2026-10-11): "3'lü sistem sonrasını görmek istiyorum,
@@ -4685,15 +4982,15 @@ async def daily_rising_reports_list(request: Request = None, limit: int = 50,
     """
     floor = not include_archived
     if kind:
-        rows = await database.list_daily_rising_reports(
-            limit=limit, days=days, kind=str(kind), apply_radar_floor=floor)
+        rows = await database.list_daily_rising_reports(limit=limit, days=days, kind=str(kind), apply_radar_floor=floor)
     else:
         rows = []
         for k in (COMBINED_LIST_KIND, COMBINED_STATUS_KIND):
-            rows.extend(await database.list_daily_rising_reports(
-                limit=limit, days=days, kind=k, apply_radar_floor=floor))
+            rows.extend(
+                await database.list_daily_rising_reports(limit=limit, days=days, kind=k, apply_radar_floor=floor)
+            )
         rows.sort(key=lambda r: float(r.get("sent_at") or 0), reverse=True)
-        rows = rows[:max(1, int(limit))]
+        rows = rows[: max(1, int(limit))]
     return {"paper_only": True, "generated_at": time.time(), "reports": rows}
 
 
@@ -4716,19 +5013,42 @@ async def _rising_report_fetch(days: float, limit: int, kind: str, include_archi
     kinds = [str(kind)] if kind else [COMBINED_LIST_KIND]
     reps: list[dict] = []
     for k in kinds:
-        reps.extend(await database.list_daily_rising_reports(
-            limit=limit, days=days, kind=k, apply_radar_floor=not include_archived))
+        reps.extend(
+            await database.list_daily_rising_reports(
+                limit=limit, days=days, kind=k, apply_radar_floor=not include_archived
+            )
+        )
     reps.sort(key=lambda r: float(r.get("sent_at") or 0), reverse=True)
-    reps = reps[:max(1, int(limit))]
+    reps = reps[: max(1, int(limit))]
     if not reps:
-        return None, None, None, None, {"ok": True, "report_count": 0, "total_candidates": 0,
-                "measured": 0, "ceiling_hits": 0, "hit_rate": None,
-                "avg_mfe_pct": None, "pending": 0, "reports": [], "by_source": {},
-                "avg_sent_gain_all_pct": None, "avg_sent_gain_today_pct": None,
-                "avg_sent_gain_all_n": 0, "avg_sent_gain_today_n": 0,
-                "avg_target_all_pct": None, "avg_target_today_pct": None,
-                "avg_sim_all_pct": None, "avg_sim_today_pct": None,
-                "avg_sim_all_n": 0, "avg_sim_today_n": 0}
+        return (
+            None,
+            None,
+            None,
+            None,
+            {
+                "ok": True,
+                "report_count": 0,
+                "total_candidates": 0,
+                "measured": 0,
+                "ceiling_hits": 0,
+                "hit_rate": None,
+                "avg_mfe_pct": None,
+                "pending": 0,
+                "reports": [],
+                "by_source": {},
+                "avg_sent_gain_all_pct": None,
+                "avg_sent_gain_today_pct": None,
+                "avg_sent_gain_all_n": 0,
+                "avg_sent_gain_today_n": 0,
+                "avg_target_all_pct": None,
+                "avg_target_today_pct": None,
+                "avg_sim_all_pct": None,
+                "avg_sim_today_pct": None,
+                "avg_sim_all_n": 0,
+                "avg_sim_today_n": 0,
+            },
+        )
 
     # Her listenin ÖMRÜ = bir sonraki listenin zamanı (en yeni liste hâlâ sürüyor).
     # sent_at artan sıralı zaman çizgisi kurulur.
@@ -4762,6 +5082,7 @@ async def _rising_report_context(parsed):
     # BUGÜN sınırı (DAILY_MOMENTUM_TZ takvim günü) — "bugünkü ortalama" için.
     try:
         from zoneinfo import ZoneInfo
+
         _tz = ZoneInfo(config.DAILY_MOMENTUM_TZ)
     except Exception:
         _tz = None
@@ -4776,14 +5097,23 @@ def _measure_empty_totals() -> dict:
     değişkendi ve iç içe `for` döngülerinde tek tek güncelleniyordu.
     """
     return {
-        "all_mfe_sum": 0.0, "all_mfe_n": 0,
-        "today_mfe_sum": 0.0, "today_mfe_n": 0,
-        "all_tgt_sum": 0.0, "all_tgt_n": 0,
-        "today_tgt_sum": 0.0, "today_tgt_n": 0,
-        "all_sim_sum": 0.0, "all_sim_n": 0,
-        "today_sim_sum": 0.0, "today_sim_n": 0,
-        "tot_measured": 0, "tot_hits": 0,
-        "tot_mfe_n": 0, "tot_pending": 0, "tot_mfe_sum": 0.0,
+        "all_mfe_sum": 0.0,
+        "all_mfe_n": 0,
+        "today_mfe_sum": 0.0,
+        "today_mfe_n": 0,
+        "all_tgt_sum": 0.0,
+        "all_tgt_n": 0,
+        "today_tgt_sum": 0.0,
+        "today_tgt_n": 0,
+        "all_sim_sum": 0.0,
+        "all_sim_n": 0,
+        "today_sim_sum": 0.0,
+        "today_sim_n": 0,
+        "tot_measured": 0,
+        "tot_hits": 0,
+        "tot_mfe_n": 0,
+        "tot_pending": 0,
+        "tot_mfe_sum": 0.0,
     }
 
 
@@ -4828,8 +5158,9 @@ def _measure_source_stats(rows, by_symbol: dict, src_meas, src_hits, src_mfe_sum
             src_hits[src] += 1
 
 
-def _measure_report_row(*, rid, rep, sent_at, window_end, rows, is_pending,
-                        measured, hits, avg_mfe, avg_target, avg_sim, sim_n) -> dict:
+def _measure_report_row(
+    *, rid, rep, sent_at, window_end, rows, is_pending, measured, hits, avg_mfe, avg_target, avg_sim, sim_n
+) -> dict:
     """Tek bir listenin ölçüm satırını kurar."""
     return {
         "id": rid,
@@ -4866,15 +5197,14 @@ async def _rising_report_measure(parsed, next_at, newest_id, _px, now, _tz, _tod
         sent_at = float(rep.get("sent_at") or 0)
         # PENCERE: sonraki listeye kadar (mühürlü) ya da şimdiye kadar (sürüyor).
         nxt = next_at.get(rid)
-        is_pending = (rid == newest_id)
+        is_pending = rid == newest_id
         window_end = float(nxt) if nxt else now
         max_sec = max(1.0, window_end - sent_at)
         # 2026-10-15 (radar düzeltmesi): ÖLÇÜM GİRİŞİ bu listenin fiyatı
         # (`notify_price`); zincir başı `anchor_price` DB fonksiyonunda AYRI
         # alan (`anchor_price`/`anchor_mfe_pct`) olarak raporlanır. Eskiden
         # `price` anchor ile eziliyor, sinyal öncesi kazanç MFE'ye giriyordu.
-        rows = await database.evaluate_daily_rising_report(
-            list(c), sent_at, live_prices=_px, max_sec=max_sec)
+        rows = await database.evaluate_daily_rising_report(list(c), sent_at, live_prices=_px, max_sec=max_sec)
         # Sembol → orijinal aday (kaynak + carried bilgisi için).
         by_symbol = {str(x.get("symbol") or "").upper(): x for x in c}
         _measure_rows(rows, by_symbol)
@@ -4898,11 +5228,22 @@ async def _rising_report_measure(parsed, next_at, newest_id, _px, now, _tz, _tod
         avg_sim = round(sum(sims) / len(sims), 2) if sims else None
         _measure_accumulate(tot, mfes=mfes, tgts=tgts, sims=sims, is_today=is_today)
         _measure_source_stats(rows, by_symbol, src_meas, src_hits, src_mfe_sum)
-        per_report.append(_measure_report_row(
-            rid=rid, rep=rep, sent_at=sent_at, window_end=window_end, rows=rows,
-            is_pending=is_pending, measured=measured, hits=hits,
-            avg_mfe=avg_mfe, avg_target=avg_target, avg_sim=avg_sim, sim_n=len(sims),
-        ))
+        per_report.append(
+            _measure_report_row(
+                rid=rid,
+                rep=rep,
+                sent_at=sent_at,
+                window_end=window_end,
+                rows=rows,
+                is_pending=is_pending,
+                measured=measured,
+                hits=hits,
+                avg_mfe=avg_mfe,
+                avg_target=avg_target,
+                avg_sim=avg_sim,
+                sim_n=len(sims),
+            )
+        )
         tot["tot_measured"] += measured
         tot["tot_hits"] += hits
         tot["tot_pending"] += 1 if is_pending else 0
@@ -4920,18 +5261,48 @@ async def _rising_report_measure(parsed, next_at, newest_id, _px, now, _tz, _tod
 
 def _rising_report_summary(acc, reps, parsed):
     (
-        per_report, src_meas, src_hits, src_mfe_sum,
-        tot_measured, tot_hits, tot_mfe_n, tot_pending,
-        tot_mfe_sum, all_mfe_sum, all_mfe_n, today_mfe_sum,
-        today_mfe_n, all_tgt_sum, all_tgt_n, today_tgt_sum,
-        today_tgt_n, all_sim_sum, all_sim_n, today_sim_sum,
+        per_report,
+        src_meas,
+        src_hits,
+        src_mfe_sum,
+        tot_measured,
+        tot_hits,
+        tot_mfe_n,
+        tot_pending,
+        tot_mfe_sum,
+        all_mfe_sum,
+        all_mfe_n,
+        today_mfe_sum,
+        today_mfe_n,
+        all_tgt_sum,
+        all_tgt_n,
+        today_tgt_sum,
+        today_tgt_n,
+        all_sim_sum,
+        all_sim_n,
+        today_sim_sum,
         today_sim_n,
     ) = (
-        acc["per_report"], acc["src_meas"], acc["src_hits"], acc["src_mfe_sum"],
-        acc["tot_measured"], acc["tot_hits"], acc["tot_mfe_n"], acc["tot_pending"],
-        acc["tot_mfe_sum"], acc["all_mfe_sum"], acc["all_mfe_n"], acc["today_mfe_sum"],
-        acc["today_mfe_n"], acc["all_tgt_sum"], acc["all_tgt_n"], acc["today_tgt_sum"],
-        acc["today_tgt_n"], acc["all_sim_sum"], acc["all_sim_n"], acc["today_sim_sum"],
+        acc["per_report"],
+        acc["src_meas"],
+        acc["src_hits"],
+        acc["src_mfe_sum"],
+        acc["tot_measured"],
+        acc["tot_hits"],
+        acc["tot_mfe_n"],
+        acc["tot_pending"],
+        acc["tot_mfe_sum"],
+        acc["all_mfe_sum"],
+        acc["all_mfe_n"],
+        acc["today_mfe_sum"],
+        acc["today_mfe_n"],
+        acc["all_tgt_sum"],
+        acc["all_tgt_n"],
+        acc["today_tgt_sum"],
+        acc["today_tgt_n"],
+        acc["all_sim_sum"],
+        acc["all_sim_n"],
+        acc["today_sim_sum"],
         acc["today_sim_n"],
     )
     by_source = {
@@ -4973,9 +5344,9 @@ def _rising_report_summary(acc, reps, parsed):
     }
 
 
-async def daily_rising_reports_summary(request: Request = None, days: float = 7.0,
-                                       limit: int = 200, kind: str = "",
-                                       include_archived: bool = False):
+async def daily_rising_reports_summary(
+    request: Request = None, days: float = 7.0, limit: int = 200, kind: str = "", include_archived: bool = False
+):
     """Gönderilen HER liste raporunun başarısını ölç + genel özet döndür.
 
     Aşamalar: rapor çekme/pencereler -> ölçüm döngüsü -> özet sözlüğü.
@@ -4992,15 +5363,12 @@ async def daily_rising_reports_summary(request: Request = None, days: float = 7.
     EN YENİ liste (henüz sonraki gelmedi) 'BEKLİYOR' sayılır.
     Salt-okunur; admin kapısı yok.
     """
-    reps, parsed, next_at, newest_id, empty = await _rising_report_fetch(
-        days, limit, kind, include_archived)
+    reps, parsed, next_at, newest_id, empty = await _rising_report_fetch(days, limit, kind, include_archived)
     if empty is not None:
         return empty
     _px, now, _tz, _today_label = await _rising_report_context(parsed)
     acc = await _rising_report_measure(parsed, next_at, newest_id, _px, now, _tz, _today_label)
     return _rising_report_summary(acc, reps, parsed)
-
-
 
 
 @router.get("/api/daily-rising/last-report")
@@ -5014,8 +5382,7 @@ async def daily_rising_last_report(request: Request = None, kind: str = COMBINED
     """
     rep = await database.last_daily_rising_report(str(kind) or COMBINED_LIST_KIND)
     if not rep:
-        return {"ok": False, "reason": "no_report",
-                "detail": "Gönderilmiş liste raporu yok."}
+        return {"ok": False, "reason": "no_report", "detail": "Gönderilmiş liste raporu yok."}
     cands = rep.get("candidates") or []
     try:
         cands = json.loads(cands) if isinstance(cands, str) else list(cands)
@@ -5028,10 +5395,8 @@ async def daily_rising_last_report(request: Request = None, kind: str = COMBINED
     # REFERANS = zincirin başı (`anchor_price`): sembol arka arkaya listelerde
     # tekrar ediyorsa İLK bildirildiği fiyat; araya liste girip sembol düştüyse
     # zincir kopar ve anchor o listenin fiyatıdır. Yoksa `notify_price`/`price`.
-    base_cands = [{**c, "price": c.get("anchor_price") or c.get("notify_price") or c.get("price")}
-                  for c in cands]
-    rows = await database.evaluate_daily_rising_report(
-        base_cands, float(rep.get("sent_at") or 0), live_prices=_px)
+    base_cands = [{**c, "price": c.get("anchor_price") or c.get("notify_price") or c.get("price")} for c in cands]
+    rows = await database.evaluate_daily_rising_report(base_cands, float(rep.get("sent_at") or 0), live_prices=_px)
     chgs = [float(r["change_pct"]) for r in rows if r.get("change_pct") is not None]
     return {
         "ok": True,
@@ -5050,6 +5415,7 @@ async def daily_rising_send_slot_report(request: Request = None):
     Tek kanal 2026-10-11: /send-slot-report artık `_send_combined_list` çağırır;
     tüm radar stratejilerinin birleştiği TOP-N listeyi gruba atar."""
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     sent = await _send_combined_list(force=True)
     return {"ok": sent}
@@ -5062,6 +5428,7 @@ async def daily_rising_send_delta_report(request: Request = None):
     Tek kanal 2026-10-11: /send-delta-report artık `_send_combined_status`
     çağırır; son kombine listenin 3 adayının bildirim anına göre farkını atar."""
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     sent = await _send_combined_status(force=True)
     return {"ok": sent}
@@ -5077,11 +5444,11 @@ async def daily_rising_evaluate_last(request: Request = None, kind: str = COMBIN
     max) döner. Admin-only.
     """
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     rep = await database.last_daily_rising_report(str(kind) or COMBINED_LIST_KIND)
     if not rep:
-        return {"ok": False, "reason": "no_report",
-                "detail": "Bu türde gönderilmiş rapor yok."}
+        return {"ok": False, "reason": "no_report", "detail": "Bu türde gönderilmiş rapor yok."}
     cands = rep.get("candidates") or []
     try:
         cands = json.loads(cands) if isinstance(cands, str) else list(cands)
@@ -5094,10 +5461,8 @@ async def daily_rising_evaluate_last(request: Request = None, kind: str = COMBIN
     # REFERANS = zincirin başı (`anchor_price`): sembol arka arkaya listelerde
     # tekrar ediyorsa İLK bildirildiği fiyat; araya liste girip sembol düştüyse
     # zincir kopar ve anchor o listenin fiyatıdır. Yoksa `notify_price`/`price`.
-    base_cands = [{**c, "price": c.get("anchor_price") or c.get("notify_price") or c.get("price")}
-                  for c in cands]
-    rows = await database.evaluate_daily_rising_report(
-        base_cands, float(rep.get("sent_at") or 0), live_prices=_px)
+    base_cands = [{**c, "price": c.get("anchor_price") or c.get("notify_price") or c.get("price")} for c in cands]
+    rows = await database.evaluate_daily_rising_report(base_cands, float(rep.get("sent_at") or 0), live_prices=_px)
     mfes = [float(r["mfe_pct"]) for r in rows if r.get("mfe_pct") is not None]
     hits = [r for r in rows if r.get("hit_ceiling") is True]
     misses = [r for r in rows if r.get("hit_ceiling") is False]
@@ -5158,11 +5523,16 @@ def _state_sent_candidates(sent_rows: list, rep: dict, _px: dict) -> list[dict]:
             c_ = float(cur) if cur else None
         except (TypeError, ValueError):
             e = c_ = None
-        out.append(_state_candidate_row(
-            r, entry=e, current=c_,
-            change_pct=round((c_ / e - 1) * 100, 2) if (e and c_) else None,
-            created_at=r.get("notified_at") or rep.get("sent_at"), status="sent",
-        ))
+        out.append(
+            _state_candidate_row(
+                r,
+                entry=e,
+                current=c_,
+                change_pct=round((c_ / e - 1) * 100, 2) if (e and c_) else None,
+                created_at=r.get("notified_at") or rep.get("sent_at"),
+                status="sent",
+            )
+        )
     return out
 
 
@@ -5177,9 +5547,12 @@ async def _state_live_candidates(cfg: dict, top_n: int, generated_at: float) -> 
         cands = []
     return [
         _state_candidate_row(
-            r, entry=r.get("price"), current=r.get("price"),
+            r,
+            entry=r.get("price"),
+            current=r.get("price"),
             change_pct=0.0 if r.get("price") else None,
-            created_at=generated_at, status="live",
+            created_at=generated_at,
+            status="live",
         )
         for r in cands
     ]
@@ -5207,9 +5580,12 @@ async def daily_rising_state(request: Request = None):
     recent = await database.last_daily_rising_report(COMBINED_LIST_KIND)
     last_list_sent = float((recent or {}).get("sent_at") or 0)
     next_list_at = (last_list_sent + list_min * 60.0) if last_list_sent else None
-    schedule = {"list_min": list_min, "top_n": top_n,
-                "last_list_sent": last_list_sent or None,
-                "next_list_at": next_list_at}
+    schedule = {
+        "list_min": list_min,
+        "top_n": top_n,
+        "last_list_sent": last_list_sent or None,
+        "next_list_at": next_list_at,
+    }
     # 1) En son gönderilen kombine liste (bildirim anındaki fiyat = notify_price).
     rep = recent
     sent_rows = []
@@ -5224,15 +5600,25 @@ async def daily_rising_state(request: Request = None):
     if sent_rows:
         syms = [str(r.get("symbol") or "").upper() for r in sent_rows]
         _px = await _batch_prices(syms)
-        return {"paper_only": True, "generated_at": generated_at,
-                "source": "last_sent", "sent_at": rep.get("sent_at"),
-                "schedule": schedule, "stats": stats,
-                "candidates": _state_sent_candidates(sent_rows, rep, _px)}
+        return {
+            "paper_only": True,
+            "generated_at": generated_at,
+            "source": "last_sent",
+            "sent_at": rep.get("sent_at"),
+            "schedule": schedule,
+            "stats": stats,
+            "candidates": _state_sent_candidates(sent_rows, rep, _px),
+        }
     # 2) Gönderilmiş liste yok → anlık kombine tarama.
-    return {"paper_only": True, "generated_at": generated_at,
-            "source": "live_scan", "sent_at": None,
-            "schedule": schedule, "stats": stats,
-            "candidates": await _state_live_candidates(cfg, top_n, generated_at)}
+    return {
+        "paper_only": True,
+        "generated_at": generated_at,
+        "source": "live_scan",
+        "sent_at": None,
+        "schedule": schedule,
+        "stats": stats,
+        "candidates": await _state_live_candidates(cfg, top_n, generated_at),
+    }
 
 
 @router.get("/api/daily-rising/live")
@@ -5250,13 +5636,19 @@ async def daily_rising_live(request: Request = None):
             cur_f = float(cur) if cur else None
         except (TypeError, ValueError):
             entry_f = cur_f = None
-        live.append({
-            "symbol": sym, "created_at": r.get("created_at"),
-            "entry_price": entry_f, "current_price": cur_f,
-            "change_pct": round((cur_f / entry_f - 1) * 100, 2) if (entry_f and cur_f) else None,
-            "ceiling_pct": r.get("ceiling_pct"), "ceiling_price": r.get("ceiling_price"),
-            "mfe_pct": r.get("mfe_pct"), "status": r.get("status"),
-        })
+        live.append(
+            {
+                "symbol": sym,
+                "created_at": r.get("created_at"),
+                "entry_price": entry_f,
+                "current_price": cur_f,
+                "change_pct": round((cur_f / entry_f - 1) * 100, 2) if (entry_f and cur_f) else None,
+                "ceiling_pct": r.get("ceiling_pct"),
+                "ceiling_price": r.get("ceiling_price"),
+                "mfe_pct": r.get("mfe_pct"),
+                "status": r.get("status"),
+            }
+        )
     return {"paper_only": True, "generated_at": time.time(), "live": live}
 
 
@@ -5274,6 +5666,7 @@ async def _today_rising_rows(limit: int = 100) -> list[dict]:
     rows = await database.list_daily_rising(limit=limit, days=1.0)
     try:
         from zoneinfo import ZoneInfo
+
         _tz = ZoneInfo(config.DAILY_MOMENTUM_TZ)
     except Exception:
         _tz = None
@@ -5285,6 +5678,7 @@ async def _today_rising_rows(limit: int = 100) -> list[dict]:
             return dt.strftime("%Y-%m-%d")
         except (TypeError, ValueError, OSError):
             return ""
+
     return [r for r in rows if _local_day(r.get("created_at")) == today_key]
 
 
@@ -5296,15 +5690,17 @@ async def _today_scan_rows() -> list[dict]:
     """
     out: list[dict] = []
     for r in await _today_rising_rows(limit=100):
-        out.append({
-            "symbol": str(r.get("symbol") or "").upper(),
-            "price": r.get("price"),
-            "ceiling_pct": r.get("ceiling_pct"),
-            "potential_pct": r.get("potential_pct"),
-            "strategy": r.get("strategy"),
-            "velocity_score": r.get("velocity_score"),
-            "target_probability": touch_probability(r.get("ceiling_pct"), r.get("atr_pct")),
-        })
+        out.append(
+            {
+                "symbol": str(r.get("symbol") or "").upper(),
+                "price": r.get("price"),
+                "ceiling_pct": r.get("ceiling_pct"),
+                "potential_pct": r.get("potential_pct"),
+                "strategy": r.get("strategy"),
+                "velocity_score": r.get("velocity_score"),
+                "target_probability": touch_probability(r.get("ceiling_pct"), r.get("atr_pct")),
+            }
+        )
     return out
 
 
@@ -5341,29 +5737,36 @@ async def combined_paper_state(request: Request = None):
             net_try = round(gross - fees, 2)
             invested = entry * qty
             net_pct = round((net_try / invested) * 100, 2) if invested else None
-        live.append({
-            "id": t.get("id"), "symbol": sym, "entry_price": entry,
-            "current_price": cur, "quantity": t.get("quantity"),
-            "order_value_try": t.get("order_value_try"),
-            "tp_pct": t.get("tp_pct"), "take_profit": t.get("take_profit"),
-            "stop_loss": t.get("stop_loss"), "peak_price": t.get("peak_price"),
-            "trailing_activated": t.get("trailing_activated"),
-            "trailing_stop": t.get("trailing_stop"),
-            "potential_pct": t.get("potential_pct"),
-            "gross_pct": gross_pct,          # komisyonsuz (fiyat hareketi)
-            "net_try": net_try,              # komisyon düşülmüş TL
-            "net_pct": net_pct,              # komisyon düşülmüş %
-            "unrealized_pct": net_pct,       # geriye dönük uyumluluk
-            "entry_time": t.get("entry_time"),
-        })
-    return {"paper_only": True, "generated_at": time.time(),
-            "stats": stats, "open": live, "closed": closed}
+        live.append(
+            {
+                "id": t.get("id"),
+                "symbol": sym,
+                "entry_price": entry,
+                "current_price": cur,
+                "quantity": t.get("quantity"),
+                "order_value_try": t.get("order_value_try"),
+                "tp_pct": t.get("tp_pct"),
+                "take_profit": t.get("take_profit"),
+                "stop_loss": t.get("stop_loss"),
+                "peak_price": t.get("peak_price"),
+                "trailing_activated": t.get("trailing_activated"),
+                "trailing_stop": t.get("trailing_stop"),
+                "potential_pct": t.get("potential_pct"),
+                "gross_pct": gross_pct,  # komisyonsuz (fiyat hareketi)
+                "net_try": net_try,  # komisyon düşülmüş TL
+                "net_pct": net_pct,  # komisyon düşülmüş %
+                "unrealized_pct": net_pct,  # geriye dönük uyumluluk
+                "entry_time": t.get("entry_time"),
+            }
+        )
+    return {"paper_only": True, "generated_at": time.time(), "stats": stats, "open": live, "closed": closed}
 
 
 @router.post("/api/combined-paper/reset")
 async def combined_paper_reset(request: Request = None, balance: float | None = None):
     """Kombine paper portföyü sıfırla (tüm işlemler silinir, cüzdan başlangıca)."""
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     amount = await database.reset_combined_paper_portfolio(balance)
     return {"ok": True, "balance_try": amount}
@@ -5373,6 +5776,7 @@ async def combined_paper_reset(request: Request = None, balance: float | None = 
 async def combined_paper_close(trade_id: int, request: Request = None):
     """Açık kombine paper pozisyonunu anlık fiyattan elle kapat."""
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     trades = await database.list_combined_paper_trades(status="open", limit=500)
     tr = next((t for t in trades if int(t.get("id") or 0) == int(trade_id)), None)
@@ -5385,19 +5789,25 @@ async def combined_paper_close(trade_id: int, request: Request = None):
     closed = await database.close_combined_paper_trade(int(trade_id), price, time.time(), "manual_close")
     if not closed:
         raise HTTPException(status_code=409, detail="Kapanış başarısız")
-    return {"ok": True, "symbol": sym, "exit_price": price,
-            "pnl": round(float(closed.get("pnl") or 0), 2),
-            "pnl_pct": round(float(closed.get("pnl_pct") or 0), 2)}
+    return {
+        "ok": True,
+        "symbol": sym,
+        "exit_price": price,
+        "pnl": round(float(closed.get("pnl") or 0), 2),
+        "pnl_pct": round(float(closed.get("pnl_pct") or 0), 2),
+    }
 
 
 @router.get("/api/daily-rising/whatsapp-status")
 async def daily_rising_whatsapp_status(request: Request = None):
     """WhatsApp köprüsü durumu (bağlı mı, grup tanımlı mı) — admin-only."""
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     from app.config import config as _cfg
     from app.whatsapp_notify import whatsapp_enabled
     import urllib.request as _urlreq
+
     cfg = await combined_rising_settings()
     out = {
         "enabled": whatsapp_enabled(),
@@ -5418,10 +5828,14 @@ async def daily_rising_whatsapp_status(request: Request = None):
     if url:
         try:
             # Köprü /status ucunu artık anahtarla korur (denetim 2026-10-15).
-            _status_req = _urlreq.Request(f"{url}/status", headers={"X-Bridge-Key": str(getattr(_cfg, "WHATSAPP_BRIDGE_KEY", "") or "")})
+            _status_req = _urlreq.Request(
+                f"{url}/status", headers={"X-Bridge-Key": str(getattr(_cfg, "WHATSAPP_BRIDGE_KEY", "") or "")}
+            )
+
             def _get():
                 with _urlreq.urlopen(_status_req, timeout=5) as r:
                     return json.loads(r.read().decode("utf-8", errors="ignore"))
+
             st = await asyncio.to_thread(_get)
             out["connected"] = bool(st.get("connected"))
             out["bridge_group_configured"] = bool(st.get("group_configured"))
@@ -5439,9 +5853,21 @@ async def daily_rising_whatsapp_status(request: Request = None):
 # 130 günlük momentum adayı (80 sembol × 70 gün), hedef = r·ATR dokunuş oranı.
 # Kaynak: work/backtest_tf.py koşumu (2026-10-10). P(MFE >= r·ATR).
 _MFE_ATR_TABLE = [
-    (0.0, 100.0), (0.25, 99.2), (0.5, 95.4), (0.75, 93.8), (1.0, 92.3),
-    (1.25, 86.2), (1.5, 82.3), (2.0, 71.5), (2.5, 67.7), (3.0, 60.0),
-    (4.0, 50.8), (5.0, 41.5), (6.0, 35.4), (8.0, 22.0),(10.0, 12.0),
+    (0.0, 100.0),
+    (0.25, 99.2),
+    (0.5, 95.4),
+    (0.75, 93.8),
+    (1.0, 92.3),
+    (1.25, 86.2),
+    (1.5, 82.3),
+    (2.0, 71.5),
+    (2.5, 67.7),
+    (3.0, 60.0),
+    (4.0, 50.8),
+    (5.0, 41.5),
+    (6.0, 35.4),
+    (8.0, 22.0),
+    (10.0, 12.0),
 ]
 
 
@@ -5492,6 +5918,7 @@ async def _compute_potential(symbol: str, price: float) -> dict | None:
     None (veri yoksa — uydurma yok).
     """
     from app.binance_tr_public import klines as _kl
+
     try:
         d = await _kl(symbol, "1d", 40)
         if not d or price <= 0:
@@ -5534,10 +5961,12 @@ async def _compute_potential(symbol: str, price: float) -> dict | None:
         pot_pct = max(pot_pct, 2.0)
         lvls = sorted(set([round(ref, 8)] + levels))
         above_lvls = [lv for lv in lvls if lv > price][:3] or [round(ref, 8)]
-        return {"potential_price": round(ref, 8),
-                "potential_pct": round(pot_pct, 2),
-                "levels": above_lvls,
-                "basis": basis}
+        return {
+            "potential_price": round(ref, 8),
+            "potential_pct": round(pot_pct, 2),
+            "levels": above_lvls,
+            "basis": basis,
+        }
     except Exception:
         return None
 
@@ -5546,13 +5975,16 @@ async def _live_atr_pct(symbol: str) -> float | None:
     """Sembolün canlı 15m ATR%'si (kapanmış barlar). Hedef/tavan hesabı için."""
     from app.binance_tr_public import klines as _kl
     from app.technical_analysis import _atr as _atr14
+
     try:
         k = await _kl(symbol, "15m", 40)
         if k and int(k[-1][0]) + 900_000 > int(time.time() * 1000):
             k = k[:-1]
         if len(k) < 15:
             return None
-        h = [float(x[2]) for x in k]; l = [float(x[3]) for x in k]; c = [float(x[4]) for x in k]
+        h = [float(x[2]) for x in k]
+        l = [float(x[3]) for x in k]
+        c = [float(x[4]) for x in k]
         a = _atr14(h, l, c, 14)
         return (a / c[-1] * 100) if (a and c[-1]) else None
     except Exception:
@@ -5561,8 +5993,12 @@ async def _live_atr_pct(symbol: str) -> float | None:
 
 async def _daily_momentum_candidates(scan5: dict, scan15: dict) -> list[dict]:
     """Tarama sonucundan günlük momentum onaylı adayları süz (tekrarsız, skora göre)."""
-    pool = (list(scan5.get("candidates") or []) + list(scan5.get("watchlist") or [])
-            + list(scan15.get("candidates") or []) + list(scan15.get("watchlist") or []))
+    pool = (
+        list(scan5.get("candidates") or [])
+        + list(scan5.get("watchlist") or [])
+        + list(scan15.get("candidates") or [])
+        + list(scan15.get("watchlist") or [])
+    )
     by_sym: dict[str, dict] = {}
     for c in pool:
         sym = str(c.get("symbol") or "").upper()
@@ -5582,28 +6018,32 @@ async def _daily_momentum_candidates(scan5: dict, scan15: dict) -> list[dict]:
             px_f = None
         ceil_pct = c.get("ceiling_pct")
         pot = await _compute_potential(sym, px_f) if px_f else None
-        rows.append({
-            "symbol": sym, "price": px_f,
-            "target_pct": c.get("target_pct"),
-            "ceiling_pct": ceil_pct,
-            "ceiling_price": c.get("ceiling_price") or (
-                round(px_f * (1 + float(ceil_pct) / 100.0), 8) if (px_f and ceil_pct) else None),
-            "velocity_score": c.get("velocity_score"),
-            "panel_score": normalize_score(c.get("velocity_score", 0)),
-            "ret_8h_pct": c.get("ret_8h_pct"), "adx_14": c.get("adx_14"),
-            "slope_15m": c.get("slope_15m"), "atr_pct_15m": c.get("atr_pct_15m"),
-            "daily_momentum_reason": c.get("daily_momentum_reason"),
-            "horizon_minutes": c.get("horizon_minutes"),
-            "strategy": "daily_momentum",
-            # Hızlı kâr hedefi (scalping, ~%6 tavan).
-            "target_price": (
-                round(px_f * (1 + float(ceil_pct) / 100.0), 8) if (px_f and ceil_pct) else None),
-            "target_probability": touch_probability(ceil_pct, c.get("atr_pct_15m") or c.get("atr_pct")),
-            # POTANSİYEL üst sınır (fib/30g zirve — scalping tavanından bağımsız).
-            "potential_price": pot.get("potential_price") if pot else None,
-            "potential_pct": pot.get("potential_pct") if pot else None,
-            "potential_levels": pot.get("levels") if pot else None,
-        })
+        rows.append(
+            {
+                "symbol": sym,
+                "price": px_f,
+                "target_pct": c.get("target_pct"),
+                "ceiling_pct": ceil_pct,
+                "ceiling_price": c.get("ceiling_price")
+                or (round(px_f * (1 + float(ceil_pct) / 100.0), 8) if (px_f and ceil_pct) else None),
+                "velocity_score": c.get("velocity_score"),
+                "panel_score": normalize_score(c.get("velocity_score", 0)),
+                "ret_8h_pct": c.get("ret_8h_pct"),
+                "adx_14": c.get("adx_14"),
+                "slope_15m": c.get("slope_15m"),
+                "atr_pct_15m": c.get("atr_pct_15m"),
+                "daily_momentum_reason": c.get("daily_momentum_reason"),
+                "horizon_minutes": c.get("horizon_minutes"),
+                "strategy": "daily_momentum",
+                # Hızlı kâr hedefi (scalping, ~%6 tavan).
+                "target_price": (round(px_f * (1 + float(ceil_pct) / 100.0), 8) if (px_f and ceil_pct) else None),
+                "target_probability": touch_probability(ceil_pct, c.get("atr_pct_15m") or c.get("atr_pct")),
+                # POTANSİYEL üst sınır (fib/30g zirve — scalping tavanından bağımsız).
+                "potential_price": pot.get("potential_price") if pot else None,
+                "potential_pct": pot.get("potential_pct") if pot else None,
+                "potential_levels": pot.get("levels") if pot else None,
+            }
+        )
     return rows
 
 
@@ -5616,6 +6056,7 @@ async def _short_squeeze_candidates(tr_symbols: list[str]) -> list[dict]:
     """
     from app.derivatives_service import scan_short_squeeze
     from app.config import config as _cfg
+
     try:
         sq = await scan_short_squeeze(tr_symbols, top_n=20)
     except Exception as exc:
@@ -5630,6 +6071,7 @@ async def _short_squeeze_candidates(tr_symbols: list[str]) -> list[dict]:
             # fiyatına düş, o da yoksa REST spot fiyatı.
             try:
                 from app.binance_tr_public import ticker_price as _tp
+
                 r = await _tp([sym])
                 px = float(r[0]["price"]) if r else None
             except Exception:
@@ -5650,6 +6092,7 @@ async def _short_squeeze_candidates(tr_symbols: list[str]) -> list[dict]:
         if getattr(_cfg, "SQUEEZE_OI_CONFIRM_ENABLED", True):
             try:
                 from app.derivatives_service import squeeze_confirmation as _sq_confirm
+
                 _squeeze_confirm = await _sq_confirm(sym) or {}
                 _squeeze_mult = float(_squeeze_confirm.get("confirm_score_mult") or 1.0)
             except Exception as exc:
@@ -5670,29 +6113,32 @@ async def _short_squeeze_candidates(tr_symbols: list[str]) -> list[dict]:
         # kırpılır (0-100); ham alana `_raw_from_panel` ile yazılır — eskiden
         # 70 ham alana gidip quality'de ikinci kez log-normalize oluyordu (~42).
         _sq_panel = round(max(0.0, min(100.0, _sq_score)), 1)
-        rows.append({
-            "symbol": sym, "price": px_f,
-            "target_pct": ceil_pct,
-            "ceiling_pct": ceil_pct,
-            "ceiling_price": round(px_f * (1 + ceil_pct / 100.0), 8),
-            "velocity_score": _raw_from_panel(_sq_panel),
-            "panel_score": _sq_panel,
-            "squeeze_score": _sq_score,
-            "atr_pct_15m": round(atr_pct, 3),
-            "funding_rate_pct": s.get("funding_rate_pct"),
-            "funding_state": s.get("funding_state"),
-            "funding_trend": _squeeze_confirm.get("funding_trend"),
-            "oi_change_1h_pct": _squeeze_confirm.get("oi_change_1h_pct"),
-            "squeeze_confirmed": bool(_squeeze_confirm.get("squeeze_confirmed")),
-            "derivatives_bias": s.get("derivatives_bias"),
-            "short_squeeze_potential": bool(s.get("short_squeeze_potential")),
-            "strategy": "short_squeeze",
-            "target_price": round(px_f * (1 + ceil_pct / 100.0), 8),
-            "target_probability": touch_probability(ceil_pct, atr_pct),
-            "potential_price": pot.get("potential_price") if pot else None,
-            "potential_pct": pot.get("potential_pct") if pot else None,
-            "potential_levels": pot.get("levels") if pot else None,
-        })
+        rows.append(
+            {
+                "symbol": sym,
+                "price": px_f,
+                "target_pct": ceil_pct,
+                "ceiling_pct": ceil_pct,
+                "ceiling_price": round(px_f * (1 + ceil_pct / 100.0), 8),
+                "velocity_score": _raw_from_panel(_sq_panel),
+                "panel_score": _sq_panel,
+                "squeeze_score": _sq_score,
+                "atr_pct_15m": round(atr_pct, 3),
+                "funding_rate_pct": s.get("funding_rate_pct"),
+                "funding_state": s.get("funding_state"),
+                "funding_trend": _squeeze_confirm.get("funding_trend"),
+                "oi_change_1h_pct": _squeeze_confirm.get("oi_change_1h_pct"),
+                "squeeze_confirmed": bool(_squeeze_confirm.get("squeeze_confirmed")),
+                "derivatives_bias": s.get("derivatives_bias"),
+                "short_squeeze_potential": bool(s.get("short_squeeze_potential")),
+                "strategy": "short_squeeze",
+                "target_price": round(px_f * (1 + ceil_pct / 100.0), 8),
+                "target_probability": touch_probability(ceil_pct, atr_pct),
+                "potential_price": pot.get("potential_price") if pot else None,
+                "potential_pct": pot.get("potential_pct") if pot else None,
+                "potential_levels": pot.get("levels") if pot else None,
+            }
+        )
     return rows
 
 
@@ -5718,7 +6164,9 @@ def _merge_candidates(*groups: list[dict]) -> list[dict]:
                     if cur["strategy"] == "both" or cur_strat != new_strat:
                         merged["strategy"] = "both"
                     by_sym[sym] = merged
-    return enrich_candidates_with_ai_suite(sorted(by_sym.values(), key=lambda x: float(x.get("velocity_score") or 0), reverse=True))
+    return enrich_candidates_with_ai_suite(
+        sorted(by_sym.values(), key=lambda x: float(x.get("velocity_score") or 0), reverse=True)
+    )
 
 
 @router.post("/api/daily-rising/manual-scan")
@@ -5727,10 +6175,16 @@ async def daily_rising_manual_scan(request: Request = None):
     """Kimliği doğrulanmış kullanıcı için salt-veri birleşik piyasa taraması."""
     from app import security
     from app.api_common import rate_limit
-    user = security.request_user(
-        request.headers, request.cookies,
-        client_fingerprint=security.client_fingerprint(request),
-    ) if request else None
+
+    user = (
+        security.request_user(
+            request.headers,
+            request.cookies,
+            client_fingerprint=security.client_fingerprint(request),
+        )
+        if request
+        else None
+    )
     if not user:
         raise HTTPException(status_code=401, detail="Kimlik doğrulama gerekli")
     username = str(user.get("username") or "").strip().lower()
@@ -5750,22 +6204,35 @@ async def daily_rising_manual_scan(request: Request = None):
         raise HTTPException(status_code=502, detail="Piyasa taraması tamamlanamadı") from exc
     completed_at = time.time()
     _unified_scan_cache.update(generated_at=completed_at, candidates=candidates)
-    saved_id = await database.save_unified_scan_run({
-        "scan_id": scan_id, "username": username,
-        "started_at": started_at, "completed_at": completed_at,
-        "source": "manual", "algorithm_version": "combined-v1",
-        "candidate_count": len(candidates), "candidates": candidates,
-    })
+    saved_id = await database.save_unified_scan_run(
+        {
+            "scan_id": scan_id,
+            "username": username,
+            "started_at": started_at,
+            "completed_at": completed_at,
+            "source": "manual",
+            "algorithm_version": "combined-v1",
+            "candidate_count": len(candidates),
+            "candidates": candidates,
+        }
+    )
     if saved_id is None:
         raise HTTPException(status_code=503, detail="Tarama tamamlandı ancak geçmişe kaydedilemedi")
     return {
-        "ok": True, "paper_only": True,
-        "side_effects": {"scan_history_persisted": True, "notifications_sent": False,
-                        "paper_positions_opened": False, "real_orders_submitted": False},
-        "scan_id": scan_id, "started_at": started_at,
+        "ok": True,
+        "paper_only": True,
+        "side_effects": {
+            "scan_history_persisted": True,
+            "notifications_sent": False,
+            "paper_positions_opened": False,
+            "real_orders_submitted": False,
+        },
+        "scan_id": scan_id,
+        "started_at": started_at,
         "completed_at": completed_at,
         "algorithm_version": "combined-v1",
-        "count": len(candidates), "candidates": candidates,
+        "count": len(candidates),
+        "candidates": candidates,
     }
 
 
@@ -5773,8 +6240,10 @@ async def daily_rising_manual_scan(request: Request = None):
 async def unified_scan_latest(request: Request):
     """Oturum sahibinin en son public-data birleşik tarama anlık görüntüsünü döndür."""
     from app import security
+
     user = security.request_user(
-        request.headers, request.cookies,
+        request.headers,
+        request.cookies,
         client_fingerprint=security.client_fingerprint(request),
     )
     if not user:
@@ -5791,17 +6260,25 @@ async def unified_scan_latest(request: Request):
                 _unified_scan_cache.update(generated_at=generated_at, candidates=candidates)
             else:
                 candidates = _unified_scan_cache.get("candidates") or []
-    return {"run": {"scan_id": None, "generated_at": generated_at,
-                     "algorithm_version": "combined-v1", "candidates": candidates,
-                     "count": len(candidates)}}
+    return {
+        "run": {
+            "scan_id": None,
+            "generated_at": generated_at,
+            "algorithm_version": "combined-v1",
+            "candidates": candidates,
+            "count": len(candidates),
+        }
+    }
 
 
 @router.get("/api/unified-scan/history")
 async def unified_scan_history(request: Request, limit: int = 30):
     """Oturum sahibinin kendi birleşik tarama geçmişini döndür."""
     from app import security
+
     user = security.request_user(
-        request.headers, request.cookies,
+        request.headers,
+        request.cookies,
         client_fingerprint=security.client_fingerprint(request),
     )
     if not user:
@@ -5820,6 +6297,7 @@ async def unified_scan_outcome_stats(days: int = 14):
     bazında `by_source` kırılımı.
     """
     from app import unified_outcomes
+
     try:
         clean_days = max(1, min(90, int(days)))
     except (TypeError, ValueError):
@@ -5831,8 +6309,10 @@ async def unified_scan_outcome_stats(days: int = 14):
 @router.get("/api/user/favorites")
 async def get_user_favorites(request: Request):
     from app import security
+
     user = security.request_user(
-        request.headers, request.cookies,
+        request.headers,
+        request.cookies,
         client_fingerprint=security.client_fingerprint(request),
     )
     if not user:
@@ -5844,8 +6324,10 @@ async def get_user_favorites(request: Request):
 @router.put("/api/user/favorites")
 async def update_user_favorites(payload: dict, request: Request):
     from app import security
+
     user = security.request_user(
-        request.headers, request.cookies,
+        request.headers,
+        request.cookies,
         client_fingerprint=security.client_fingerprint(request),
     )
     if not user:
@@ -5877,6 +6359,7 @@ async def daily_rising_watchlist_get(request: Request = None):
     from app.binance_tr_public import klines as _kl
     from app.technical_analysis import _atr as _atr14
     from app import master_surge as _ms
+
     user = security.request_user(request.headers, request.cookies) if request else None
     if not user:
         raise HTTPException(status_code=401, detail="Kimlik doğrulama gerekli")
@@ -5902,7 +6385,9 @@ async def daily_rising_watchlist_get(request: Request = None):
             if k15 and int(k15[-1][0]) + 900_000 > now_ms:
                 k15 = k15[:-1]
             if len(k15) >= 15:
-                hh = [float(x[2]) for x in k15]; ll = [float(x[3]) for x in k15]; cc = [float(x[4]) for x in k15]
+                hh = [float(x[2]) for x in k15]
+                ll = [float(x[3]) for x in k15]
+                cc = [float(x[4]) for x in k15]
                 a = _atr14(hh, ll, cc, 14)
                 if a and cc[-1]:
                     atr_pct = a / cc[-1] * 100
@@ -5917,35 +6402,57 @@ async def daily_rising_watchlist_get(request: Request = None):
                 ceil_pct = None
         base_for_price = c_ or e
         target_price = r.get("ceiling_price") or (
-            round(base_for_price * (1 + float(ceil_pct) / 100.0), 8) if (base_for_price and ceil_pct) else None)
+            round(base_for_price * (1 + float(ceil_pct) / 100.0), 8) if (base_for_price and ceil_pct) else None
+        )
         # CANLI MFE: döngü 60 sn'de bir güncelliyor; kullanıcı hemen görebilsin diye
         # kayıtlı MFE ile entry→anlık-fiyat değişiminin MAKSİMUMU gösterilir.
         stored_mfe = r.get("mfe_pct")
         live_mfe = round((c_ / e - 1) * 100, 2) if (e and c_) else None
         try:
-            mfe_display = max(v for v in (float(stored_mfe) if stored_mfe is not None else None,
-                                          live_mfe) if v is not None)
+            mfe_display = max(
+                v for v in (float(stored_mfe) if stored_mfe is not None else None, live_mfe) if v is not None
+            )
         except (TypeError, ValueError):
             mfe_display = stored_mfe if stored_mfe is not None else live_mfe
         hit_ceiling = r.get("hit_ceiling")
         if ceil_pct is not None and mfe_display is not None:
             hit_ceiling = bool(mfe_display >= float(ceil_pct))
-        out.append({**{k: r.get(k) for k in
-                       ("symbol", "added_at", "entry_price", "ceiling_pct", "ceiling_price",
-                        "ret_8h", "adx", "slope", "atr_pct", "velocity_score", "source", "note",
-                        "strategy", "potential_pct",
-                        "outcome_status", "peak_at", "evaluated_at")},
-                    "current_price": c_,
-                    "change_pct": round((c_ / e - 1) * 100, 2) if (e and c_) else None,
-                    "ceiling_pct": ceil_pct,
-                    "target_price": target_price,
-                    "target_probability": touch_probability(ceil_pct, atr_pct),
-                    "atr_pct_live": round(atr_pct, 2) if atr_pct else None,
-                    "mfe_pct": round(mfe_display, 2) if mfe_display is not None else None,
-                    "mae_pct": r.get("mae_pct"),
-                    "hit_ceiling": hit_ceiling})
-    return {"paper_only": True, "generated_at": time.time(), "username": uname,
-            "stats": stats, "watchlist": out}
+        out.append(
+            {
+                **{
+                    k: r.get(k)
+                    for k in (
+                        "symbol",
+                        "added_at",
+                        "entry_price",
+                        "ceiling_pct",
+                        "ceiling_price",
+                        "ret_8h",
+                        "adx",
+                        "slope",
+                        "atr_pct",
+                        "velocity_score",
+                        "source",
+                        "note",
+                        "strategy",
+                        "potential_pct",
+                        "outcome_status",
+                        "peak_at",
+                        "evaluated_at",
+                    )
+                },
+                "current_price": c_,
+                "change_pct": round((c_ / e - 1) * 100, 2) if (e and c_) else None,
+                "ceiling_pct": ceil_pct,
+                "target_price": target_price,
+                "target_probability": touch_probability(ceil_pct, atr_pct),
+                "atr_pct_live": round(atr_pct, 2) if atr_pct else None,
+                "mfe_pct": round(mfe_display, 2) if mfe_display is not None else None,
+                "mae_pct": r.get("mae_pct"),
+                "hit_ceiling": hit_ceiling,
+            }
+        )
+    return {"paper_only": True, "generated_at": time.time(), "username": uname, "stats": stats, "watchlist": out}
 
 
 @router.post("/api/daily-rising/watchlist")
@@ -5955,6 +6462,7 @@ async def daily_rising_watchlist_add(payload: dict, request: Request = None):
     body: {symbol: "OGNTRY"} veya {items: [ {symbol, entry_price, ceiling_pct, ...}, ... ]}
     """
     from app import security
+
     user = security.request_user(request.headers, request.cookies) if request else None
     if not user:
         raise HTTPException(status_code=401, detail="Kimlik doğrulama gerekli")
@@ -5985,25 +6493,31 @@ async def daily_rising_watchlist_add(payload: dict, request: Request = None):
             if ceil_pct is None and a:
                 try:
                     from app import master_surge as _ms
+
                     _t = _ms.calculate_adaptive_targets(70.0, atr_pct=a, base_target_pct=3.0)
                     ceil_pct = round(max(float(_t.get("tp2_runner_pct") or 0), a * 3.0), 2)
                 except Exception:
                     ceil_pct = None
-        rid = await database.add_to_user_daily_watchlist(user.get("username"), {
-            "symbol": sym, "added_at": now, "entry_price": px_f,
-            "ceiling_pct": ceil_pct,
-            "ceiling_price": it.get("ceiling_price") or (
-                round(px_f * (1 + float(ceil_pct) / 100.0), 8)
-                if (px_f and ceil_pct) else None),
-            "ret_8h": it.get("ret_8h_pct") or it.get("ret_8h"),
-            "adx": it.get("adx_14") or it.get("adx"),
-            "slope": it.get("slope_15m") or it.get("slope"),
-            "atr_pct": atr_pct_it,
-            "velocity_score": it.get("velocity_score"),
-            "strategy": it.get("strategy"),
-            "potential_pct": it.get("potential_pct"),
-            "source": "manual_scan", "note": it.get("note"),
-        })
+        rid = await database.add_to_user_daily_watchlist(
+            user.get("username"),
+            {
+                "symbol": sym,
+                "added_at": now,
+                "entry_price": px_f,
+                "ceiling_pct": ceil_pct,
+                "ceiling_price": it.get("ceiling_price")
+                or (round(px_f * (1 + float(ceil_pct) / 100.0), 8) if (px_f and ceil_pct) else None),
+                "ret_8h": it.get("ret_8h_pct") or it.get("ret_8h"),
+                "adx": it.get("adx_14") or it.get("adx"),
+                "slope": it.get("slope_15m") or it.get("slope"),
+                "atr_pct": atr_pct_it,
+                "velocity_score": it.get("velocity_score"),
+                "strategy": it.get("strategy"),
+                "potential_pct": it.get("potential_pct"),
+                "source": "manual_scan",
+                "note": it.get("note"),
+            },
+        )
         if rid:
             added.append(sym)
     return {"ok": True, "username": user.get("username"), "added": added, "count": len(added)}
@@ -6013,6 +6527,7 @@ async def daily_rising_watchlist_add(payload: dict, request: Request = None):
 async def daily_rising_watchlist_remove(symbol: str, request: Request = None):
     """Sembolü kullanıcının takip listesinden çıkar."""
     from app import security
+
     user = security.request_user(request.headers, request.cookies) if request else None
     if not user:
         raise HTTPException(status_code=401, detail="Kimlik doğrulama gerekli")
@@ -6172,12 +6687,16 @@ async def _scan_detect(watch_symbols: list) -> dict:
     try:
         # Ufuklar: 5/15 + (bayrak açıksa) 30/60. `_active_horizons` tek kaynak.
         from app.routers.velocity import _active_horizons as _act_h
+
         scans: dict[int, dict] = {}
         for _h in _act_h():
             try:
                 scans[_h] = await detect_velocity_candidates(
-                    {"limit": 10, "audit": True}, horizon_minutes=_h,
-                    extra_symbols=watch_symbols, kline_cache=_kline_cache)
+                    {"limit": 10, "audit": True},
+                    horizon_minutes=_h,
+                    extra_symbols=watch_symbols,
+                    kline_cache=_kline_cache,
+                )
             except Exception:
                 # Ek ufuk (30/60) patlarsa turu DÜŞÜRME — 5/15 korunur.
                 if _h in (5, 15):
@@ -6203,22 +6722,24 @@ def _scan_warm_pool(scans: dict) -> list[dict]:
     # (None kalabilir). Detect çağrısı patlamadıysa her tur tazelenir.
     merged_warm: list[dict] = []
     for _profile_tag, _scan in ((f"{h}m", s) for h, s in scans.items()):
-        for _w in (_scan.get("warm") or []):
+        for _w in _scan.get("warm") or []:
             if not isinstance(_w, dict):
                 continue
-            merged_warm.append({
-                "symbol": _w.get("symbol"),
-                "velocity_score": _w.get("velocity_score"),
-                "warm_reason": _w.get("warm_reason"),
-                "warm_proximity": _w.get("warm_proximity"),
-                "price": _w.get("price"),
-                "change_24h": _w.get("change_24h"),
-                "atr_pct": _w.get("atr_pct"),
-                "target_pct": _w.get("target_pct"),
-                "horizon_minutes": _w.get("horizon_minutes"),
-                "profile": _profile_tag,
-                "detected_at": time.time(),
-            })
+            merged_warm.append(
+                {
+                    "symbol": _w.get("symbol"),
+                    "velocity_score": _w.get("velocity_score"),
+                    "warm_reason": _w.get("warm_reason"),
+                    "warm_proximity": _w.get("warm_proximity"),
+                    "price": _w.get("price"),
+                    "change_24h": _w.get("change_24h"),
+                    "atr_pct": _w.get("atr_pct"),
+                    "target_pct": _w.get("target_pct"),
+                    "horizon_minutes": _w.get("horizon_minutes"),
+                    "profile": _profile_tag,
+                    "detected_at": time.time(),
+                }
+            )
     merged_warm.sort(key=lambda w: _num(w.get("warm_proximity"), 0.0) or 0.0, reverse=True)
     # MACD MTF konfluans rozeti (cache okuması — senkron, bloklamaz). Hesap
     # fire-and-forget tazelemeyle doldurulur; kayıt yoksa None kalır.
@@ -6233,8 +6754,10 @@ def _scan_schedule_macd_refresh(warm_rows: list[dict]) -> None:
     _macd_mtf_symbols: list[str] = [str(_w.get("symbol") or "") for _w in warm_rows]
     try:
         from app.early_discovery import top_candidates as _top_candidates
-        _macd_mtf_symbols += [str(_r.get("symbol") or "")
-                              for _r in (_top_candidates(config.DISCOVERY_PULSE_LIMIT) or [])]
+
+        _macd_mtf_symbols += [
+            str(_r.get("symbol") or "") for _r in (_top_candidates(config.DISCOVERY_PULSE_LIMIT) or [])
+        ]
     except Exception:
         pass
     if _macd_mtf_symbols:
@@ -6259,22 +6782,29 @@ async def _scan_merge(scans: dict, watch_symbols: list, now: float):
     # Profil haritası: sembol -> {ufuk: satır} (aday + izleme havuzu, tüm ufuklar)
     profiles_by_symbol: dict[str, dict[int, dict]] = {}
     for _h in scans:
-        for row in (candidates_by_h.get(_h, []) + watchlist_by_h.get(_h, [])):
+        for row in candidates_by_h.get(_h, []) + watchlist_by_h.get(_h, []):
             profiles_by_symbol.setdefault(str(row.get("symbol") or "").upper(), {})[_h] = row
 
     def _with_profiles(row: dict) -> dict:
         sym = str(row.get("symbol") or "").upper()
         profs = profiles_by_symbol.get(sym) or {}
         row["profiles"] = {
-            str(h): {"horizon_minutes": h,
-                     "target_pct": r.get("target_pct"),
-                     "velocity_score": r.get("velocity_score"),
-                     "upside_rank": round(upside_rank_score(r, touch_rates), 2),
-                     "passes": bool(r.get("passes")),
-                     "block_reason": r.get("block_reason"),
-                     "rsi": r.get("rsi"), "mfi": r.get("mfi"), "atr_pct": r.get("atr_pct"),
-                     "m5_pattern_ok": r.get("m5_pattern_ok"), "leading_ok": r.get("leading_ok"), "volume_ratio": r.get("volume_ratio"),
-                     "kdj": r.get("kdj"), "kdj_dip_buy": r.get("kdj_dip_buy")}
+            str(h): {
+                "horizon_minutes": h,
+                "target_pct": r.get("target_pct"),
+                "velocity_score": r.get("velocity_score"),
+                "upside_rank": round(upside_rank_score(r, touch_rates), 2),
+                "passes": bool(r.get("passes")),
+                "block_reason": r.get("block_reason"),
+                "rsi": r.get("rsi"),
+                "mfi": r.get("mfi"),
+                "atr_pct": r.get("atr_pct"),
+                "m5_pattern_ok": r.get("m5_pattern_ok"),
+                "leading_ok": r.get("leading_ok"),
+                "volume_ratio": r.get("volume_ratio"),
+                "kdj": r.get("kdj"),
+                "kdj_dip_buy": r.get("kdj_dip_buy"),
+            }
             for h, r in profs.items()
         }
         row["upside_rank"] = round(upside_rank_score(row, touch_rates), 2)
@@ -6328,9 +6858,15 @@ async def _scan_merge(scans: dict, watch_symbols: list, now: float):
     return filtered_candidates, all_watchlist, open_symbols, touch_rates
 
 
-async def _scan_build_lists(filtered_candidates: dict, all_watchlist: dict, open_symbols: set,
-                            settings: dict, effective_min_raw_score: float, effective_min_score: float,
-                            now: float):
+async def _scan_build_lists(
+    filtered_candidates: dict,
+    all_watchlist: dict,
+    open_symbols: set,
+    settings: dict,
+    effective_min_raw_score: float,
+    effective_min_score: float,
+    now: float,
+):
     """Eşik filtresi + birleşik sinyal füzyonu. Döner: (candidates_list, watchlist_list)."""
     # TEK EŞİK (2026-09-26, #8): aday kapısı panel eşiğinin TERS haritasıyla
     # türetilen HAM eşiktir (`_effective_min_raw_score` = `_raw_from_panel(
@@ -6341,9 +6877,14 @@ async def _scan_build_lists(filtered_candidates: dict, all_watchlist: dict, open
     # Admin eşiği altındaki adaylar listede GÖSTERİLMEZ (2026-09-04 kullanıcı
     # kararı; RISK_OFF çarpanı kaldırıldı). _notify aynı eşiği uygular.
     candidates_list = sorted(
-        (c for c in filtered_candidates.values()
-         if (_num(c.get("velocity_score", 0), 0.0) or 0.0) >= effective_min_raw_score),
-        key=lambda x: x.get("upside_rank", 0), reverse=True)
+        (
+            c
+            for c in filtered_candidates.values()
+            if (_num(c.get("velocity_score", 0), 0.0) or 0.0) >= effective_min_raw_score
+        ),
+        key=lambda x: x.get("upside_rank", 0),
+        reverse=True,
+    )
     watchlist_list = sorted(all_watchlist.values(), key=lambda x: x.get("upside_rank", 0), reverse=True)
 
     # BİRLEŞİK SİNYAL MOTORU (2026-09-17): adaylar MACD jump/erken/yükseliş
@@ -6359,35 +6900,57 @@ async def _scan_build_lists(filtered_candidates: dict, all_watchlist: dict, open
     if fusion_only:
         # Açık pozisyonlu semboller füzyon-tek yoldan da bildirim ALMAZ
         # (radar yolundaki `filtered_candidates` kuralıyla aynı).
-        fusion_only = [c for c in fusion_only
-                       if str(c.get("symbol") or "").upper() not in open_symbols
-                       and float(c.get("unified_score") or 0) >= effective_min_score]
+        fusion_only = [
+            c
+            for c in fusion_only
+            if str(c.get("symbol") or "").upper() not in open_symbols
+            and float(c.get("unified_score") or 0) >= effective_min_score
+        ]
         candidates_list = candidates_list + fusion_only
-        candidates_list.sort(key=lambda x: (float(x.get("unified_score") or 0),
-                                            x.get("upside_rank", 0)), reverse=True)
+        candidates_list.sort(key=lambda x: (float(x.get("unified_score") or 0), x.get("upside_rank", 0)), reverse=True)
         # Füzyon-tek adaylar journal'a da yazılır: MFE ölçümü (kapanmış M1
         # mumlarla) ve Raporlar sayfası eşleşmesi (±60 sn + hedef) radar
         # adaylarıyla AYNI mekanizmadan geçer — aksi halde bu bildirimler
         # sonsuza dek BEKLİYOR görünürdü ve birleşik motorun başarısı
         # TAKİP EDİLEMEZDİ. `passes=False` → velocity replay akışını kirletmez.
         try:
-            await database.save_velocity_candidates([{
-                "candidate_id": c["candidate_id"],
-                "created_at": float(c.get("detected_at") or now),
-                "symbol": c["symbol"], "price": float(c.get("price") or 0),
-                "target_pct": float(c.get("target_pct") or 2.0),
-                "atr_pct": 0.0, "volume_ratio": 0.0, "ret3_pct": 0.0,
-                "velocity_score": 0.0, "passes": False, "rank": None,
-            } for c in fusion_only if c.get("price") and c.get("candidate_id")])
+            await database.save_velocity_candidates(
+                [
+                    {
+                        "candidate_id": c["candidate_id"],
+                        "created_at": float(c.get("detected_at") or now),
+                        "symbol": c["symbol"],
+                        "price": float(c.get("price") or 0),
+                        "target_pct": float(c.get("target_pct") or 2.0),
+                        "atr_pct": 0.0,
+                        "volume_ratio": 0.0,
+                        "ret3_pct": 0.0,
+                        "velocity_score": 0.0,
+                        "passes": False,
+                        "rank": None,
+                    }
+                    for c in fusion_only
+                    if c.get("price") and c.get("candidate_id")
+                ]
+            )
         except Exception as exc:
             logger.debug("unified journal kaydı: %s", exc)
     return candidates_list, watchlist_list
 
 
-async def _scan_finalize(scans: dict, candidates_list: list, watchlist_list: list,
-                         filtered_candidates: dict, open_symbols: set, settings: dict,
-                         risk_off, risk_off_unknown, effective_min_score: float,
-                         effective_min_raw_score: float, now: float) -> dict:
+async def _scan_finalize(
+    scans: dict,
+    candidates_list: list,
+    watchlist_list: list,
+    filtered_candidates: dict,
+    open_symbols: set,
+    settings: dict,
+    risk_off,
+    risk_off_unknown,
+    effective_min_score: float,
+    effective_min_raw_score: float,
+    now: float,
+) -> dict:
     """Bildirim üretimi + radar tarama günlüğü + state yazımı."""
     # Bu turdaki aday kümesi: eşik altında kalan sembollerin debounce sayacı sıfırlanır
     current_candidate_syms = set(filtered_candidates)
@@ -6405,15 +6968,29 @@ async def _scan_finalize(scans: dict, candidates_list: list, watchlist_list: lis
     # 2026-10-18: admin Radar tarama günlüğü (bellek içi; yalnız gözlem — karar/bildirim yolunu etkilemez, hata yutulur).
     try:
         from app import radar_scan_log
-        radar_scan_log.record(radar_scan_log.build_entry(
-            scan_no=int(_monitoring_state["scan_count"]) + 1, scan_at=now, scans=scans, candidates=candidates_list,
-            watchlist=watchlist_list, notified_symbols=[n.get("symbol") for n in (new_notifications or []) if isinstance(n, dict)],
-            open_symbols=open_symbols, gate=gate_candidate, panel=normalize_score,
-            min_panel_score=effective_min_score, min_raw_score=effective_min_raw_score,
-            risk_off=risk_off, risk_off_unknown=risk_off_unknown,
-            skip_reasons=dict(_monitoring_state.get("_notify_skip") or {}),
-            notify_context={**(_monitoring_state.get("_notify_context") or {}),
-                            "heartbeat_note": _monitoring_state.get("_heartbeat_note")}))
+
+        radar_scan_log.record(
+            radar_scan_log.build_entry(
+                scan_no=int(_monitoring_state["scan_count"]) + 1,
+                scan_at=now,
+                scans=scans,
+                candidates=candidates_list,
+                watchlist=watchlist_list,
+                notified_symbols=[n.get("symbol") for n in (new_notifications or []) if isinstance(n, dict)],
+                open_symbols=open_symbols,
+                gate=gate_candidate,
+                panel=normalize_score,
+                min_panel_score=effective_min_score,
+                min_raw_score=effective_min_raw_score,
+                risk_off=risk_off,
+                risk_off_unknown=risk_off_unknown,
+                skip_reasons=dict(_monitoring_state.get("_notify_skip") or {}),
+                notify_context={
+                    **(_monitoring_state.get("_notify_context") or {}),
+                    "heartbeat_note": _monitoring_state.get("_heartbeat_note"),
+                },
+            )
+        )
     except Exception as exc:  # noqa: BLE001
         logger.debug("radar tarama günlüğü yazılamadı: %s", exc)
 
@@ -6473,13 +7050,24 @@ async def _run_scan() -> dict:
 
     # 4) Eşik filtresi + birleşik sinyal füzyonu
     candidates_list, watchlist_list = await _scan_build_lists(
-        filtered_candidates, all_watchlist, open_symbols, settings,
-        effective_min_raw_score, effective_min_score, now)
+        filtered_candidates, all_watchlist, open_symbols, settings, effective_min_raw_score, effective_min_score, now
+    )
 
     # 5) Bildirim + günlük + state
     return await _scan_finalize(
-        scans, candidates_list, watchlist_list, filtered_candidates, open_symbols, settings,
-        risk_off, risk_off_unknown, effective_min_score, effective_min_raw_score, now)
+        scans,
+        candidates_list,
+        watchlist_list,
+        filtered_candidates,
+        open_symbols,
+        settings,
+        risk_off,
+        risk_off_unknown,
+        effective_min_score,
+        effective_min_raw_score,
+        now,
+    )
+
 
 def _loop_is_active() -> bool:
     """Tarama döngüsü GERÇEKTEN canlı mı? (M1/P1 — R4-02)
@@ -6538,6 +7126,7 @@ async def monitoring_scan_trigger(request: Request):
     aşımında 429 döner.
     """
     from app.api_common import require_admin as _require_admin, rate_limit
+
     _require_admin(request)
     if not rate_limit("monitoring_scan", rate_per_sec=1 / 20.0, burst=2):
         raise HTTPException(status_code=429, detail="Çok sık tarama — lütfen bekleyin")
@@ -6584,11 +7173,16 @@ async def monitoring_scan_trigger(request: Request):
         raise
     except Exception as exc:
         logger.exception("Monitoring scan failed: %s", exc)
-        return {"paper_only": True, "cached": False,
-                "data_ready": bool(_monitoring_state.get("last_scan_at")),
-                "system_startup": _monitoring_state.get("last_scan_at") is None,
-                "loop_active": _loop_is_active(),
-                "error": str(exc), "candidates": [], "watchlist": []}
+        return {
+            "paper_only": True,
+            "cached": False,
+            "data_ready": bool(_monitoring_state.get("last_scan_at")),
+            "system_startup": _monitoring_state.get("last_scan_at") is None,
+            "loop_active": _loop_is_active(),
+            "error": str(exc),
+            "candidates": [],
+            "watchlist": [],
+        }
 
 
 def _discovery_pulse() -> list[dict]:
@@ -6604,6 +7198,7 @@ def _discovery_pulse() -> list[dict]:
         # Fonksiyon içi import: import döngüsü riski (early_discovery → config,
         # monitoring → çok modül) ve keşif modülünün opsiyonelliği.
         from app.early_discovery import top_candidates
+
         rows = top_candidates(config.DISCOVERY_PULSE_LIMIT)
     except Exception as exc:
         logger.warning("discovery pulse okunamadı: %s", exc)
@@ -6613,18 +7208,20 @@ def _discovery_pulse() -> list[dict]:
         if not isinstance(row, dict):
             continue
         # Frontend sözleşmesi — alan adları BİREBİR:
-        pulse.append({
-            "symbol": row.get("symbol"),
-            "price": row.get("price"),
-            "return_1m_pct": row.get("return_1m_pct"),
-            "return_20s_pct": row.get("return_20s_pct"),
-            "volume_burst": row.get("volume_burst"),
-            "sample_age_sec": row.get("sample_age_sec"),
-            # MACD MTF konfluans rozeti (yalnız önbellek okuması — hesap scan
-            # turundaki fire-and-forget görevde; kayıt yoksa None kalır).
-            "macd_mtf": macd_mtf.cached_compact(row.get("symbol")),
-            "detected_at": time.time(),
-        })
+        pulse.append(
+            {
+                "symbol": row.get("symbol"),
+                "price": row.get("price"),
+                "return_1m_pct": row.get("return_1m_pct"),
+                "return_20s_pct": row.get("return_20s_pct"),
+                "volume_burst": row.get("volume_burst"),
+                "sample_age_sec": row.get("sample_age_sec"),
+                # MACD MTF konfluans rozeti (yalnız önbellek okuması — hesap scan
+                # turundaki fire-and-forget görevde; kayıt yoksa None kalır).
+                "macd_mtf": macd_mtf.cached_compact(row.get("symbol")),
+                "detected_at": time.time(),
+            }
+        )
     return pulse
 
 
@@ -6648,6 +7245,7 @@ async def _maybe_run_fast_scan() -> bool:
         return False
     try:
         from app.early_discovery import top_candidates  # import döngüsü riski
+
         rows = top_candidates(config.DISCOVERY_PULSE_LIMIT)
     except Exception as exc:
         logger.warning("fast scan keşif okuması: %s", exc)
@@ -6683,12 +7281,14 @@ async def _maybe_run_fast_scan() -> bool:
     _fast_scan["running"] = True
     _fast_scan["last_started"] = now_mono
     _fast_scan["symbol_last"][trigger_sym] = now_mono
-    stale = [s for s, ts in _fast_scan["symbol_last"].items()
-             if now_mono - float(ts) >= max(cooldown, 3600.0)]
+    stale = [s for s, ts in _fast_scan["symbol_last"].items() if now_mono - float(ts) >= max(cooldown, 3600.0)]
     for s in stale:
         _fast_scan["symbol_last"].pop(s, None)
-    print(f"[Monitoring] hızlı tarama tetiklendi | sembol={trigger_sym} "
-          f"ret20s={trigger_ret20:.2f} burst={trigger_burst:.2f}", flush=True)
+    print(
+        f"[Monitoring] hızlı tarama tetiklendi | sembol={trigger_sym} "
+        f"ret20s={trigger_ret20:.2f} burst={trigger_burst:.2f}",
+        flush=True,
+    )
     try:
         # PERFORMANS (2026-09-26): `_run_scan` artık state kilidi TUTMADAN koşar
         # (POST /scan ile aynı gerekçe — GET /state tarama süresince bloklanmasın).
@@ -6804,9 +7404,9 @@ async def monitoring_state():
         }
 
 
-async def _active_notif_fallback_to_trade(sym: str, row, expires_at: float, now: float,
-                                          open_trade: dict, detected_at: float,
-                                          horizon: int):
+async def _active_notif_fallback_to_trade(
+    sym: str, row, expires_at: float, now: float, open_trade: dict, detected_at: float, horizon: int
+):
     """Radar ufku dolmuş ama otonom paper pozisyonu açıksa bildirimi canlı tut.
 
     Döner: (row, detected_at, horizon, expires_at). Ufuk hâlâ geçerliyse veya
@@ -6876,7 +7476,8 @@ async def monitoring_active_notification(symbol: str):
     # Eğer radar ufku dolmuş ama otonom paper pozisyonu hâlâ açıksa:
     # grafikte bildirim/hedef çizgilerini ve paneli işlem boyunca canlı tut.
     row, detected_at, horizon, expires_at = await _active_notif_fallback_to_trade(
-        sym, row, expires_at, now, open_trade, detected_at, horizon)
+        sym, row, expires_at, now, open_trade, detected_at, horizon
+    )
 
     if not row:
         return {"symbol": sym, "active": False}
@@ -6936,6 +7537,7 @@ def _report_resolve_day(day, limit):
         except ValueError:
             raise HTTPException(status_code=400, detail="Geçersiz tarih: YYYY-MM-DD bekleniyor")
     from datetime import datetime, timezone, timedelta
+
     return limit, datetime.now(timezone(timedelta(hours=3))).strftime("%Y-%m-%d")
 
 
@@ -6973,11 +7575,13 @@ async def _report_load_trades(history_only: bool):
     if history_only:
         return trades_by_nid, trades_by_sym
     try:
+
         def _fetch_trades_op(conn):
             trades = conn.execute(
                 "SELECT id, symbol, notification_id, status, pnl, pnl_pct, exit_reason, entry_time, exit_time FROM auto_paper_trades ORDER BY entry_time DESC LIMIT 1000"
             ).fetchall()
             return [dict(t) for t in trades]
+
         t_rows = await database._run_db(_fetch_trades_op)
         for td in t_rows:
             nid = td.get("notification_id")
@@ -7043,37 +7647,39 @@ def _report_build_items(rows, now, trades_by_nid, trades_by_sym) -> list[dict]:
         window_closed = bool(detected_at and (now - detected_at) >= max_outcome_min * 60)
         status = _report_row_status(candidate_status, mfe_pct, touched, window_closed)
         trade_info = _report_match_trade(nid, symbol, detected_at, trades_by_nid, trades_by_sym)
-        result.append({
-            "id": nid,
-            "symbol": symbol,
-            "message": row.get("message"),
-            "title": row.get("title"),
-            "score": _stored_panel_score(row),
-            "target_pct": target_pct,
-            "price": price,
-            "expected_price": row.get("expected_price"),
-            "mfe_pct": mfe_pct,
-            "exit_pct": (float(row["exit_pct"]) if row.get("exit_pct") is not None else None),
-            "net_pct": (float(row["net_pct"]) if row.get("net_pct") is not None else None),
-            "touched_target": touched,
-            "status": status,
-            "mode": row.get("mode"),
-            "horizon_minutes": horizon,
-            "detected_at": detected_at,
-            "sent_via_push": bool(row.get("sent_via_push")),
-            "sources": _report_parse_sources(row.get("sources")),
-            "candidate_id": row.get("candidate_id"),
-            "ml_hit_probability": row.get("ml_hit_probability"),
-            # 2026-10-18: dürüst sayılar (sözleşme: bu dört ad sabit)
-            "hit_prob_calibrated": row.get("hit_prob_calibrated"),
-            "breakeven_hit_prob": row.get("breakeven_hit_prob"),
-            "target_net_pct": notify_metrics.target_net_pct(target_pct),
-            "score_label": notify_metrics.SCORE_LABEL,
-            "raw_score": (float(row["raw_score"]) if row.get("raw_score") is not None else None),
-            "saturated": _score_is_saturated(row),
-            "trade": trade_info,
-            "outcome_details": row.get("outcome_details") or {},
-        })
+        result.append(
+            {
+                "id": nid,
+                "symbol": symbol,
+                "message": row.get("message"),
+                "title": row.get("title"),
+                "score": _stored_panel_score(row),
+                "target_pct": target_pct,
+                "price": price,
+                "expected_price": row.get("expected_price"),
+                "mfe_pct": mfe_pct,
+                "exit_pct": (float(row["exit_pct"]) if row.get("exit_pct") is not None else None),
+                "net_pct": (float(row["net_pct"]) if row.get("net_pct") is not None else None),
+                "touched_target": touched,
+                "status": status,
+                "mode": row.get("mode"),
+                "horizon_minutes": horizon,
+                "detected_at": detected_at,
+                "sent_via_push": bool(row.get("sent_via_push")),
+                "sources": _report_parse_sources(row.get("sources")),
+                "candidate_id": row.get("candidate_id"),
+                "ml_hit_probability": row.get("ml_hit_probability"),
+                # 2026-10-18: dürüst sayılar (sözleşme: bu dört ad sabit)
+                "hit_prob_calibrated": row.get("hit_prob_calibrated"),
+                "breakeven_hit_prob": row.get("breakeven_hit_prob"),
+                "target_net_pct": notify_metrics.target_net_pct(target_pct),
+                "score_label": notify_metrics.SCORE_LABEL,
+                "raw_score": (float(row["raw_score"]) if row.get("raw_score") is not None else None),
+                "saturated": _score_is_saturated(row),
+                "trade": trade_info,
+                "outcome_details": row.get("outcome_details") or {},
+            }
+        )
     return result
 
 
@@ -7087,7 +7693,9 @@ def _report_channel_stats(items: list[dict]) -> dict:
     tp2_cnt = sum(1 for i in ev_items if (i.get("mfe_pct") or 0) >= 3.0)
     pos_cnt = sum(1 for i in ev_items if (i.get("mfe_pct") or 0) > 0)
     trades_cnt = sum(1 for i in items if i.get("trade"))
-    trade_pnl = sum(float(i["trade"]["pnl"] or 0) for i in items if i.get("trade") and i["trade"].get("pnl") is not None)
+    trade_pnl = sum(
+        float(i["trade"]["pnl"] or 0) for i in items if i.get("trade") and i["trade"].get("pnl") is not None
+    )
     return {
         "count": total_cnt,
         "evaluated": ev_cnt,
@@ -7113,8 +7721,7 @@ def _report_breakdowns(result, req_conf) -> dict:
     dominant_ratio = (top_count / len(result)) if result else 0.0
     dominant_warning = dominant_ratio > 0.3
 
-    counts = {"TAMAMEN BAŞARILI": 0, "BAŞARILI": 0, "KISMİ": 0,
-              "BAŞARISIZ": 0, "BEKLİYOR": 0, "ÖLÇÜLEMEDİ": 0}
+    counts = {"TAMAMEN BAŞARILI": 0, "BAŞARILI": 0, "KISMİ": 0, "BAŞARISIZ": 0, "BEKLİYOR": 0, "ÖLÇÜLEMEDİ": 0}
     for item in result:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
     evaluated = sum(counts[k] for k in ("TAMAMEN BAŞARILI", "BAŞARILI", "KISMİ", "BAŞARISIZ"))
@@ -7130,8 +7737,11 @@ def _report_breakdowns(result, req_conf) -> dict:
 
     confluence_stats = {}
     for c_level in (1, 2, 3, 4):
-        c_items = [i for i in result
-                   if (len(i.get("sources") or []) == c_level if c_level < 4 else len(i.get("sources") or []) >= 4)]
+        c_items = [
+            i
+            for i in result
+            if (len(i.get("sources") or []) == c_level if c_level < 4 else len(i.get("sources") or []) >= 4)
+        ]
         confluence_stats[str(c_level)] = _report_channel_stats(c_items)
 
     source_stats = {}
@@ -7261,8 +7871,12 @@ async def report_notifications(
 
     # 1) Seçilen günün satırları
     rows = await database.get_monitoring_velocity_matches(
-        limit=limit, day=effective_day, ignore_reports_baseline=include_archived,
-        apply_radar_floor=True, include_own_outcomes=True)
+        limit=limit,
+        day=effective_day,
+        ignore_reports_baseline=include_archived,
+        apply_radar_floor=True,
+        include_own_outcomes=True,
+    )
     rows = _report_filter_rows(rows, threshold, req_conf, source_clean)
 
     # 2) Paper trade eşleştirmesi + öğe inşası
@@ -7282,14 +7896,25 @@ async def report_notifications(
     all_rows = []
     if not history_only:
         all_rows = await database.get_monitoring_velocity_matches(
-            limit=None, day=effective_day, slim=True,
-            ignore_reports_baseline=include_archived, apply_radar_floor=True,
-            include_own_outcomes=True)
+            limit=None,
+            day=effective_day,
+            slim=True,
+            ignore_reports_baseline=include_archived,
+            apply_radar_floor=True,
+            include_own_outcomes=True,
+        )
         all_rows = _report_filter_rows(all_rows, threshold, req_conf, source_clean)
     overall_breakdown = _report_overall(all_rows)
 
-    return {"paper_only": True, "day": effective_day or "all", "notifications": result, "total": len(result),
-            "breakdown": day_breakdown, "overall": overall_breakdown}
+    return {
+        "paper_only": True,
+        "day": effective_day or "all",
+        "notifications": result,
+        "total": len(result),
+        "breakdown": day_breakdown,
+        "overall": overall_breakdown,
+    }
+
 
 @router.get("/api/monitoring/diagnostics")
 def _diag_score_buckets(rows: list, min_score: float) -> dict:
@@ -7323,8 +7948,14 @@ def _diag_score_buckets(rows: list, min_score: float) -> dict:
             bucket = "0-50"
         tch = bool(r.get("touched_target"))
         label = "TAMAMEN" if tch else ("KISMİ" if mfe_f > 0 else "BASARISIZ")
-        entry = {"symbol": r.get("symbol"), "score": score, "target_pct": tgt,
-                 "mfe_pct": round(mfe_f, 3), "status": label, "horizon": r.get("horizon_minutes")}
+        entry = {
+            "symbol": r.get("symbol"),
+            "score": score,
+            "target_pct": tgt,
+            "mfe_pct": round(mfe_f, 3),
+            "status": label,
+            "horizon": r.get("horizon_minutes"),
+        }
         profile_buckets.setdefault(bucket, []).append(entry)
         profile_buckets["all"].append(entry)
     summary = {}
@@ -7334,8 +7965,13 @@ def _diag_score_buckets(rows: list, min_score: float) -> dict:
         s = sum(1 for i in items if i["status"] == "TAMAMEN")
         avg_target = sum(i["target_pct"] for i in items) / n if n else 0
         avg_mfe = sum(i["mfe_pct"] for i in items) / n if n else 0
-        summary[bk] = {"count": n, "success": s, "success_rate": round(s/n*100,1) if n else 0,
-                       "avg_target_pct": round(avg_target,2), "avg_mfe_pct": round(avg_mfe,2)}
+        summary[bk] = {
+            "count": n,
+            "success": s,
+            "success_rate": round(s / n * 100, 1) if n else 0,
+            "avg_target_pct": round(avg_target, 2),
+            "avg_mfe_pct": round(avg_mfe, 2),
+        }
     return summary
 
 
@@ -7359,11 +7995,14 @@ def _diag_symbol_summary(rows: list) -> dict:
         by_symbol[sym]["total_mfe"] += mfe_f
         by_symbol[sym]["total_target"] += tgt
     sym_summary = {}
-    for sym, d in sorted(by_symbol.items(), key=lambda x: x[1]["success"]/max(x[1]["count"],1)):
-        sym_summary[sym] = {"count": d["count"], "success": d["success"],
-                            "rate": round(d["success"]/d["count"]*100, 1) if d["count"] else 0,
-                            "avg_mfe": round(d["total_mfe"]/d["count"], 3) if d["count"] else 0,
-                            "avg_target": round(d["total_target"]/d["count"], 2) if d["count"] else 0}
+    for sym, d in sorted(by_symbol.items(), key=lambda x: x[1]["success"] / max(x[1]["count"], 1)):
+        sym_summary[sym] = {
+            "count": d["count"],
+            "success": d["success"],
+            "rate": round(d["success"] / d["count"] * 100, 1) if d["count"] else 0,
+            "avg_mfe": round(d["total_mfe"] / d["count"], 3) if d["count"] else 0,
+            "avg_target": round(d["total_target"] / d["count"], 2) if d["count"] else 0,
+        }
     return sym_summary
 
 
@@ -7372,6 +8011,7 @@ def _diag_ws_metrics() -> dict:
     ws_metrics = {}
     try:
         from app.ws_runtime import ws_manager
+
         ws_metrics["active_connections"] = len(ws_manager.active_connections)
     except Exception:
         ws_metrics["active_connections"] = None
@@ -7379,8 +8019,12 @@ def _diag_ws_metrics() -> dict:
         md = market
         ws_metrics["ws_last_event_at"] = getattr(md, "ws_last_event_at", None)
         ws_metrics["rest_last_event_at"] = getattr(md, "rest_last_event_at", None)
-        ws_metrics["ws_last_error"] = str(getattr(md, "ws_last_error", None))[:200] if getattr(md, "ws_last_error", None) else None
-        ws_metrics["rest_last_error"] = str(getattr(md, "rest_last_error", None))[:200] if getattr(md, "rest_last_error", None) else None
+        ws_metrics["ws_last_error"] = (
+            str(getattr(md, "ws_last_error", None))[:200] if getattr(md, "ws_last_error", None) else None
+        )
+        ws_metrics["rest_last_error"] = (
+            str(getattr(md, "rest_last_error", None))[:200] if getattr(md, "rest_last_error", None) else None
+        )
         ws_metrics["ws_connected_at"] = getattr(md, "ws_connected_at", None)
         ws_metrics["connection_generation"] = getattr(md, "connection_generation", 0)
         ws_metrics["reconnect_requested"] = getattr(md, "reconnect_requested", False)
@@ -7394,6 +8038,7 @@ def _diag_rate_stats() -> dict:
     """Velocity rate-limit istatistikleri."""
     try:
         from app.routers import velocity
+
         return velocity._rate_limit_stats()
     except Exception as exc:
         return {"error": str(exc)}
@@ -7481,6 +8126,7 @@ async def monitoring_diagnostics(request: Request):
     tazelik/bellek/DB gecikmesi).
     """
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     settings = await get_user_notification_settings()
     min_score = _effective_min_score(settings)
@@ -7525,6 +8171,7 @@ async def reset_monitoring_notifications(request: Request):
     yeni bildirimleri yine engelliyordu.
     """
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     async with _locked_state():
         _monitoring_state["notified_symbols"].clear()
@@ -7532,16 +8179,15 @@ async def reset_monitoring_notifications(request: Request):
         _monitoring_state["candidate_streak"].clear()
         _monitoring_state.get("notified_scores", {}).clear()  # MACD refire gate temizle
         _monitoring_state.get("notified_prices", {}).clear()  # fiyat değişim gate temizle
-        _unified_fast_last.clear()        # #10: hızlı-yol cooldown haritası
+        _unified_fast_last.clear()  # #10: hızlı-yol cooldown haritası
         _monitoring_state.get("surge_blocked_symbols", {}).clear()  # Master Surge rozeti
-        _monitoring_state["warm"] = []    # warm rozetleri de geçici durum; tarama tazeler
+        _monitoring_state["warm"] = []  # warm rozetleri de geçici durum; tarama tazeler
         _deferred_push.clear()
         # 2026-10-15 (radar iyileştirme): sembol soğuma / günlük tavan politikası
         _notify_last_sent_at.clear()
         _notify_daily_count.clear()
         await _persist_runtime_state()
-    await log_user_action(None, None, "monitoring", "MONITORING_NOTIFICATIONS_RESET",
-                          details={}, request=request)
+    await log_user_action(None, None, "monitoring", "MONITORING_NOTIFICATIONS_RESET", details={}, request=request)
     return {"ok": True, "message": "Bildirim sıfırlandı"}
 
 
@@ -7557,6 +8203,7 @@ async def _attach_daily_seq(rows: list[dict]) -> None:
     if not rows:
         return
     from app import push_daily_counter
+
     try:
         since = push_daily_counter.day_start()
         seq_by_id = await database.get_monitoring_notification_daily_seq(since)
@@ -7585,6 +8232,7 @@ async def monitoring_notification_history():
     döndürüyordu → aynı ekranda kart (panel ~90) ile liste (ham 22250) iki farklı
     ölçek gösteriyordu.
     """
+
     def _norm_row(row: dict) -> None:
         try:
             s = float(row.get("score") or 0)
@@ -7600,6 +8248,7 @@ async def monitoring_notification_history():
         row.setdefault("breakeven_hit_prob", None)
         row["target_net_pct"] = notify_metrics.target_net_pct(row.get("target_pct"))
         row["score_label"] = notify_metrics.SCORE_LABEL
+
     try:
         persisted = _delivered(await database.list_monitoring_notifications(limit=50))
         for row in persisted:
@@ -7636,6 +8285,7 @@ def _loop_log_vapid_health() -> None:
     arızalar (private yok/geçersiz, private↔public uyuşmazlığı) uyarı olur.
     """
     from app.vapid import diagnose_vapid
+
     _vapid = diagnose_vapid()
     for _problem in _vapid["problems"]:
         logger.warning("Monitoring push: %s", _problem)
@@ -7644,7 +8294,8 @@ def _loop_log_vapid_health() -> None:
     if not _vapid["configured"]:
         logger.warning(
             "Monitoring push: tarayıcı push bildirimleri GÖNDERİLMEYECEK "
-            "(panel geçmişi ve uygulama içi iletişim çalışmaya devam eder).")
+            "(panel geçmişi ve uygulama içi iletişim çalışmaya devam eder)."
+        )
 
 
 async def _loop_scan_once(state: dict) -> dict | None:
@@ -7661,11 +8312,11 @@ async def _loop_scan_once(state: dict) -> dict | None:
         # 2026-10-15 (denetim düzeltmesi, madde 12): traceback'li uyarı +
         # ardışık hata eşiğinde TEK seferlik error + sistem alarmı.
         state["errors"] = state.get("errors", 0) + 1
-        logger.warning("monitoring loop turu başarısız (ardışık %d): %s",
-                       state["errors"], exc, exc_info=True)
+        logger.warning("monitoring loop turu başarısız (ardışık %d): %s", state["errors"], exc, exc_info=True)
         if state["errors"] == SCAN_CONSECUTIVE_ERROR_ALERT_THRESHOLD:
-            message = (f"monitoring tarama döngüsü {state['errors']} turdur "
-                       f"ardışık hata veriyor: {type(exc).__name__}: {exc}")
+            message = (
+                f"monitoring tarama döngüsü {state['errors']} turdur ardışık hata veriyor: {type(exc).__name__}: {exc}"
+            )
             logger.error(message)
             _alert_system_event("MONITORING_LOOP_FAILING", message)
         await asyncio.sleep(SCAN_INTERVAL_SEC)
@@ -7723,11 +8374,15 @@ def _loop_schedule_surge_bias(state: dict) -> None:
         try:
             from app.surge_learning import refresh_biases
             from app import database as _db
+
             _closed_trades = await _db.list_auto_paper_trades(status="closed", limit=500)
             _radar_rows = await _db.get_monitoring_velocity_matches(limit=500)
             refresh_biases(_closed_trades, _radar_rows)
-            logger.info("surge_learning: Bias önbelleği yenilendi (%d trade, %d radar satırı).",
-                        len(_closed_trades), len(_radar_rows))
+            logger.info(
+                "surge_learning: Bias önbelleği yenilendi (%d trade, %d radar satırı).",
+                len(_closed_trades),
+                len(_radar_rows),
+            )
         except asyncio.CancelledError:
             raise
         except Exception as _bias_exc:
@@ -7762,6 +8417,7 @@ async def monitoring_background_loop():
         # KORUNUR (tarama hiç koşmaz), bir sonraki turda yeniden denenir.
         try:
             from app import rest_budget as _rb
+
             _allowed = _rb.background_allowed(cost=220)
         except Exception:
             _allowed = True
@@ -7769,10 +8425,13 @@ async def monitoring_background_loop():
             _now = time.time()
             if _now - float(_budget_skip_at.get("last_log") or 0) > 120:
                 _budget_skip_at["last_log"] = _now
-                logger.warning("tarama ertelendi: Binance TR ağırlığı yüksek (%s) — koruma/okuma işlerine yol veriliyor",
-                               _rb.describe())
+                logger.warning(
+                    "tarama ertelendi: Binance TR ağırlığı yüksek (%s) — koruma/okuma işlerine yol veriliyor",
+                    _rb.describe(),
+                )
             try:
                 from app import metrics as _mtr
+
                 _mtr.beat("monitoring_background_loop")
             except Exception:
                 pass
@@ -7848,9 +8507,11 @@ async def _super_scan_build() -> dict:
     vol_map: dict[str, float] = {}
     try:
         from app.binance_tr_public import ticker_24h as _ticker_24h
+
         tickers = {
             str(t.get("symbol") or "").replace("_", "").upper(): t
-            for t in await _ticker_24h() or [] if isinstance(t, dict)
+            for t in await _ticker_24h() or []
+            if isinstance(t, dict)
         }
         usdt_try = _num(tickers.get("USDTTRY", {}).get("lastPrice"), 0.0) or 0.0
         for symbol, ticker in tickers.items():
@@ -7876,30 +8537,44 @@ async def _super_scan_build() -> dict:
 
 
 _SUPER_SCAN_SOURCE_FAMILIES = {
-    "velocity": "momentum", "daily_momentum": "momentum", "pulse": "momentum",
-    "jump": "macd", "early": "macd", "rising": "macd", "macd_mtf": "macd",
-    "short_squeeze": "short_squeeze", "snapback": "snapback",
+    "velocity": "momentum",
+    "daily_momentum": "momentum",
+    "pulse": "momentum",
+    "jump": "macd",
+    "early": "macd",
+    "rising": "macd",
+    "macd_mtf": "macd",
+    "short_squeeze": "short_squeeze",
+    "snapback": "snapback",
     "early_discovery": "early_discovery",
 }
 
 
-def _super_scan_response(snapshot: dict, limit: int, min_score: float,
-                         min_atr_pct: float, min_volume_try: float) -> dict:
+def _super_scan_response(
+    snapshot: dict, limit: int, min_score: float, min_atr_pct: float, min_volume_try: float
+) -> dict:
     rows = snapshot["rows"]
     vol_threshold = float(min_volume_try or getattr(config, "MIN_24H_QUOTE_VOLUME_TRY", 0) or 0)
     scored = []
-    diag = {"rows": len(rows), "blocked": 0, "below_score": 0,
-            "below_atr": 0, "thin_volume": 0, "missing_volume": 0,
-            "duplicate_symbol": 0, "by_source": {},
-            "elapsed_ms": snapshot["elapsed_ms"]}
+    diag = {
+        "rows": len(rows),
+        "blocked": 0,
+        "below_score": 0,
+        "below_atr": 0,
+        "thin_volume": 0,
+        "missing_volume": 0,
+        "duplicate_symbol": 0,
+        "by_source": {},
+        "elapsed_ms": snapshot["elapsed_ms"],
+    }
     for row in rows:
         raw_sources = row.get("super_sources")
         if raw_sources is None:
             raw_sources = [*(row.get("unified_sources") or []), *(row.get("signal_sources") or [])]
         sources = list(dict.fromkeys(str(src).strip().lower() for src in raw_sources if src))
-        families = list(dict.fromkeys(
-            _SUPER_SCAN_SOURCE_FAMILIES[src] for src in sources if src in _SUPER_SCAN_SOURCE_FAMILIES
-        ))
+        families = list(
+            dict.fromkeys(_SUPER_SCAN_SOURCE_FAMILIES[src] for src in sources if src in _SUPER_SCAN_SOURCE_FAMILIES)
+        )
         for src in sources:
             diag["by_source"][str(src)] = diag["by_source"].get(str(src), 0) + 1
         if row.get("blocked_by") or (row.get("super_sources") is not None and not families):
@@ -7943,36 +8618,37 @@ def _super_scan_response(snapshot: dict, limit: int, min_score: float,
         total = round(score + source_bonus + bonus, 2)
         # Kısa vadeli tepkiyi Radar'da göster; ölçülmüş ters yönlü trendde
         # sanal LONG girişini ayrı işaretle ve arka plan döngüsünde atla.
-        high_tf_down = (
-            (_num(row.get("ret_8h_pct"), 0) < 0 and _num(row.get("slope_15m"), 0) < 0)
-            or row.get("mtf_direction") == -1
+        high_tf_down = (_num(row.get("ret_8h_pct"), 0) < 0 and _num(row.get("slope_15m"), 0) < 0) or row.get(
+            "mtf_direction"
+        ) == -1
+        scored.append(
+            {
+                "symbol": row.get("symbol"),
+                "price": row.get("price"),
+                "score": round(score, 1),
+                "super_score": total,
+                "source_bonus": source_bonus,
+                "cmc_bonus": bonus,
+                "sources": sources,
+                "source_count": len(sources),
+                "source_families": families,
+                "family_count": len(families),
+                "paper_block_reason": "trend_conflict" if high_tf_down else None,
+                "oi_change_pct": _num(row.get("oi_change_pct")),
+                "confluence": bool(row.get("confluence_4way")),
+                "atr_pct_15m": atr,
+                "target_pct": row.get("target_pct"),
+                "horizon_minutes": row.get("horizon_minutes"),
+                "detected_at": _num(row.get("detected_at")) or snapshot["generated_at"],
+                "cmc_flags": flags,
+                "cmc_rank": cmc.get("rank"),
+                "market_cap_usd": cmc.get("market_cap_usd"),
+                "peak_distance_pct": cmc.get("peak_distance_pct") or cmc.get("ath_distance_pct"),
+                "tags": (cmc.get("tags") or [])[:4],
+                "blocked_by": None,
+                "volume_24h_try": row_vol,
+            }
         )
-        scored.append({
-            "symbol": row.get("symbol"),
-            "price": row.get("price"),
-            "score": round(score, 1),
-            "super_score": total,
-            "source_bonus": source_bonus,
-            "cmc_bonus": bonus,
-            "sources": sources,
-            "source_count": len(sources),
-            "source_families": families,
-            "family_count": len(families),
-            "paper_block_reason": "trend_conflict" if high_tf_down else None,
-            "oi_change_pct": _num(row.get("oi_change_pct")),
-            "confluence": bool(row.get("confluence_4way")),
-            "atr_pct_15m": atr,
-            "target_pct": row.get("target_pct"),
-            "horizon_minutes": row.get("horizon_minutes"),
-            "detected_at": _num(row.get("detected_at")) or snapshot["generated_at"],
-            "cmc_flags": flags,
-            "cmc_rank": cmc.get("rank"),
-            "market_cap_usd": cmc.get("market_cap_usd"),
-            "peak_distance_pct": cmc.get("peak_distance_pct") or cmc.get("ath_distance_pct"),
-            "tags": (cmc.get("tags") or [])[:4],
-            "blocked_by": None,
-            "volume_24h_try": row_vol,
-        })
     scored.sort(key=lambda r: (r["super_score"], r["score"]), reverse=True)
     unique = {}
     for item in scored:
@@ -7985,15 +8661,19 @@ def _super_scan_response(snapshot: dict, limit: int, min_score: float,
                 unique[key].setdefault("paper_candidate", item)
             continue
         unique[key] = item
-    return {"generated_at": snapshot["generated_at"], "source": "unified_scan",
-            "scanned": len(rows), "eligible": len(unique), "diagnostics": diag,
-            "items": list(unique.values())[:max(1, min(50, int(limit)))]}
+    return {
+        "generated_at": snapshot["generated_at"],
+        "source": "unified_scan",
+        "scanned": len(rows),
+        "eligible": len(unique),
+        "diagnostics": diag,
+        "items": list(unique.values())[: max(1, min(50, int(limit)))],
+    }
 
 
 async def _super_scan_snapshot(force: bool = False) -> dict:
     cached = _SUPER_SCAN_CACHE
-    if (not force and cached.get("payload") is not None
-            and (time.time() - float(cached.get("generated_at") or 0)) < 30):
+    if not force and cached.get("payload") is not None and (time.time() - float(cached.get("generated_at") or 0)) < 30:
         return cached["payload"]
 
     task = _SUPER_SCAN_TASK.get("task")
@@ -8008,10 +8688,11 @@ async def super_scan_for_paper(limit: int) -> dict:
     snapshot = await _super_scan_snapshot()
     return _super_scan_response(snapshot, limit, 50.0, 0.0, 0.0)
 
+
 @router.get("/api/radar/super-scan")
-async def radar_super_scan(limit: int = 12, min_score: float = 50.0,
-                           min_atr_pct: float = 0.0, min_volume_try: float = 0.0,
-                           force: bool = False):
+async def radar_super_scan(
+    limit: int = 12, min_score: float = 50.0, min_atr_pct: float = 0.0, min_volume_try: float = 0.0, force: bool = False
+):
     """Tüm tarayıcıları birleştirip TEK sıralı liste döndürür (salt okunur).
 
     KAYNAKLAR: hız avcısı (5/15 dk), günlük momentum, short-squeeze, snapback,
@@ -8030,9 +8711,16 @@ async def radar_super_scan(limit: int = 12, min_score: float = 50.0,
     try:
         snapshot = await asyncio.wait_for(_super_scan_snapshot(force), timeout=20.0)
     except asyncio.TimeoutError:
-        return {"generated_at": time.time(), "source": "unified_scan", "pending": True,
-                "scanned": 0, "eligible": 0, "items": [], "retry_after_sec": 15,
-                "message": "Tarama hazırlanıyor; birkaç saniye sonra YENİLE."}
+        return {
+            "generated_at": time.time(),
+            "source": "unified_scan",
+            "pending": True,
+            "scanned": 0,
+            "eligible": 0,
+            "items": [],
+            "retry_after_sec": 15,
+            "message": "Tarama hazırlanıyor; birkaç saniye sonra YENİLE.",
+        }
     return _super_scan_response(snapshot, limit, min_score, min_atr_pct, min_volume_try)
 
 
@@ -8057,11 +8745,37 @@ async def radar_top_gainers(limit: int = 20, min_volume_try: float = 5_000_000.0
             continue
         if qv < float(min_volume_try) or pct <= 0 or price <= 0:
             continue
-        items.append({"symbol": str(row.get("symbol") or ""), "price": price,
-                      "change_24h": round(pct, 2), "volume_24h": qv,
-                      "high_24h": float(row.get("highPrice") or 0) or None,
-                      "low_24h": float(row.get("lowPrice") or 0) or None})
+        items.append(
+            {
+                "symbol": str(row.get("symbol") or ""),
+                "price": price,
+                "change_24h": round(pct, 2),
+                "volume_24h": qv,
+                "high_24h": float(row.get("highPrice") or 0) or None,
+                "low_24h": float(row.get("lowPrice") or 0) or None,
+            }
+        )
     items.sort(key=lambda x: x["change_24h"], reverse=True)
-    return {"generated_at": time.time(), "source": "binance_tr",
-            "count": len(items[:max(1, min(50, int(limit)))]),
-            "items": items[:max(1, min(50, int(limit)))]}
+    return {
+        "generated_at": time.time(),
+        "source": "binance_tr",
+        "count": len(items[: max(1, min(50, int(limit)))]),
+        "items": items[: max(1, min(50, int(limit)))],
+    }
+
+
+@router.get("/api/monitoring/futures-ignition")
+async def monitoring_futures_ignition(force: bool = False):
+    """5dk Binance Futures BSR + Global Spot TBR erken ateşleme radarı (salt okunur)."""
+    from app import futures_ignition
+
+    extra: list[str] = []
+    for bucket in (
+        _monitoring_state.get("pulse") or [],
+        _monitoring_state.get("warm") or [],
+        _monitoring_state.get("last_candidates") or [],
+    ):
+        for row in bucket:
+            if isinstance(row, dict) and row.get("symbol"):
+                extra.append(str(row["symbol"]))
+    return await futures_ignition.scan_futures_ignition(force=force, extra_symbols=extra)

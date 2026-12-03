@@ -33,6 +33,9 @@ export type ExitSignal = {
   depth_imbalance: number | null;
   cvd: number | null;
   buy_ratio: number | null;
+  global_tbr?: number | null;
+  futures_bsr?: number | null;
+  upper_wick_ratio?: number | null;
   outcome: string | null;
   followup_pct: number | null;
   profile_source: string | null;
@@ -234,6 +237,42 @@ export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string
                     ? "-"
                     : s.depth_imbalance.toFixed(2)}
                 </span>
+                {s.global_tbr !== null && s.global_tbr !== undefined ? (
+                  <span
+                    className={`shrink-0 rounded border px-1 py-0.5 text-[10px] tabular-nums ${
+                      s.global_tbr >= 0.6
+                        ? "border-neon-green/40 bg-neon-green/10 text-neon-green"
+                        : s.global_tbr < 0.38
+                          ? "border-neon-red/40 bg-neon-red/10 text-neon-red"
+                          : "border-bunker-700 bg-bunker-900/60 text-bunker-muted"
+                    }`}
+                    title="Global Spot Alıcı Oranı (TBR)"
+                  >
+                    GL %{(s.global_tbr * 100).toFixed(0)}
+                  </span>
+                ) : null}
+                {s.futures_bsr !== null && s.futures_bsr !== undefined ? (
+                  <span
+                    className={`shrink-0 rounded border px-1 py-0.5 text-[10px] tabular-nums ${
+                      s.futures_bsr >= 1.2
+                        ? "border-neon-green/40 bg-neon-green/10 text-neon-green"
+                        : s.futures_bsr < 0.8
+                          ? "border-neon-red/40 bg-neon-red/10 text-neon-red"
+                          : "border-bunker-700 bg-bunker-900/60 text-bunker-muted"
+                    }`}
+                    title="Binance Futures 5dk Alıcı/Satıcı Oranı (BSR)"
+                  >
+                    BSR {s.futures_bsr.toFixed(2)}
+                  </span>
+                ) : null}
+                {s.upper_wick_ratio !== null && s.upper_wick_ratio !== undefined && s.upper_wick_ratio >= 0.55 ? (
+                  <span
+                    className="shrink-0 rounded border border-amber-400/40 bg-amber-400/10 px-1 py-0.5 text-[10px] tabular-nums text-amber-300"
+                    title="1dk Üst Fitil Reddi Oranı"
+                  >
+                    Fitil {s.upper_wick_ratio.toFixed(2)}
+                  </span>
+                ) : null}
                 <span className="min-w-0 flex-1 truncate text-bunker-muted" title={s.reason || ""}>
                   {s.reason || ""}
                 </span>

@@ -1,0 +1,354 @@
+"""5m Binance Futures BSR + Global Spot TBR erken ateşleme radarı (sadece izleme/uyarı).
+
+Otonom alım AÇMAZ — IS/OOS 30 bps taker testinde otomatik kör giriş karlı çıkmadığı için
+yalnızca Monitoring / Büyük Sıçramalar ekranında erken uyarı radarı olarak çalışır.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import urllib.request
+
+logger = logging.getLogger("scalper.futures_ignition")
+
+STABLE_TRY_SYMBOLS = frozenset(
+    {
+        "USDTTRY",
+        "EURTRY",
+        "FDUSDTRY",
+        "USDCTRY",
+        "TUSDTRY",
+        "BUSDTRY",
+        "TRYTRY",
+    }
+)
+
+UNIVERSE_TTL_SEC = 3600.0
+SCAN_CACHE_TTL_SEC = 60.0
+FORCE_MIN_AGE_SEC = 15.0
+MAX_SCAN_SYMBOLS = 35
+CONCURRENCY_LIMIT = 6
+
+_UNIVERSE_CACHE: dict = {"at": 0.0, "symbols": set()}
+_SCAN_CACHE: dict = {"at": 0.0, "payload": None}
+_INFLIGHT_TASK: asyncio.Task | None = None
+
+
+def classify_ignition(
+    bsr_now: float | None,
+    bsr_prev: float | None,
+    global_tbr: float | None,
+    vol_ratio_5m: float | None,
+    ret_15m_pct: float | None,
+    above_ema20: bool,
+) -> str | None:
+    """5dk Futures BSR + Global Spot TBR erken ateşleme sınıflandırması."""
+    if bsr_now is None or global_tbr is None or vol_ratio_5m is None or ret_15m_pct is None:
+        return None
+    if (
+        bsr_prev is not None
+        and bsr_now >= 1.60
+        and bsr_prev >= 1.60
+        and global_tbr >= 0.60
+        and vol_ratio_5m >= 2.0
+        and 0.5 <= ret_15m_pct <= 4.5
+        and above_ema20
+    ):
+        return "IGNITION"
+    if bsr_now >= 1.50 and global_tbr >= 0.56 and vol_ratio_5m >= 1.5 and ret_15m_pct >= 0.2 and above_ema20:
+        return "BUILDING"
+    if bsr_now >= 1.35 and global_tbr >= 0.53 and ret_15m_pct > -0.5:
+        return "WATCH"
+    return None
+
+
+def _http_get_json(url: str, timeout: float = 4.0):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _fetch_futures_usdt_symbols_sync() -> set[str]:
+    """Binance Futures aktif PERPETUAL USDT sembollerini döndürür."""
+    data = _http_get_json("https://fapi.binance.com/fapi/v1/exchangeInfo", timeout=6.0)
+    out: set[str] = set()
+    for row in data.get("symbols") or []:
+        if (
+            row.get("contractType") == "PERPETUAL"
+            and row.get("quoteAsset") == "USDT"
+            and row.get("status") == "TRADING"
+        ):
+            sym = str(row.get("symbol") or "").upper()
+            if sym:
+                out.add(sym)
+    return out
+
+
+async def _get_futures_universe() -> set[str]:
+    now = time.time()
+    cached = _UNIVERSE_CACHE.get("symbols")
+    if cached and (now - float(_UNIVERSE_CACHE.get("at") or 0.0)) < UNIVERSE_TTL_SEC:
+        return set(cached)
+    try:
+        syms = await asyncio.to_thread(_fetch_futures_usdt_symbols_sync)
+        if syms:
+            _UNIVERSE_CACHE["at"] = now
+            _UNIVERSE_CACHE["symbols"] = syms
+            return set(syms)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("futures_ignition universe alinamadi: %s", exc)
+    return set(cached or ())
+
+
+def _compute_ema(values: list[float], period: int = 20) -> float | None:
+    if not values:
+        return None
+    k = 2.0 / (period + 1)
+    ema = float(values[0])
+    for v in values[1:]:
+        ema = float(v) * k + ema * (1.0 - k)
+    return ema
+
+
+def _fetch_symbol_metrics_sync(usdt_sym: str) -> dict | None:
+    """Tek sembol için 5dk Futures BSR + 5dk Global Spot kline metriklerini çeker."""
+    try:
+        bsr_rows = _http_get_json(
+            f"https://fapi.binance.com/futures/data/takerlongshortRatio?symbol={usdt_sym}&period=5m&limit=3",
+            timeout=4.0,
+        )
+    except Exception:
+        return None
+    if not isinstance(bsr_rows, list) or len(bsr_rows) < 2:
+        return None
+    try:
+        bsr_now = float(bsr_rows[-1]["buySellRatio"])
+        bsr_prev = float(bsr_rows[-2]["buySellRatio"])
+        bsr_ts = int(bsr_rows[-1].get("timestamp") or 0)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    try:
+        klines = _http_get_json(
+            f"https://api.binance.com/api/v3/klines?symbol={usdt_sym}&interval=5m&limit=25",
+            timeout=4.0,
+        )
+    except Exception:
+        return None
+    if not isinstance(klines, list) or len(klines) < 6:
+        return None
+
+    try:
+        opens = [float(k[1]) for k in klines]
+        highs = [float(k[2]) for k in klines]
+        lows = [float(k[3]) for k in klines]
+        closes = [float(k[4]) for k in klines]
+        qvols = [float(k[7]) for k in klines]
+        tbqvols = [float(k[10]) for k in klines]
+    except (IndexError, TypeError, ValueError):
+        return None
+
+    qv_now = qvols[-1]
+    global_tbr = (tbqvols[-1] / qv_now) if qv_now > 0 else None
+    hist_vols = qvols[:-1][-20:]
+    avg_vol = (sum(hist_vols) / len(hist_vols)) if hist_vols else 0.0
+    vol_ratio_5m = (qv_now / avg_vol) if avg_vol > 0 else None
+
+    c_now = closes[-1]
+    c_prev1 = closes[-2]
+    c_prev3 = closes[-4] if len(closes) >= 4 else closes[0]
+    ret_5m_pct = ((c_now / c_prev1 - 1.0) * 100.0) if c_prev1 > 0 else None
+    ret_15m_pct = ((c_now / c_prev3 - 1.0) * 100.0) if c_prev3 > 0 else None
+
+    ema20 = _compute_ema(closes[-25:], period=20)
+    above_ema20 = bool(ema20 is not None and c_now > ema20)
+
+    rng = highs[-1] - lows[-1]
+    upper_wick_ratio = ((highs[-1] - max(opens[-1], c_now)) / rng) if rng > 0 else 0.0
+    bar_ts = int(klines[-1][0])
+
+    return {
+        "usdt_symbol": usdt_sym,
+        "bsr_now": bsr_now,
+        "bsr_prev": bsr_prev,
+        "bsr_ts": bsr_ts,
+        "global_tbr": global_tbr,
+        "vol_ratio_5m": vol_ratio_5m,
+        "ret_5m_pct": ret_5m_pct,
+        "ret_15m_pct": ret_15m_pct,
+        "above_ema20": above_ema20,
+        "upper_wick_ratio": upper_wick_ratio,
+        "bar_ts": bar_ts,
+    }
+
+
+def _select_scan_pool(
+    tickers: list[dict],
+    futures_universe: set[str],
+    extra_symbols: list[str] | None = None,
+    max_symbols: int = MAX_SCAN_SYMBOLS,
+) -> list[dict]:
+    """TRY ticker'larını Futures evreniyle kesiştirip öncelikli tarama havuzunu seçer."""
+    by_sym: dict[str, dict] = {}
+    for row in tickers or []:
+        if not isinstance(row, dict):
+            continue
+        sym = str(row.get("symbol") or "").replace("_", "").upper()
+        if not sym.endswith("TRY") or len(sym) <= 3 or sym in STABLE_TRY_SYMBOLS:
+            continue
+        usdt_sym = f"{sym[:-3]}USDT"
+        if futures_universe and usdt_sym not in futures_universe:
+            continue
+        try:
+            price_try = float(row.get("lastPrice") or 0.0)
+            vol_try = float(row.get("quoteVolume") or 0.0)
+            chg_24h = float(row.get("priceChangePercent") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if price_try <= 0:
+            continue
+        by_sym[sym] = {
+            "symbol": sym,
+            "usdt_symbol": usdt_sym,
+            "price_try": price_try,
+            "volume_24h_try": vol_try,
+            "change_24h_pct": chg_24h,
+        }
+
+    picked: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(sym: str) -> None:
+        if len(picked) >= max_symbols or sym in seen:
+            return
+        item = by_sym.get(sym)
+        if item is not None:
+            seen.add(sym)
+            picked.append(item)
+
+    for raw in extra_symbols or []:
+        _add(str(raw or "").replace("_", "").upper())
+
+    by_vol = sorted(by_sym.values(), key=lambda r: r["volume_24h_try"], reverse=True)
+    for item in by_vol[:20]:
+        _add(item["symbol"])
+
+    by_chg = sorted(
+        (r for r in by_sym.values() if r["change_24h_pct"] > 0),
+        key=lambda r: r["change_24h_pct"],
+        reverse=True,
+    )
+    for item in by_chg[:15]:
+        _add(item["symbol"])
+
+    return picked
+
+
+async def _run_scan(extra_symbols: list[str] | None = None) -> dict:
+    from app.binance_tr_public import ticker_24h
+
+    futures_universe = await _get_futures_universe()
+    try:
+        tickers = await ticker_24h() or []
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("futures_ignition ticker_24h alinamadi: %s", exc)
+        tickers = []
+
+    pool = _select_scan_pool(tickers, futures_universe, extra_symbols=extra_symbols)
+    sem = asyncio.Semaphore(CONCURRENCY_LIMIT)
+
+    async def _probe(meta: dict) -> dict | None:
+        async with sem:
+            metrics = await asyncio.to_thread(_fetch_symbol_metrics_sync, meta["usdt_symbol"])
+        if not metrics:
+            return None
+        stage = classify_ignition(
+            bsr_now=metrics["bsr_now"],
+            bsr_prev=metrics["bsr_prev"],
+            global_tbr=metrics["global_tbr"],
+            vol_ratio_5m=metrics["vol_ratio_5m"],
+            ret_15m_pct=metrics["ret_15m_pct"],
+            above_ema20=metrics["above_ema20"],
+        )
+        if not stage:
+            return None
+        tbr_val = metrics["global_tbr"]
+        return {
+            "symbol": meta["symbol"],
+            "usdt_symbol": meta["usdt_symbol"],
+            "stage": stage,
+            "price_try": meta["price_try"],
+            "change_24h_pct": round(meta["change_24h_pct"], 2),
+            "volume_24h_try": round(meta["volume_24h_try"], 0),
+            "bsr_now": round(metrics["bsr_now"], 2),
+            "bsr_prev": round(metrics["bsr_prev"], 2),
+            "global_tbr_pct": round(tbr_val * 100.0, 1) if tbr_val is not None else None,
+            "vol_ratio_5m": round(metrics["vol_ratio_5m"], 2) if metrics["vol_ratio_5m"] is not None else None,
+            "ret_5m_pct": round(metrics["ret_5m_pct"], 2) if metrics["ret_5m_pct"] is not None else None,
+            "ret_15m_pct": round(metrics["ret_15m_pct"], 2) if metrics["ret_15m_pct"] is not None else None,
+            "above_ema20": bool(metrics["above_ema20"]),
+            "upper_wick_ratio": round(metrics["upper_wick_ratio"], 2),
+            "bar_ts": metrics["bar_ts"],
+        }
+
+    results = await asyncio.gather(*(_probe(item) for item in pool), return_exceptions=True)
+
+    ignitions: list[dict] = []
+    building: list[dict] = []
+    watch: list[dict] = []
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        stage = row.get("stage")
+        if stage == "IGNITION":
+            ignitions.append(row)
+        elif stage == "BUILDING":
+            building.append(row)
+        elif stage == "WATCH":
+            watch.append(row)
+
+    ignitions.sort(key=lambda r: float(r.get("bsr_now") or 0.0), reverse=True)
+    building.sort(key=lambda r: float(r.get("bsr_now") or 0.0), reverse=True)
+    watch.sort(key=lambda r: float(r.get("bsr_now") or 0.0), reverse=True)
+    watch = watch[:15]
+
+    payload = {
+        "enabled": True,
+        "paper_only": True,
+        "auto_trade": False,
+        "scanned_at": time.time(),
+        "scanned_count": len(pool),
+        "futures_universe_count": len(futures_universe),
+        "ignitions": ignitions,
+        "building": building,
+        "watch": watch,
+        "summary": {
+            "ignition_count": len(ignitions),
+            "building_count": len(building),
+            "watch_count": len(watch),
+        },
+        "note": "5dk Binance Futures BSR + Global Spot TBR erken ateşleme radarı (sadece uyarı, otonom alım açmaz).",
+    }
+    _SCAN_CACHE["at"] = payload["scanned_at"]
+    _SCAN_CACHE["payload"] = payload
+    return payload
+
+
+async def scan_futures_ignition(force: bool = False, extra_symbols: list[str] | None = None) -> dict:
+    """Önbellekli ve tek-uçuşlu 5dk Vadeli Ateşleme taraması."""
+    global _INFLIGHT_TASK
+    now = time.time()
+    cached_payload = _SCAN_CACHE.get("payload")
+    age = now - float(_SCAN_CACHE.get("at") or 0.0)
+    if cached_payload is not None:
+        if not force and age < SCAN_CACHE_TTL_SEC:
+            return cached_payload
+        if force and age < FORCE_MIN_AGE_SEC:
+            return cached_payload
+
+    if _INFLIGHT_TASK is None or _INFLIGHT_TASK.done():
+        _INFLIGHT_TASK = asyncio.create_task(_run_scan(extra_symbols=extra_symbols))
+    return await _INFLIGHT_TASK

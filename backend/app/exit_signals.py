@@ -73,6 +73,9 @@ create table if not exists exit_signal_log (
     cvd             double precision,
     buy_ratio       double precision,
     big_net         double precision,
+    global_tbr      double precision,
+    futures_bsr     double precision,
+    upper_wick_ratio double precision,
     score           integer,
     need            integer,
     drivers_detail  text,
@@ -84,6 +87,9 @@ create table if not exists exit_signal_log (
     followup_pct    double precision,
     outcome         text
 );
+alter table exit_signal_log add column if not exists global_tbr double precision;
+alter table exit_signal_log add column if not exists futures_bsr double precision;
+alter table exit_signal_log add column if not exists upper_wick_ratio double precision;
 create index if not exists exit_signal_log_sym_idx on exit_signal_log (symbol, ts desc);
 create index if not exists exit_signal_log_ts_idx on exit_signal_log (ts desc);
 """
