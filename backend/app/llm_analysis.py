@@ -885,12 +885,24 @@ async def embedding(text, model_id=None):
             raise RuntimeError("Embedding modeli için `dimensions` tanımlı değil; boyut doğrulanamaz")
         if len(vector) != int(expected):
             raise RuntimeError(f"Dimension uyumsuzluğu: beklenen {expected}, gelen {len(vector)}")
+        usage = result.get("usage") if isinstance(result, dict) else None
+        raw_tokens = (usage.get("total_tokens") or usage.get("prompt_tokens")) if isinstance(usage, dict) else 0
+        try:
+            tokens = max(0, int(raw_tokens or 0))
+        except (TypeError, ValueError):
+            tokens = 0
+        if model.get("id") is not None:
+            try:
+                await database.record_embedding_token_usage(model["id"], tokens)
+            except Exception:
+                pass
         result = {
             "status": "ok",
             "model": model["name"],
             "model_id": model.get("id"),
             "dimensions": len(vector),
             "vector": vector,
+            "usage_tokens": tokens,
             "latency_ms": None,
         }
         _embed_cache_put(cache_key, result)

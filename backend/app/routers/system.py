@@ -375,6 +375,10 @@ async def memory_status():
     }
 
 
+VOYAGE_FREE_QUOTA_TOKENS = 200_000_000
+VOYAGE_DASHBOARD_URL = "https://dash.voyageai.com/"
+
+
 @router.get("/api/memory/embeddings/overview")
 async def memory_embeddings_overview(
     model_id: int | None = None,
@@ -387,12 +391,57 @@ async def memory_embeddings_overview(
     source = source if source in ("all", "trade", "signal") else "all"
     limit = max(1, min(100, int(limit)))
     offset = max(0, int(offset))
+
+    # Modelleri settings?tab=llm ile aynı kaynaktan (`database.get_llm_config`) yükle;
+    # böylece PG havuzu veya memory tablosu hatası olsa bile kayıtlı modeller listelenir.
+    llm_cfg = await database.get_llm_config()
+    providers_by_id = {int(p["id"]): p for p in (llm_cfg.get("providers") or []) if p.get("id") is not None}
+    models = []
+    for m in llm_cfg.get("models") or []:
+        if str(m.get("model_type") or "").strip().lower() != "embedding":
+            continue
+        pid = int(m["provider_id"])
+        prov = providers_by_id.get(pid) or {}
+        prov_url = str(prov.get("base_url") or "")
+        models.append(
+            {
+                "id": int(m["id"]),
+                "name": m.get("name"),
+                "dimensions": m.get("dimensions"),
+                "enabled": bool(m.get("enabled", True)),
+                "provider_id": pid,
+                "provider_name": prov.get("name") or f"Provider #{pid}",
+                "provider_base_url": prov_url,
+                "provider_enabled": bool(prov.get("enabled", True)),
+                "is_voyage": llm_analysis._is_voyage_provider(prov_url),
+            }
+        )
+
+    selected_model_id = model_id
+    if selected_model_id is None and models:
+        active_m = next((m for m in models if m["enabled"] and m["provider_enabled"]), models[0])
+        selected_model_id = int(active_m["id"])
+    selected_model = next((m for m in models if m["id"] == selected_model_id), None)
+
+    usage = await database.get_embedding_token_usage(selected_model_id)
+    is_voyage = bool(selected_model and selected_model.get("is_voyage"))
+    total_tokens = int(usage.get("total_tokens") or 0)
+    token_usage = {
+        **usage,
+        "is_voyage": is_voyage,
+        "free_quota_tokens": VOYAGE_FREE_QUOTA_TOKENS if is_voyage else None,
+        "remaining_estimated_tokens": max(0, VOYAGE_FREE_QUOTA_TOKENS - total_tokens) if is_voyage else None,
+        "dashboard_url": VOYAGE_DASHBOARD_URL if is_voyage else None,
+    }
+
     pool = _main_pg_pool()
     if not pool:
         return {
             "enabled": False,
-            "models": [],
-            "selected_model_id": None,
+            "db_error": None,
+            "models": models,
+            "selected_model_id": selected_model_id,
+            "token_usage": token_usage,
             "counts": {
                 "trades_total": 0,
                 "trades_embedded": 0,
@@ -419,185 +468,175 @@ async def memory_embeddings_overview(
             "offset": offset,
         }
 
-    async with pool.acquire() as conn:
-        model_rows = await conn.fetch(
-            """SELECT m.id, m.name, m.dimensions, m.enabled,
-                      p.id AS provider_id, p.name AS provider_name, p.enabled AS provider_enabled
-               FROM llm_models m
-               JOIN llm_providers p ON p.id = m.provider_id
-               WHERE m.model_type = 'embedding'
-               ORDER BY m.id"""
-        )
-        models = [
-            {
-                "id": int(r["id"]),
-                "name": r["name"],
-                "dimensions": r["dimensions"],
-                "enabled": bool(r["enabled"]),
-                "provider_id": int(r["provider_id"]),
-                "provider_name": r["provider_name"],
-                "provider_enabled": bool(r["provider_enabled"]),
-            }
-            for r in model_rows
-        ]
-        selected_model_id = model_id
-        if selected_model_id is None and models:
-            active_m = next((m for m in models if m["enabled"] and m["provider_enabled"]), models[0])
-            selected_model_id = int(active_m["id"])
+    trades_total = 0
+    signals_total = 0
+    trades_embedded = 0
+    signals_embedded = 0
+    doc_row = None
+    job_counts = {"pending": 0, "queued": 0, "processing": 0, "completed": 0, "failed": 0}
+    jobs_active = 0
+    last_job_err = None
+    items = []
+    items_total = 0
+    db_error = None
 
-        trades_total = int(await conn.fetchval("SELECT COUNT(*) FROM trades") or 0)
-        signals_total = int(await conn.fetchval("SELECT COUNT(*) FROM signals") or 0)
-        trades_embedded = int(
-            await conn.fetchval(
-                """SELECT COUNT(*) FROM trades t
-                   WHERE EXISTS (
-                     SELECT 1 FROM memory_documents md
-                     WHERE md.source_type IN ('trade_historical', 'trade_exit')
-                       AND md.source_id = t.id::text
-                       AND md.embedding_status = 'ready'
-                       AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
-                   )""",
-                selected_model_id,
+    try:
+        async with pool.acquire() as conn:
+            trades_total = int(await conn.fetchval("SELECT COUNT(*) FROM trades") or 0)
+            signals_total = int(await conn.fetchval("SELECT COUNT(*) FROM signals") or 0)
+            trades_embedded = int(
+                await conn.fetchval(
+                    """SELECT COUNT(*) FROM trades t
+                       WHERE EXISTS (
+                         SELECT 1 FROM memory_documents md
+                         WHERE md.source_type IN ('trade_historical', 'trade_exit')
+                           AND md.source_id = t.id::text
+                           AND md.embedding_status = 'ready'
+                           AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                       )""",
+                    selected_model_id,
+                )
+                or 0
             )
-            or 0
-        )
-        signals_embedded = int(
-            await conn.fetchval(
-                """SELECT COUNT(*) FROM signals s
-                   WHERE EXISTS (
-                     SELECT 1 FROM memory_documents md
-                     WHERE md.source_type = 'signal'
-                       AND md.source_id = s.id::text
-                       AND md.embedding_status = 'ready'
-                       AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
-                   )""",
-                selected_model_id,
+            signals_embedded = int(
+                await conn.fetchval(
+                    """SELECT COUNT(*) FROM signals s
+                       WHERE EXISTS (
+                         SELECT 1 FROM memory_documents md
+                         WHERE md.source_type = 'signal'
+                           AND md.source_id = s.id::text
+                           AND md.embedding_status = 'ready'
+                           AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                       )""",
+                    selected_model_id,
+                )
+                or 0
             )
-            or 0
-        )
-        doc_row = await conn.fetchrow(
-            "SELECT COUNT(*) AS documents, COUNT(*) FILTER (WHERE embedding_status='ready') AS ready FROM memory_documents"
-        )
-        job_rows = await conn.fetch("SELECT status, COUNT(*) AS cnt FROM embedding_jobs GROUP BY status")
-        job_counts = {"pending": 0, "queued": 0, "processing": 0, "completed": 0, "failed": 0}
-        for jr in job_rows:
-            st = str(jr["status"])
-            if st in job_counts:
-                job_counts[st] = int(jr["cnt"])
-        jobs_active = job_counts["pending"] + job_counts["queued"] + job_counts["processing"]
-        last_job_err = await conn.fetchval(
-            "SELECT last_error FROM embedding_jobs WHERE status='failed' AND last_error IS NOT NULL ORDER BY id DESC LIMIT 1"
-        )
+            doc_row = await conn.fetchrow(
+                "SELECT COUNT(*) AS documents, COUNT(*) FILTER (WHERE embedding_status='ready') AS ready FROM memory_documents"
+            )
+            job_rows = await conn.fetch("SELECT status, COUNT(*) AS cnt FROM embedding_jobs GROUP BY status")
+            for jr in job_rows:
+                st = str(jr["status"])
+                if st in job_counts:
+                    job_counts[st] = int(jr["cnt"])
+            jobs_active = job_counts["pending"] + job_counts["queued"] + job_counts["processing"]
+            last_job_err = await conn.fetchval(
+                "SELECT last_error FROM embedding_jobs WHERE status='failed' AND last_error IS NOT NULL ORDER BY id DESC LIMIT 1"
+            )
 
-        items = []
-        items_total = 0
-        if tab == "jobs":
-            items_total = jobs_active + job_counts["failed"]
-            rows = await conn.fetch(
-                """SELECT id, status, attempts, last_error,
-                          EXTRACT(EPOCH FROM created_at) AS ts,
-                          document->>'source_type' AS source_type,
-                          document->>'source_id' AS source_id,
-                          document->>'symbol' AS symbol,
-                          document->>'strategy' AS strategy
-                   FROM embedding_jobs
-                   WHERE status IN ('pending', 'queued', 'processing', 'failed')
-                   ORDER BY id DESC
-                   LIMIT $1 OFFSET $2""",
-                limit,
-                offset,
-            )
-            items = [
-                {
-                    "id": int(r["id"]),
-                    "source": "signal" if r["source_type"] == "signal" else "trade",
-                    "source_type": r["source_type"],
-                    "source_id": r["source_id"],
-                    "symbol": r["symbol"],
-                    "strategy": r["strategy"],
-                    "ts": float(r["ts"]) if r["ts"] is not None else None,
-                    "status": r["status"],
-                    "attempts": int(r["attempts"] or 0),
-                    "error": r["last_error"],
-                    "summary": r["last_error"] or f"Deneme: {int(r['attempts'] or 0)}",
-                }
-                for r in rows
-            ]
-        else:
-            is_ready = tab == "ready"
-            exists_op = "EXISTS" if is_ready else "NOT EXISTS"
-            trade_status_sql = (
-                "'ready'"
-                if is_ready
-                else """CASE WHEN EXISTS (
-                                 SELECT 1 FROM embedding_jobs j
-                                 WHERE j.status IN ('pending','queued','processing')
-                                   AND j.document->>'source_type' IN ('trade_historical','trade_exit')
-                                   AND j.document->>'source_id' = t.id::text
-                               ) THEN 'queued' ELSE 'missing' END"""
-            )
-            signal_status_sql = (
-                "'ready'"
-                if is_ready
-                else """CASE WHEN EXISTS (
-                                 SELECT 1 FROM embedding_jobs j
-                                 WHERE j.status IN ('pending','queued','processing')
-                                   AND j.document->>'source_type' = 'signal'
-                                   AND j.document->>'source_id' = s.id::text
-                               ) THEN 'queued' ELSE 'missing' END"""
-            )
-            parts = []
-            if source in ("all", "trade"):
-                parts.append(
-                    f"""SELECT 'trade' AS source, t.id::text AS source_id, t.symbol, t.strategy,
-                               COALESCE(t.exit_time, t.entry_time, 0) AS ts,
-                               {trade_status_sql} AS status,
-                               t.reason AS summary
-                        FROM trades t
-                        WHERE {exists_op} (
-                          SELECT 1 FROM memory_documents md
-                          WHERE md.source_type IN ('trade_historical', 'trade_exit')
-                            AND md.source_id = t.id::text
-                            AND md.embedding_status = 'ready'
-                            AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
-                        )"""
+            if tab == "jobs":
+                items_total = jobs_active + job_counts["failed"]
+                rows = await conn.fetch(
+                    """SELECT id, status, attempts, last_error,
+                              EXTRACT(EPOCH FROM created_at) AS ts,
+                              document->>'source_type' AS source_type,
+                              document->>'source_id' AS source_id,
+                              document->>'symbol' AS symbol,
+                              document->>'strategy' AS strategy
+                       FROM embedding_jobs
+                       WHERE status IN ('pending', 'queued', 'processing', 'failed')
+                       ORDER BY id DESC
+                       LIMIT $1 OFFSET $2""",
+                    limit,
+                    offset,
                 )
-            if source in ("all", "signal"):
-                parts.append(
-                    f"""SELECT 'signal' AS source, s.id::text AS source_id, s.symbol, s.strategy,
-                               COALESCE(s.timestamp, 0) AS ts,
-                               {signal_status_sql} AS status,
-                               s.reason AS summary
-                        FROM signals s
-                        WHERE {exists_op} (
-                          SELECT 1 FROM memory_documents md
-                          WHERE md.source_type = 'signal'
-                            AND md.source_id = s.id::text
-                            AND md.embedding_status = 'ready'
-                            AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
-                        )"""
+                items = [
+                    {
+                        "id": int(r["id"]),
+                        "source": "signal" if r["source_type"] == "signal" else "trade",
+                        "source_type": r["source_type"],
+                        "source_id": r["source_id"],
+                        "symbol": r["symbol"],
+                        "strategy": r["strategy"],
+                        "ts": float(r["ts"]) if r["ts"] is not None else None,
+                        "status": r["status"],
+                        "attempts": int(r["attempts"] or 0),
+                        "error": r["last_error"],
+                        "summary": r["last_error"] or f"Deneme: {int(r['attempts'] or 0)}",
+                    }
+                    for r in rows
+                ]
+            else:
+                is_ready = tab == "ready"
+                exists_op = "EXISTS" if is_ready else "NOT EXISTS"
+                trade_status_sql = (
+                    "'ready'"
+                    if is_ready
+                    else """CASE WHEN EXISTS (
+                                     SELECT 1 FROM embedding_jobs j
+                                     WHERE j.status IN ('pending','queued','processing')
+                                       AND j.document->>'source_type' IN ('trade_historical','trade_exit')
+                                       AND j.document->>'source_id' = t.id::text
+                                   ) THEN 'queued' ELSE 'missing' END"""
                 )
-            union_sql = " UNION ALL ".join(parts)
-            items_total = int(await conn.fetchval(f"SELECT COUNT(*) FROM ({union_sql}) sub", selected_model_id) or 0)
-            rows = await conn.fetch(
-                f"SELECT * FROM ({union_sql}) sub ORDER BY ts DESC LIMIT $2 OFFSET $3",
-                selected_model_id,
-                limit,
-                offset,
-            )
-            items = [
-                {
-                    "source": r["source"],
-                    "source_id": r["source_id"],
-                    "symbol": r["symbol"],
-                    "strategy": r["strategy"],
-                    "ts": float(r["ts"]) if r["ts"] is not None else None,
-                    "status": r["status"],
-                    "error": None,
-                    "summary": r["summary"],
-                }
-                for r in rows
-            ]
+                signal_status_sql = (
+                    "'ready'"
+                    if is_ready
+                    else """CASE WHEN EXISTS (
+                                     SELECT 1 FROM embedding_jobs j
+                                     WHERE j.status IN ('pending','queued','processing')
+                                       AND j.document->>'source_type' = 'signal'
+                                       AND j.document->>'source_id' = s.id::text
+                                   ) THEN 'queued' ELSE 'missing' END"""
+                )
+                parts = []
+                if source in ("all", "trade"):
+                    parts.append(
+                        f"""SELECT 'trade' AS source, t.id::text AS source_id, t.symbol, t.strategy,
+                                   COALESCE(t.exit_time, t.entry_time, 0) AS ts,
+                                   {trade_status_sql} AS status,
+                                   t.reason AS summary
+                            FROM trades t
+                            WHERE {exists_op} (
+                              SELECT 1 FROM memory_documents md
+                              WHERE md.source_type IN ('trade_historical', 'trade_exit')
+                                AND md.source_id = t.id::text
+                                AND md.embedding_status = 'ready'
+                                AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                            )"""
+                    )
+                if source in ("all", "signal"):
+                    parts.append(
+                        f"""SELECT 'signal' AS source, s.id::text AS source_id, s.symbol, s.strategy,
+                                   COALESCE(s.timestamp, 0) AS ts,
+                                   {signal_status_sql} AS status,
+                                   s.reason AS summary
+                            FROM signals s
+                            WHERE {exists_op} (
+                              SELECT 1 FROM memory_documents md
+                              WHERE md.source_type = 'signal'
+                                AND md.source_id = s.id::text
+                                AND md.embedding_status = 'ready'
+                                AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                            )"""
+                    )
+                union_sql = " UNION ALL ".join(parts)
+                items_total = int(
+                    await conn.fetchval(f"SELECT COUNT(*) FROM ({union_sql}) sub", selected_model_id) or 0
+                )
+                rows = await conn.fetch(
+                    f"SELECT * FROM ({union_sql}) sub ORDER BY ts DESC LIMIT $2 OFFSET $3",
+                    selected_model_id,
+                    limit,
+                    offset,
+                )
+                items = [
+                    {
+                        "source": r["source"],
+                        "source_id": r["source_id"],
+                        "symbol": r["symbol"],
+                        "strategy": r["strategy"],
+                        "ts": float(r["ts"]) if r["ts"] is not None else None,
+                        "status": r["status"],
+                        "error": None,
+                        "summary": r["summary"],
+                    }
+                    for r in rows
+                ]
+    except Exception as exc:
+        logger.warning("embeddings overview DB sorgusu başarısız: %s", exc)
+        db_error = str(exc)
 
     total_sources = trades_total + signals_total
     total_embedded = trades_embedded + signals_embedded
@@ -607,8 +646,10 @@ async def memory_embeddings_overview(
 
     return {
         "enabled": True,
+        "db_error": db_error,
         "models": models,
         "selected_model_id": selected_model_id,
+        "token_usage": token_usage,
         "counts": {
             "trades_total": trades_total,
             "trades_embedded": trades_embedded,
@@ -776,6 +817,17 @@ async def retry_failed_embeddings(request: Request = None):
         )
     await embedding_worker._fill_from_persistence()
     return {"ok": True, "retried": len(rows)}
+
+
+@router.post("/api/memory/embeddings/usage/reset")
+async def reset_embedding_usage(payload: dict | None = Body(default=None), request: Request = None):
+    from app.api_common import require_admin as _require_admin
+
+    _require_admin(request)
+    req_model_id = payload.get("model_id") if isinstance(payload, dict) else None
+    req_model_id = int(req_model_id) if req_model_id not in (None, "") else None
+    usage = await database.reset_embedding_token_usage(req_model_id)
+    return {"ok": True, "usage": usage}
 
 
 @router.post("/api/memory/repair-historical")

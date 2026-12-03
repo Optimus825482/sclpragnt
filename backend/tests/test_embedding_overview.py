@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from app import database, embedding_worker  # noqa: E402
+from app import database, embedding_worker, llm_analysis  # noqa: E402
 from app.routers import system as system_router  # noqa: E402
 
 
@@ -87,17 +87,19 @@ class EmbeddingWorkerModelIdTests(unittest.TestCase):
 
 class EmbeddingOverviewRouterTests(unittest.TestCase):
     def test_overview_returns_models_counts_progress_and_items(self):
-        models = [
-            {
-                "id": 3,
-                "name": "voyage-4-lite",
-                "dimensions": 2048,
-                "enabled": True,
-                "provider_id": 1,
-                "provider_name": "Voyage",
-                "provider_enabled": True,
-            }
-        ]
+        llm_cfg = {
+            "providers": [{"id": 1, "name": "Voyage", "base_url": "https://api.voyageai.com/v1", "enabled": True}],
+            "models": [
+                {
+                    "id": 3,
+                    "provider_id": 1,
+                    "name": "voyage-4-lite",
+                    "model_type": "embedding",
+                    "dimensions": 2048,
+                    "enabled": True,
+                }
+            ],
+        }
         job_rows = [{"status": "pending", "cnt": 2}, {"status": "failed", "cnt": 1}]
         item_rows = [
             {
@@ -111,20 +113,41 @@ class EmbeddingOverviewRouterTests(unittest.TestCase):
             }
         ]
         conn = _FakeConn(
-            fetch_rows=[models, job_rows, item_rows],
+            fetch_rows=[job_rows, item_rows],
             fetchval_values=[5, 3, 2, 1, "timeout", 5],
             fetchrow_value={"documents": 3, "ready": 3},
         )
         pool = _FakePool(conn)
 
         async def scenario():
-            with mock.patch.object(system_router, "_main_pg_pool", return_value=pool):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(database, "get_llm_config", mock.AsyncMock(return_value=llm_cfg)))
+                stack.enter_context(
+                    mock.patch.object(
+                        database,
+                        "get_embedding_token_usage",
+                        mock.AsyncMock(
+                            return_value={
+                                "total_tokens": 12500,
+                                "requests": 4,
+                                "reset_at": None,
+                                "updated_at": 1700000000.0,
+                            }
+                        ),
+                    )
+                )
+                stack.enter_context(mock.patch.object(system_router, "_main_pg_pool", return_value=pool))
                 return await system_router.memory_embeddings_overview(tab="missing", source="all", limit=50, offset=0)
 
         out = asyncio.run(scenario())
         assert out["enabled"] is True
         assert out["selected_model_id"] == 3
         assert out["models"][0]["name"] == "voyage-4-lite"
+        assert out["models"][0]["is_voyage"] is True
+        assert out["token_usage"]["total_tokens"] == 12500
+        assert out["token_usage"]["free_quota_tokens"] == 200_000_000
+        assert out["token_usage"]["remaining_estimated_tokens"] == 200_000_000 - 12500
+        assert out["token_usage"]["dashboard_url"] == "https://dash.voyageai.com/"
         assert out["progress"]["total_sources"] == 8
         assert out["progress"]["total_embedded"] == 3
         assert out["progress"]["total_missing"] == 5
@@ -197,3 +220,78 @@ class EmbeddingOverviewRouterTests(unittest.TestCase):
 
         out = asyncio.run(scenario())
         assert out == {"ok": True, "retried": 2}
+
+    def test_reset_usage_endpoint(self):
+        async def scenario():
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch("app.api_common.require_admin", lambda req: None))
+                stack.enter_context(
+                    mock.patch.object(
+                        database,
+                        "reset_embedding_token_usage",
+                        mock.AsyncMock(
+                            return_value={
+                                "total_tokens": 0,
+                                "requests": 0,
+                                "reset_at": 1700000999.0,
+                                "updated_at": 1700000999.0,
+                            }
+                        ),
+                    )
+                )
+                return await system_router.reset_embedding_usage(payload={"model_id": 3}, request=None)
+
+        out = asyncio.run(scenario())
+        assert out["ok"] is True
+        assert out["usage"]["total_tokens"] == 0
+
+    def test_embedding_records_usage_tokens(self):
+        import json
+
+        class _FakeResp:
+            status = 200
+
+            def __init__(self, body):
+                self._raw = json.dumps(body).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+        recorded = []
+
+        async def fake_record(model_id, tokens):
+            recorded.append((model_id, tokens))
+
+        async def fake_open(req, timeout=None):
+            return _FakeResp({"data": [{"embedding": [0.1, 0.2]}], "usage": {"total_tokens": 420}})
+
+        async def scenario():
+            llm_analysis._EMBED_CACHE.clear()
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(
+                    mock.patch.object(
+                        database,
+                        "get_embedding_llm_config",
+                        mock.AsyncMock(
+                            return_value={
+                                "model": {
+                                    "id": 55,
+                                    "name": "voyage-4-lite",
+                                    "model_type": "embedding",
+                                    "dimensions": 2,
+                                },
+                                "provider": {"base_url": "https://api.voyageai.com/v1", "api_key_encrypted": "enc"},
+                            }
+                        ),
+                    )
+                )
+                stack.enter_context(mock.patch.object(llm_analysis, "_validate_provider_url_sync", lambda u: u))
+                stack.enter_context(mock.patch.object(llm_analysis, "decrypt_key", lambda *a, **k: "key"))
+                stack.enter_context(mock.patch.object(llm_analysis, "safe_provider_open", fake_open))
+                stack.enter_context(mock.patch.object(database, "record_embedding_token_usage", fake_record))
+                return await llm_analysis.embedding("ornek metin")
+
+        out = asyncio.run(scenario())
+        assert out["status"] == "ok"
+        assert out["usage_tokens"] == 420
+        assert recorded == [(55, 420)]

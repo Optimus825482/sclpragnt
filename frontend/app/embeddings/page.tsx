@@ -12,7 +12,20 @@ type EmbeddingModel = {
   enabled: boolean;
   provider_id: number;
   provider_name: string;
+  provider_base_url?: string;
   provider_enabled: boolean;
+  is_voyage?: boolean;
+};
+
+type TokenUsage = {
+  total_tokens: number;
+  requests: number;
+  reset_at: number | null;
+  updated_at: number | null;
+  is_voyage: boolean;
+  free_quota_tokens: number | null;
+  remaining_estimated_tokens: number | null;
+  dashboard_url: string | null;
 };
 
 type OverviewItem = {
@@ -31,8 +44,10 @@ type OverviewItem = {
 
 type OverviewData = {
   enabled: boolean;
+  db_error?: string | null;
   models: EmbeddingModel[];
   selected_model_id: number | null;
+  token_usage?: TokenUsage;
   counts: {
     trades_total: number;
     trades_embedded: number;
@@ -94,6 +109,7 @@ export default function EmbeddingsPage() {
   const [offset, setOffset] = useState(0);
   const [starting, setStarting] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [resettingUsage, setResettingUsage] = useState(false);
 
   const loadOverview = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setError(null);
@@ -111,8 +127,12 @@ export default function EmbeddingsPage() {
       const body = await res.json();
       if (!res.ok) throw new Error(body?.detail || "Embedding durumu alınamadı");
       setData(body as OverviewData);
-      if (!selectedModelId && body?.selected_model_id != null) {
-        setSelectedModelId(String(body.selected_model_id));
+      const modelList: EmbeddingModel[] = Array.isArray(body?.models) ? body.models : [];
+      if (modelList.length > 0) {
+        const exists = selectedModelId && modelList.some((m) => String(m.id) === selectedModelId);
+        if (!exists) {
+          setSelectedModelId(String(body?.selected_model_id ?? modelList[0].id));
+        }
       }
     } catch (err) {
       if (!opts?.silent) {
@@ -175,6 +195,28 @@ export default function EmbeddingsPage() {
     }
   };
 
+  const resetUsage = async () => {
+    if (!window.confirm("Uygulama içi embedding token sayacı sıfırlansın mı?")) return;
+    setResettingUsage(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest(`${API_BASE}/api/memory/embeddings/usage/reset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model_id: selectedModelId ? Number(selectedModelId) : null }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.detail || "Token sayacı sıfırlanamadı");
+      setNotice("Uygulama içi token sayacı sıfırlandı.");
+      await loadOverview({ silent: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Token sayacı sıfırlanamadı");
+    } finally {
+      setResettingUsage(false);
+    }
+  };
+
   const progress = data?.progress ?? {
     total_sources: 0,
     total_embedded: 0,
@@ -205,6 +247,11 @@ export default function EmbeddingsPage() {
   const totalPages = Math.max(1, Math.ceil(itemsTotal / PAGE_SIZE));
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
   const pctClamped = Math.max(0, Math.min(100, Number(progress.percent || 0)));
+  const tokenUsage = data?.token_usage;
+  const quotaPct =
+    tokenUsage?.is_voyage && tokenUsage.free_quota_tokens
+      ? Math.min(100, Math.max(0, (tokenUsage.total_tokens / tokenUsage.free_quota_tokens) * 100))
+      : 0;
 
   return (
     <div className="space-y-4">
@@ -233,6 +280,12 @@ export default function EmbeddingsPage() {
       {data && !data.enabled && (
         <div role="alert" className="card border-yellow-400/40 bg-yellow-400/10 text-xs text-yellow-200">
           PostgreSQL memory backend aktif değil. Embedding yönetimi için PostgreSQL bağlantısı gerekir.
+        </div>
+      )}
+
+      {data?.db_error && (
+        <div role="alert" className="card border-yellow-400/40 bg-yellow-400/10 text-xs text-yellow-200 break-all">
+          Veritabanı sorgu uyarısı: {data.db_error}
         </div>
       )}
 
@@ -353,6 +406,82 @@ export default function EmbeddingsPage() {
             Son hata: {jobs.last_error || data?.worker?.last_error}
           </p>
         )}
+      </div>
+
+      {/* Token kullanımı ve Voyage Free Kota takibi */}
+      <div className="card bg-bunker-950 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="eyebrow text-sky-300">TOKEN KULLANIMI &amp; FREE KOTA</span>
+            <p className="text-xs text-bunker-muted mt-1">
+              Bu sayaç yalnızca bu uygulamanın yaptığı embedding isteklerinden dönen{" "}
+              <code className="text-white">usage.total_tokens</code> değerlerini toplar; kesin bakiye için Voyage
+              Dashboard&apos;a bakın.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {tokenUsage?.dashboard_url && (
+              <a
+                href={tokenUsage.dashboard_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg border border-sky-400/50 text-sky-300 hover:bg-sky-400/10 font-mono text-xs transition-colors"
+              >
+                Voyage Dashboard ↗
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => void resetUsage()}
+              disabled={resettingUsage}
+              className="px-3 py-1.5 rounded-lg border border-bunker-700 text-bunker-muted hover:text-white hover:border-bunker-500 font-mono text-xs disabled:opacity-40 active:scale-[0.97] transition-transform"
+            >
+              {resettingUsage ? "SIFIRLANIYOR..." : "SAYACI SIFIRLA"}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
+          <div className="rounded-lg border border-bunker-800 bg-bunker-900/50 p-3">
+            <p className="text-[11px] text-bunker-muted">HARCANAN TOKEN</p>
+            <p className="text-lg font-bold text-white mt-0.5">
+              {(tokenUsage?.total_tokens ?? 0).toLocaleString("tr-TR")}
+            </p>
+          </div>
+          <div className="rounded-lg border border-bunker-800 bg-bunker-900/50 p-3">
+            <p className="text-[11px] text-bunker-muted">İSTEK SAYISI</p>
+            <p className="text-lg font-bold text-white mt-0.5">
+              {(tokenUsage?.requests ?? 0).toLocaleString("tr-TR")}
+            </p>
+          </div>
+          {tokenUsage?.is_voyage && tokenUsage.free_quota_tokens ? (
+            <div className="rounded-lg border border-bunker-800 bg-bunker-900/50 p-3 col-span-2">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-bunker-muted">
+                <span>TAHMİNİ KALAN FREE KOTA (200M)</span>
+                <span className="text-neon-green font-semibold">
+                  {(tokenUsage.remaining_estimated_tokens ?? 0).toLocaleString("tr-TR")} /{" "}
+                  {tokenUsage.free_quota_tokens.toLocaleString("tr-TR")}
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-bunker-950 border border-bunker-800 mt-2">
+                <div
+                  className="h-full rounded-full bg-sky-400 transition-[width] duration-300 ease-out"
+                  style={{ width: `${quotaPct.toFixed(2)}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-bunker-muted mt-1.5">
+                Son sıfırlama: {tokenUsage.reset_at ? fmtDateTime(tokenUsage.reset_at) : "—"}
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-bunker-800 bg-bunker-900/50 p-3 col-span-2">
+              <p className="text-[11px] text-bunker-muted">SON SIFIRLAMA</p>
+              <p className="text-sm font-semibold text-white mt-1">
+                {tokenUsage?.reset_at ? fmtDateTime(tokenUsage.reset_at) : "Henüz sıfırlanmadı"}
+              </p>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Özet KPI kartları */}
