@@ -25,7 +25,7 @@ STARTING_CASH = 10_000.0
 NOTIONAL = 1_000.0
 MAX_OPEN_POSITIONS = 5
 COOLDOWN_SEC = 30 * 60
-MAX_HOLD_SEC = 4 * 3600
+MAX_HOLD_SEC = 8 * 3600
 UNIVERSE_SIZE = 40
 SCAN_POLL_SEC = 30
 
@@ -377,7 +377,7 @@ def _compute_entry_plan(ev: dict) -> tuple[float, float, float]:
     struct_sl = min(float(ev["bb_lower"]), float(ev["sma20"]) * 0.992)
     sl_pct = max(0.012, min(0.025, (entry_price - struct_sl) / entry_price))
     initial_stop = entry_price * (1.0 - sl_pct)
-    tp_price = entry_price * 1.040
+    tp_price = entry_price * 1.120
     return entry_price, initial_stop, tp_price
 
 
@@ -536,7 +536,7 @@ def _evaluate_open_row_step(
     notional = float(row.get("notional_try") or NOTIONAL)
     opened_at = float(row["opened_at"] or now)
     stop_price = float(row["trailing_stop_price"] or row["initial_stop_price"])
-    tp_price = float(row["tp_price"] or (entry * 1.04))
+    tp_price = float(row["tp_price"] or (entry * 1.12))
     peak = float(row.get("peak_price") or entry)
     be_armed = int(row.get("be_armed") or 0)
 
@@ -566,10 +566,10 @@ def _evaluate_open_row_step(
         exit_reason = "trailing_stop" if be_armed else "structural_stop"
     elif bar_hi >= tp_price:
         exit_price = tp_price
-        exit_reason = "take_profit_4pct"
+        exit_reason = "take_profit_12pct"
     elif (now - opened_at) >= MAX_HOLD_SEC:
         exit_price = mark_price
-        exit_reason = "time_4h"
+        exit_reason = "time_8h"
 
     if exit_price is not None and exit_reason is not None:
         net_pct = _net_pct(entry, exit_price)
@@ -590,7 +590,10 @@ def _evaluate_open_row_step(
     prev_stop = stop_price
     if peak_net_pct >= 1.5:
         be_armed = 1
-        stop_price = max(stop_price, entry * 1.001, peak * 0.990)
+        stop_price = max(stop_price, entry * 1.001)
+    if peak_net_pct >= 2.5:
+        be_armed = 1
+        stop_price = max(stop_price, peak * 0.985)
     mark_net = _net_pct(entry, mark_price)
     return {
         "action": "hold",
@@ -942,7 +945,7 @@ async def report(day: date | None = None, include_archived: bool = False) -> dic
         "initial_cash": STARTING_CASH,
         "notional": NOTIONAL,
         "max_open_positions": MAX_OPEN_POSITIONS,
-        "hold_hours": 4,
+        "hold_hours": 8,
         "fee_taker_pct": round(FEE_TAKER * 100.0, 3),
         "summary": {
             "signals": len(rows),

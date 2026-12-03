@@ -1775,6 +1775,18 @@ class Config:
             "trailing_gap_pct": 0.8,
             "tp_primary_exit_enabled": False,
         },
+        "runner_12pct": {
+            "stop_loss_pct": 2.5,
+            "trailing_trigger_pct": 2.5,
+            "trailing_gap_pct": 1.5,
+            "tp_primary_exit_enabled": False,
+            "breakeven_enabled": True,
+            "breakeven_trigger_pct": 1.5,
+            "breakeven_buffer_pct": 0.1,
+            "max_target_pct": 12.0,
+            "tp_cancel_on_trail": True,
+            "max_hold_minutes": 480.0,
+        },
     }
     # TP-CANCEL-ON-TRAIL (2026-10-09, opsiyonel — varsayilan KAPALI, canlida
     # KAPALI BIRAKILDI: bkz. asagidaki canli-parametre bulgusu).
@@ -2024,7 +2036,15 @@ class Config:
         if overlay is None:
             name = "mevcut"
             overlay = {}
-        base.update({k: v for k, v in dict(overlay).items() if k in base})
+        _extra_keys = {
+            "breakeven_enabled",
+            "breakeven_trigger_pct",
+            "breakeven_buffer_pct",
+            "max_target_pct",
+            "tp_cancel_on_trail",
+            "max_hold_minutes",
+        }
+        base.update({k: v for k, v in dict(overlay).items() if k in base or k in _extra_keys})
         base["profile"] = name
         return base
 

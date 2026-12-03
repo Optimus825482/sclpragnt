@@ -168,7 +168,7 @@ export default function M5SqueezeMonitorTab() {
                   <th className="py-2 pr-3">NET %</th>
                   <th className="py-2 pr-3">ZİRVE %</th>
                   <th className="py-2 pr-3">STOP / TRAIL</th>
-                  <th className="py-2 pr-3">HEDEF (+%4)</th>
+                  <th className="py-2 pr-3">HEDEF (+%12)</th>
                   <th className="py-2">AÇILIŞ</th>
                 </tr>
               </thead>

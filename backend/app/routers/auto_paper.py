@@ -2,7 +2,7 @@
 
 Mimari:
   monitoring.py _notify() → auto_paper.py try_open_from_notification()
-  
+
 Her bildirim oluştuğunda monitoring.py'deki _notify() fonksiyonunun sonunda bu
 modül çağrılır. Açılan pozisyonlar yalnızca auto_paper_trades tablosunda
 izlenir; SL/TP/breakeven yönetimi ayrı bir background loop'la yapılır.
@@ -15,6 +15,7 @@ gross - (entry+exit) komisyon; pnl_pct aynı tabandan türetilir. Açılış ve
 kapanış database.open_auto_paper_trade / close_auto_paper_trade içinde tek
 transaction'dır (advisory lock ile yarış koruması).
 """
+
 import asyncio
 import json
 import logging
@@ -28,6 +29,7 @@ from fastapi import APIRouter, HTTPException, Request
 from app.config import config
 from app import database, derivatives_service, ma_buy_profiles, notification_plan, paper_ledger, security
 from app.api_common import log_user_action, _background_tasks, _start_background, _fresh_public_price
+
 # R3-06: likidite + korelasyon küme kapıları (velocity-auto ile aynı kaynak)
 # için analyzer örneği kullanılır (state'ten; market ile aynı yaşam döngüsü).
 from app.state import market, analyzer, extend_stream_universe
@@ -43,6 +45,7 @@ def _session_username(request: Request) -> str | None:
     except Exception:
         return None
     return (user or {}).get("username")
+
 
 logger = logging.getLogger("scalper.auto_paper")
 router = APIRouter()
@@ -66,9 +69,11 @@ def _price_evidence(price: float, quote: dict | None, *, observed_at: float) -> 
 def _candle_price(quote: dict | None) -> bool:
     if not quote:
         return False
-    return (quote.get("candle_close_time_ms") is not None
-            or bool(quote.get("candle_timeframe"))
-            or "kline" in str(quote.get("source") or "").lower())
+    return (
+        quote.get("candle_close_time_ms") is not None
+        or bool(quote.get("candle_timeframe"))
+        or "kline" in str(quote.get("source") or "").lower()
+    )
 
 
 def _settlement_input(reason: str, current: float, trigger: float | None = None) -> float:
@@ -78,6 +83,7 @@ def _settlement_input(reason: str, current: float, trigger: float | None = None)
         evidence["trigger_price"] = trigger
     return paper_ledger.exit_fill(reason, current, trigger)
 
+
 #: 2026-10-18: push kapısı / nabız istisnası engel nedenleri. Nabız nedeni Türkçe metin olarak kalır:
 #: Radar → TARAMA LOGLARI satırı ("paper: engellendi (...)") eskisiyle birebir aynı görünsün.
 _REASON_NO_PUSH = "push_bildirimi_yok"
@@ -85,7 +91,13 @@ _REASON_HEARTBEAT = "teyitsiz nabız bildirimi paper açmaz"
 # Skorsuz kural sinyali kaynakları: skor/mod kapısı yerine kendi anahtarı (bkz. `_try_open_impl`).
 _RULE_SIGNAL_SOURCES = frozenset({"ma_buy", "n7", "kdj_dip", "supertrend", "ema_bounce"})
 #: Kural sinyali kaynağının kendi otonom paper anahtarı (2026-10-28: N7 eklendi, 2026-10-31: KDJ ve SuperTrend eklendi).
-_RULE_SIGNAL_SWITCHES = {"ma_buy": "MA_BUY_AUTO_PAPER_ENABLED", "n7": "N7_AUTO_PAPER_ENABLED", "kdj_dip": "KDJ_AUTO_PAPER_ENABLED", "supertrend": "SUPERTREND_AUTO_PAPER_ENABLED", "ema_bounce": "EMA_BOUNCE_AUTO_PAPER_ENABLED"}
+_RULE_SIGNAL_SWITCHES = {
+    "ma_buy": "MA_BUY_AUTO_PAPER_ENABLED",
+    "n7": "N7_AUTO_PAPER_ENABLED",
+    "kdj_dip": "KDJ_AUTO_PAPER_ENABLED",
+    "supertrend": "SUPERTREND_AUTO_PAPER_ENABLED",
+    "ema_bounce": "EMA_BOUNCE_AUTO_PAPER_ENABLED",
+}
 #: 2026-10-21: çıkış profilli işlem (MA BUY H4) iz süren stop kuralını profilden alır (`ma_buy_profiles.manage_params`):
 #: 19:46 kararı — tetik %3 / mesafe %1,5, başabaş stop ve dinamik tetik/mesafe YOK (replay simülasyonuyla birebir).
 
@@ -120,6 +132,8 @@ def _exit_defaults() -> dict:
         "tp_primary_exit_enabled": bool(getattr(config, "AUTO_PAPER_TP_PRIMARY_ENABLED", False)),
         "profile": "mevcut",
     }
+
+
 #: Madde 1: REST de başarısızken zorla kapanış için max_hold çarpanı.
 _STALE_FORCE_CLOSE_FACTOR = float(getattr(config, "AUTO_PAPER_STALE_FORCE_CLOSE_FACTOR", 1.5))
 
@@ -152,6 +166,8 @@ def _stale_ticker_log_gate(symbol: str, now: float) -> bool:
         _STALE_TICKER_LOG_AT[symbol] = now
         return True
     return False
+
+
 # 2026-10-15 (radar iyileştirme): zaman-durdurma (time-stop) — VARSAYILAN KAPALI (0).
 # AUTO_PAPER_TIME_STOP_MIN dk sonra kâr, AUTO_PAPER_TIME_STOP_MIN_PROFIT_PCT'in
 # altındaysa pozisyon kapatılır (reason="time_stop").
@@ -313,6 +329,7 @@ async def _log_blocked_decision(symbol: str, reason: str, price: float, extra: d
     """Otonom işlem engellerini decision_logs tablosuna kaydeder (OTONOM KARAR AKIŞI şeffaflığı)."""
     try:
         from app import database
+
         reason_tr_map = {
             "stale_ticker": "Taze fiyat alınamadı (REST ve bildirim fiyatı bayat)",
             "not_passing": "Aday panel kriterlerini karşılamadı (passes=False)",
@@ -349,15 +366,17 @@ async def _log_blocked_decision(symbol: str, reason: str, price: float, extra: d
             if liq_reason:
                 human_reason += f" ({liq_reason})"
 
-        await database.save_decision_log({
-            "timestamp": time.time(),
-            "symbol": symbol,
-            "strategy": "AUTO_PAPER",
-            "decision": "ENTRY_BLOCKED",
-            "reason": human_reason,
-            "price": price,
-            "metadata": {"blocked_reason": reason, **extra},
-        })
+        await database.save_decision_log(
+            {
+                "timestamp": time.time(),
+                "symbol": symbol,
+                "strategy": "AUTO_PAPER",
+                "decision": "ENTRY_BLOCKED",
+                "reason": human_reason,
+                "price": price,
+                "metadata": {"blocked_reason": reason, **extra},
+            }
+        )
     except Exception as exc:
         logger.debug("auto_paper %s log_blocked_decision hatası: %s", symbol, exc)
 
@@ -377,8 +396,7 @@ async def _liquidity_cluster_gate(symbol: str, order_value: float, balance: floa
     liquid = True
     details = {}
     try:
-        liquid, details = await analyzer.entry_liquidity_preflight(
-            symbol, "AUTO_PAPER", order_value)
+        liquid, details = await analyzer.entry_liquidity_preflight(symbol, "AUTO_PAPER", order_value)
     except Exception as exc:
         logger.warning("auto_paper %s likidite ön-kapı değerlendirmesi atlandı: %s", symbol, exc)
     if not liquid:
@@ -398,6 +416,7 @@ async def _liquidity_cluster_gate(symbol: str, order_value: float, balance: floa
         block["cluster"] = cluster
         return block
     return None
+
 
 # ---------------------------------------------------------------------------
 # Background loop state
@@ -500,8 +519,7 @@ def summarize_entry_latency(rows: list, share_sec: float = _ENTRY_LATENCY_SHARE_
     }
 
 
-def record_entry_latency(symbol: str, trade_id, entry_time, entry_price, notification: dict,
-                         market_price=None) -> dict:
+def record_entry_latency(symbol: str, trade_id, entry_time, entry_price, notification: dict, market_price=None) -> dict:
     """Açılışta gecikme/kayma ölç, halka tampona yaz, eşik aşılırsa WARNING bas.
 
     Hiçbir koşulda istisna fırlatmaz (gözlem, girişi bozmamalı).
@@ -526,15 +544,22 @@ def record_entry_latency(symbol: str, trade_id, entry_time, entry_price, notific
         _ENTRY_LATENCY_LOG.append(rec)
         warn_sec = float(getattr(config, "AUTO_PAPER_ENTRY_LATENCY_WARN_SEC", 15.0))
         if latency is not None and latency > warn_sec:
-            logger.warning("auto_paper %s: GİRİŞ GECİKMESİ yüksek %.1fs > %.0fs (kayma %s%%, "
-                           "bildirim=%s) — bildirim→dolum gecikmesi kenarı eritir",
-                           symbol, latency, warn_sec,
-                           (f"{slippage:+.3f}" if slippage is not None else "?"),
-                           notification.get("id"))
+            logger.warning(
+                "auto_paper %s: GİRİŞ GECİKMESİ yüksek %.1fs > %.0fs (kayma %s%%, "
+                "bildirim=%s) — bildirim→dolum gecikmesi kenarı eritir",
+                symbol,
+                latency,
+                warn_sec,
+                (f"{slippage:+.3f}" if slippage is not None else "?"),
+                notification.get("id"),
+            )
         else:
-            logger.info("auto_paper %s: giriş gecikmesi=%ss kayma=%s%%", symbol,
-                        (f"{latency:.1f}" if latency is not None else "?"),
-                        (f"{slippage:+.3f}" if slippage is not None else "?"))
+            logger.info(
+                "auto_paper %s: giriş gecikmesi=%ss kayma=%s%%",
+                symbol,
+                (f"{latency:.1f}" if latency is not None else "?"),
+                (f"{slippage:+.3f}" if slippage is not None else "?"),
+            )
         return rec
     except Exception as exc:  # pragma: no cover - savunma
         logger.debug("auto_paper %s: giriş gecikmesi ölçümü atlandı: %s", symbol, exc)
@@ -543,19 +568,26 @@ def record_entry_latency(symbol: str, trade_id, entry_time, entry_price, notific
 
 async def _fetch_recent_entry_latency_rows(limit: int = _ENTRY_LATENCY_STATS_LIMIT) -> list[dict]:
     """Son `limit` trade'in dolum zamanı/fiyatı + bildirimin detected_at/fiyatı (DB join)."""
+
     def op(conn):
         cur = conn.execute(
             "SELECT t.id, t.symbol, t.entry_time, t.entry_price, n.detected_at, n.price AS notif_price "
             "FROM auto_paper_trades t JOIN monitoring_notifications n ON n.id = t.notification_id "
-            "ORDER BY t.id DESC LIMIT ?", (int(limit),))
+            "ORDER BY t.id DESC LIMIT ?",
+            (int(limit),),
+        )
         out = []
         for r in cur.fetchall():
-            out.append({
-                "trade_id": r["id"], "symbol": r["symbol"],
-                "latency_sec": compute_entry_latency_sec(r["entry_time"], r["detected_at"]),
-                "slippage_pct": compute_entry_slippage_pct(r["entry_price"], r["notif_price"]),
-            })
+            out.append(
+                {
+                    "trade_id": r["id"],
+                    "symbol": r["symbol"],
+                    "latency_sec": compute_entry_latency_sec(r["entry_time"], r["detected_at"]),
+                    "slippage_pct": compute_entry_slippage_pct(r["entry_price"], r["notif_price"]),
+                }
+            )
         return out
+
     return await database._run_db(op)
 
 
@@ -600,8 +632,7 @@ def _cooldowns_to_payload() -> dict:
 async def _persist_cooldowns() -> None:
     """Cooldown haritalarını DB'ye yaz (restart amnezisini gider)."""
     try:
-        await database.set_llm_setting(
-            _AUTO_PAPER_STATE_KEY, json.dumps(_cooldowns_to_payload(), default=str))
+        await database.set_llm_setting(_AUTO_PAPER_STATE_KEY, json.dumps(_cooldowns_to_payload(), default=str))
     except Exception as exc:
         # Sessiz DEBUG yerine WARNING: persist hatası restart'ta cooldown kaybı
         # demektir (monitoring.py _persist_runtime_state ile aynı desen).
@@ -619,11 +650,9 @@ async def restore_runtime_state() -> None:
         sl = payload.get("stop_loss_cooldowns") or {}
         pw = payload.get("post_win_cooldowns") or {}
         if isinstance(sl, dict):
-            _stop_loss_cooldowns.update(
-                {str(k): float(v) for k, v in sl.items() if v and float(v) > now})
+            _stop_loss_cooldowns.update({str(k): float(v) for k, v in sl.items() if v and float(v) > now})
         if isinstance(pw, dict):
-            _post_win_cooldowns.update(
-                {str(k): float(v) for k, v in pw.items() if v and float(v) > now})
+            _post_win_cooldowns.update({str(k): float(v) for k, v in pw.items() if v and float(v) > now})
     except Exception as exc:
         logger.warning("auto_paper cooldown durumu geri yuklenemedi: %s", exc)
 
@@ -646,6 +675,7 @@ async def _push_gate(notification: dict) -> dict | None:
       taşımıyorsa (velocity zarfı, yeniden açma) son ufuk+5 dk (en az 20 dk) içinde push'lanmış kayıt aranır.
     - Kontrol hatasında AÇILMAZ (fail-closed). Engel yoksa None."""
     from app import notification_policy
+
     symbol = str(notification.get("symbol") or "").upper()
     if notification.get("notify_tier") == notification_policy.TIER_HEARTBEAT:
         return _blocked(symbol or "?", _REASON_HEARTBEAT)
@@ -664,6 +694,7 @@ def _note_scan_log(notification: dict, result) -> None:
     """Giriş sonucunu (açıldı / engellendi:neden / denenmedi) son radar tarama kaydına işle — TEK nokta."""
     try:
         from app import radar_scan_log
+
         radar_scan_log.note_paper_result((notification or {}).get("symbol"), result)
     except Exception:  # noqa: BLE001 — teşhis kaydı giriş akışını bozmaz
         pass
@@ -682,9 +713,6 @@ async def try_open_from_notification(notification: dict) -> dict | None:
         return result
     finally:
         _note_scan_log(notification, result)
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -718,8 +746,12 @@ async def _entry_context(notification: dict) -> tuple[dict | None, dict | None, 
     score = float(notification.get("score") or 0)
     min_score = float(settings.get("min_score", config.AUTO_PAPER_MIN_SCORE_DEFAULT))
     if not rule_signal and score < min_score:
-        return settings, _blocked(symbol, "score_below_min", price=0.0,
-                                  score=round(score, 1), min_score=min_score), symbol, rule_signal
+        return (
+            settings,
+            _blocked(symbol, "score_below_min", price=0.0, score=round(score, 1), min_score=min_score),
+            symbol,
+            rule_signal,
+        )
 
     allowed_modes = settings.get("allowed_modes") or []
     # 2026-11-25: `allowed_modes` radar modları için tasarlandı (trend_devam
@@ -731,8 +763,12 @@ async def _entry_context(notification: dict) -> tuple[dict | None, dict | None, 
     if allowed_modes and not rule_signal and _source != "super_scan":
         notif_mode = str(notification.get("mode") or "").strip()
         if notif_mode not in allowed_modes:
-            return settings, _blocked(symbol, "mode_not_allowed", mode=notif_mode,
-                                      allowed=allowed_modes), symbol, rule_signal
+            return (
+                settings,
+                _blocked(symbol, "mode_not_allowed", mode=notif_mode, allowed=allowed_modes),
+                symbol,
+                rule_signal,
+            )
 
     # VOLATİLİTE TABANI (2026-11-10 backtest bulgusu, varsayılan KAPALI).
     # MFE dağılımı volatiliteyle monoton artıyor; gerçek 1m mum replay'inde
@@ -753,7 +789,9 @@ async def _entry_context(notification: dict) -> tuple[dict | None, dict | None, 
             logger.warning(
                 "auto_paper: min_atr_pct=%.2f AMA trailing_enabled=False — "
                 "ATR filtresi devre dışı (kanıtı trailing çıkışına dayanır; "
-                "sabit TP/SL'de zarar verir)", min_atr)
+                "sabit TP/SL'de zarar verir)",
+                min_atr,
+            )
             _entry_context._atr_trail_warned = True
         min_atr = 0.0
     atr_pct = None
@@ -763,9 +801,12 @@ async def _entry_context(notification: dict) -> tuple[dict | None, dict | None, 
         except (TypeError, ValueError):
             atr_pct = 0.0
         if atr_pct > 0 and atr_pct < min_atr:
-            return settings, _blocked(symbol, "atr_below_min", price=0.0,
-                                      atr_pct=round(atr_pct, 3),
-                                      min_atr_pct=min_atr), symbol, rule_signal
+            return (
+                settings,
+                _blocked(symbol, "atr_below_min", price=0.0, atr_pct=round(atr_pct, 3), min_atr_pct=min_atr),
+                symbol,
+                rule_signal,
+            )
 
     # OI (OPEN INTEREST) DEGISIM KAPISI (2026-11-10, varsayilan KAPALI).
     # ILK GERCEK ONCU GOSTERGE: fiyat turevi degil, POZISYONLANMA verisi.
@@ -795,9 +836,14 @@ async def _entry_context(notification: dict) -> tuple[dict | None, dict | None, 
         except (TypeError, ValueError):
             oi_chg = None
         if oi_chg is not None and oi_chg < min_oi:
-            return settings, _blocked(symbol, "oi_change_below_min", price=0.0,
-                                      oi_change_pct=round(oi_chg, 2),
-                                      min_oi_change_pct=min_oi), symbol, rule_signal
+            return (
+                settings,
+                _blocked(
+                    symbol, "oi_change_below_min", price=0.0, oi_change_pct=round(oi_chg, 2), min_oi_change_pct=min_oi
+                ),
+                symbol,
+                rule_signal,
+            )
 
     diagnostics = notification.get("_paper_diagnostics")
     if diagnostics is not None:
@@ -821,8 +867,7 @@ async def _entry_dedup_gate(symbol: str, settings: dict) -> dict | None:
         _last_entry = None
     if _last_entry and (time.time() - _last_entry) < (dedup_min * 60.0):
         rem = round(dedup_min * 60.0 - (time.time() - _last_entry), 0)
-        return _blocked(symbol, "symbol_dedup", remaining_sec=rem,
-                        dedup_cooldown_minutes=dedup_min)
+        return _blocked(symbol, "symbol_dedup", remaining_sec=rem, dedup_cooldown_minutes=dedup_min)
     return None
 
 
@@ -858,6 +903,7 @@ def _entry_flag_gates(notification: dict, symbol: str) -> dict | None:
     if not _regime_badge and str(getattr(config, "RADAR_SHIELD_MODE", "badge")).lower() != "block":
         try:
             from app.routers.velocity import btc_shield_active
+
             if symbol not in ("BTCTRY", "BTCUSDT") and btc_shield_active():
                 _regime_badge = "BTC_BEAR_REGIME_SHIELD"
         except Exception:
@@ -883,11 +929,19 @@ def _entry_llm_gate(notification: dict, symbol: str, settings: dict) -> dict | N
         llm_c = 0.0
     min_c = float(settings.get("llm_min_confidence", 60.0))
     if llm_v in ("FAKE", "TUZAK") and llm_c >= 50:
-        logger.warning("auto_paper %s: LLM Ikinci Goz FAKE/TUZAK uyarisi verdi (Guven: %%%.0f) - islem acilmadi", symbol, llm_c)
-        return _blocked(symbol, "llm_fake_blocked", block_reason=f"LLM_FAKE_%{round(llm_c)}", verdict=llm_v, confidence=round(llm_c))
+        logger.warning(
+            "auto_paper %s: LLM Ikinci Goz FAKE/TUZAK uyarisi verdi (Guven: %%%.0f) - islem acilmadi", symbol, llm_c
+        )
+        return _blocked(
+            symbol, "llm_fake_blocked", block_reason=f"LLM_FAKE_%{round(llm_c)}", verdict=llm_v, confidence=round(llm_c)
+        )
     if llm_v == "DEVAM" and llm_c > 0 and llm_c < min_c:
-        logger.warning("auto_paper %s: LLM DEVAM dedi ancak guven yetersiz (%%%s < %%%s) - acilmadi", symbol, llm_c, min_c)
-        return _blocked(symbol, "llm_low_confidence", block_reason="LLM_LOW_CONFIDENCE", verdict=llm_v, confidence=round(llm_c))
+        logger.warning(
+            "auto_paper %s: LLM DEVAM dedi ancak guven yetersiz (%%%s < %%%s) - acilmadi", symbol, llm_c, min_c
+        )
+        return _blocked(
+            symbol, "llm_low_confidence", block_reason="LLM_LOW_CONFIDENCE", verdict=llm_v, confidence=round(llm_c)
+        )
     return None
 
 
@@ -895,46 +949,71 @@ def _entry_suite_gates(notification: dict, symbol: str) -> dict | None:
     """FinCon tuzak kalkanı + OBV/CMF + Wyckoff VSA kapıları."""
     try:
         from app.ai_trading_suite import evaluate_trap_shield
+
         trap_verdict = evaluate_trap_shield(
             symbol=symbol,
             indicators={
                 "rsi": float(notification.get("rsi") or 50.0),
                 "volume_ratio": float(notification.get("volume_ratio") or 1.0),
                 "adx": float(notification.get("adx") or 20.0),
-            }
+            },
         )
         if trap_verdict.protective_veto:
-            logger.warning("auto_paper %s: FinCon Tuzak Kalkani VETOSU verdi (Benzerlik: %%%.0f, Tip: %s) - islem engellendi",
-                           symbol, trap_verdict.highest_similarity_pct, trap_verdict.matching_failure_type)
-            return _blocked(symbol, f"fincon_trap_shield_veto:{trap_verdict.matching_failure_type}",
-                            block_reason=f"FINCON_TRAP_%{int(trap_verdict.highest_similarity_pct)}",
-                            verdict=trap_verdict.verdict)
+            logger.warning(
+                "auto_paper %s: FinCon Tuzak Kalkani VETOSU verdi (Benzerlik: %%%.0f, Tip: %s) - islem engellendi",
+                symbol,
+                trap_verdict.highest_similarity_pct,
+                trap_verdict.matching_failure_type,
+            )
+            return _blocked(
+                symbol,
+                f"fincon_trap_shield_veto:{trap_verdict.matching_failure_type}",
+                block_reason=f"FINCON_TRAP_%{int(trap_verdict.highest_similarity_pct)}",
+                verdict=trap_verdict.verdict,
+            )
     except Exception as trap_exc:
         logger.debug("auto_paper %s FinCon trap shield kontrolu atlandi: %s", symbol, trap_exc)
 
     try:
         from app.ai_trading_suite import evaluate_wyckoff_vsa, evaluate_obv_cmf_inflow
+
         obv_res = evaluate_obv_cmf_inflow(symbol=symbol)
         if obv_res.divergence_type == "BEARISH_DISTRIBUTION" and obv_res.cmf_value < -0.15:
-            logger.warning("auto_paper %s: OBV/CMF Kurumsal Dagitim Uyarisi (CMF: %.2f) - islem engellendi",
-                           symbol, obv_res.cmf_value)
-            return _blocked(symbol, "obv_cmf_bearish_distribution_veto",
-                            block_reason=f"OBV_CMF_DISTRIBUTION_{round(obv_res.cmf_value, 2)}",
-                            verdict="BEARISH_DISTRIBUTION")
+            logger.warning(
+                "auto_paper %s: OBV/CMF Kurumsal Dagitim Uyarisi (CMF: %.2f) - islem engellendi",
+                symbol,
+                obv_res.cmf_value,
+            )
+            return _blocked(
+                symbol,
+                "obv_cmf_bearish_distribution_veto",
+                block_reason=f"OBV_CMF_DISTRIBUTION_{round(obv_res.cmf_value, 2)}",
+                verdict="BEARISH_DISTRIBUTION",
+            )
         wyckoff_res = evaluate_wyckoff_vsa(symbol=symbol)
-        if wyckoff_res.vsa_pattern in ("DISTRIBUTION_UTAD", "BUYING_CLIMAX_EXHAUSTION") or wyckoff_res.trade_action == "TAKE_PROFIT":
-            logger.warning("auto_paper %s: Wyckoff VSA Zirve Tukenis/Dagitim Uyarisi (%s) - islem engellendi",
-                           symbol, wyckoff_res.vsa_pattern)
-            return _blocked(symbol, f"wyckoff_distribution_veto:{wyckoff_res.vsa_pattern}",
-                            block_reason=f"WYCKOFF_{wyckoff_res.vsa_pattern}",
-                            verdict=wyckoff_res.vsa_pattern)
+        if (
+            wyckoff_res.vsa_pattern in ("DISTRIBUTION_UTAD", "BUYING_CLIMAX_EXHAUSTION")
+            or wyckoff_res.trade_action == "TAKE_PROFIT"
+        ):
+            logger.warning(
+                "auto_paper %s: Wyckoff VSA Zirve Tukenis/Dagitim Uyarisi (%s) - islem engellendi",
+                symbol,
+                wyckoff_res.vsa_pattern,
+            )
+            return _blocked(
+                symbol,
+                f"wyckoff_distribution_veto:{wyckoff_res.vsa_pattern}",
+                block_reason=f"WYCKOFF_{wyckoff_res.vsa_pattern}",
+                verdict=wyckoff_res.vsa_pattern,
+            )
     except Exception as spot_suite_err:
         logger.debug("auto_paper %s Spot AI Suite kontrolu atlandi: %s", symbol, spot_suite_err)
     return None
 
 
-async def _compute_entry_gates(notification: dict, symbol: str, settings: dict,
-                               open_trade: dict | None, profitable_reentry: bool = False) -> dict | None:
+async def _compute_entry_gates(
+    notification: dict, symbol: str, settings: dict, open_trade: dict | None, profitable_reentry: bool = False
+) -> dict | None:
     """Aşama 2 — dedup + akıllı-para / rejim / LLM / trap kapıları.
 
     Açık pozisyon varsa TP-güncelleme yoluna gidileceği için kalite kapıları
@@ -955,17 +1034,20 @@ async def _compute_entry_gates(notification: dict, symbol: str, settings: dict,
     return _entry_suite_gates(notification, symbol)
 
 
-async def _cooldown_gate(notification: dict, symbol: str, settings: dict,
-                         profitable_reentry: bool = False) -> dict | None:
+async def _cooldown_gate(
+    notification: dict, symbol: str, settings: dict, profitable_reentry: bool = False
+) -> dict | None:
     """Aşama 3a — sessiz saatler + stop-loss ve post-win cooldown kapıları."""
     try:
         from app.routers import monitoring as _monitoring_mod
+
         if await _monitoring_mod.quiet_hours_active():
             logger.warning("auto_paper %s: sessiz saatler etkin - otonom islem acilmadi (R3-07)", symbol)
             return _blocked(symbol, "quiet_hours")
     except Exception as quiet_exc:
-        logger.warning("auto_paper %s: sessiz saat sorgusu basarisiz - islem acilmadi (fail-closed): %s",
-                       symbol, quiet_exc)
+        logger.warning(
+            "auto_paper %s: sessiz saat sorgusu basarisiz - islem acilmadi (fail-closed): %s", symbol, quiet_exc
+        )
         return _blocked(symbol, "quiet_hours_query_error")
 
     now_ts = time.time()
@@ -986,24 +1068,30 @@ async def _cooldown_gate(notification: dict, symbol: str, settings: dict,
     # korelasyonlu risk üretiyordu (aynı dakikada 3-4 sembol, birlikte stop).
     # Varsayılan: 5 dakikada en fazla 2 açılış. 0 = kapalı.
     try:
-        cluster_window_min = float(settings.get("cluster_window_minutes",
-                                                getattr(config, "AUTO_PAPER_CLUSTER_WINDOW_MIN", 5.0)) or 0)
-        cluster_max = int(settings.get("cluster_max_entries",
-                                       getattr(config, "AUTO_PAPER_CLUSTER_MAX_ENTRIES", 2)) or 0)
+        cluster_window_min = float(
+            settings.get("cluster_window_minutes", getattr(config, "AUTO_PAPER_CLUSTER_WINDOW_MIN", 5.0)) or 0
+        )
+        cluster_max = int(
+            settings.get("cluster_max_entries", getattr(config, "AUTO_PAPER_CLUSTER_MAX_ENTRIES", 2)) or 0
+        )
         if cluster_window_min > 0 and cluster_max > 0:
             opened = await database.count_auto_paper_opened_since(now_ts - cluster_window_min * 60.0)
             if opened >= cluster_max:
-                logger.info("auto_paper %s: küme freni — son %.0f dk içinde %d açılış",
-                            symbol, cluster_window_min, opened)
-                return _blocked(symbol, "cluster_limit", entries=opened,
-                                window_min=cluster_window_min, limit=cluster_max)
+                logger.info(
+                    "auto_paper %s: küme freni — son %.0f dk içinde %d açılış", symbol, cluster_window_min, opened
+                )
+                return _blocked(
+                    symbol, "cluster_limit", entries=opened, window_min=cluster_window_min, limit=cluster_max
+                )
     except Exception as cluster_exc:
         logger.debug("auto_paper %s: küme freni kontrolü atlandı: %s", symbol, cluster_exc)
 
     if profitable_reentry:
         return None
 
-    win_cooldown_min = float(settings.get("post_win_cooldown_minutes", getattr(config, "AUTO_PAPER_POST_WIN_COOLDOWN_MINUTES", 15.0)))
+    win_cooldown_min = float(
+        settings.get("post_win_cooldown_minutes", getattr(config, "AUTO_PAPER_POST_WIN_COOLDOWN_MINUTES", 15.0))
+    )
     win_cooldown_until = _post_win_cooldowns.get(symbol, 0.0)
     if win_cooldown_min > 0 and now_ts >= win_cooldown_until:
         try:
@@ -1034,8 +1122,10 @@ async def _resolve_entry_price(notification: dict, symbol: str, settings: dict) 
 
     actual_ts = (ticker or {}).get("exchange_event_time_ms")
     if actual_ts is not None:
-        freshness = {"fresh": paper_ledger.is_fresh(actual_ts, max_age_sec=60),
-                     "age_sec": time.time() - float(actual_ts) / 1000}
+        freshness = {
+            "fresh": paper_ledger.is_fresh(actual_ts, max_age_sec=60),
+            "age_sec": time.time() - float(actual_ts) / 1000,
+        }
     if _candle_price(ticker) or not math.isfinite(current_price) or current_price <= 0:
         freshness["fresh"] = False
 
@@ -1057,13 +1147,19 @@ async def _resolve_entry_price(notification: dict, symbol: str, settings: dict) 
             notif_time /= 1000.0
         if notif_time > 0 and (time.time() - notif_time) <= 60.0 and float(notification.get("price") or 0) > 0:
             current_price = float(notification["price"])
-            freshness = {"fresh": True, "age_sec": round(time.time() - notif_time, 1),
-                         "source": "notification_fallback"}
+            freshness = {
+                "fresh": True,
+                "age_sec": round(time.time() - notif_time, 1),
+                "source": "notification_fallback",
+            }
             price_quote = {"source": freshness["source"], "timestamp": notif_time * 1000}
 
     if not bool(freshness.get("fresh")) or current_price <= 0:
-        logger.warning("auto_paper %s: taze ticker yok (age=%ss) - bayat fiyata acilis engellendi",
-                       symbol, freshness.get("age_sec"))
+        logger.warning(
+            "auto_paper %s: taze ticker yok (age=%ss) - bayat fiyata acilis engellendi",
+            symbol,
+            freshness.get("age_sec"),
+        )
         return current_price, _blocked(symbol, "stale_ticker", price=current_price, age_sec=freshness.get("age_sec"))
 
     block_weak_mtf = bool(settings.get("block_weak_mtf", True))
@@ -1075,6 +1171,7 @@ async def _resolve_entry_price(notification: dict, symbol: str, settings: dict) 
         if mtf_verdict is None or mtf_confluence is None:
             try:
                 from app import macd_mtf
+
                 mtf_compact = macd_mtf.cached_compact(symbol)
                 if mtf_compact:
                     mtf_verdict = mtf_compact.get("verdict")
@@ -1082,18 +1179,26 @@ async def _resolve_entry_price(notification: dict, symbol: str, settings: dict) 
             except Exception:
                 logger.debug("auto_paper %s: MACD MTF kompakt verisi alinamadi", symbol, exc_info=True)
         if mtf_verdict == "ZAYIF" or (mtf_confluence is not None and float(mtf_confluence) < min_mtf_confluence):
-            logger.warning("auto_paper %s: MACD MTF ZAYIF (skor=%s < %.1f, verdict=%s) - sahte kirilim riskiyle acilmadi",
-                           symbol, mtf_confluence, min_mtf_confluence, mtf_verdict)
-            return current_price, _blocked(symbol, "weak_mtf_confluence", price=current_price,
-                                           confluence=mtf_confluence, verdict=mtf_verdict)
+            logger.warning(
+                "auto_paper %s: MACD MTF ZAYIF (skor=%s < %.1f, verdict=%s) - sahte kirilim riskiyle acilmadi",
+                symbol,
+                mtf_confluence,
+                min_mtf_confluence,
+                mtf_verdict,
+            )
+            return current_price, _blocked(
+                symbol, "weak_mtf_confluence", price=current_price, confluence=mtf_confluence, verdict=mtf_verdict
+            )
 
     diagnostics = notification.get("_paper_diagnostics")
     if diagnostics is not None:
         diagnostics["price"] = _price_evidence(current_price, price_quote, observed_at=time.time())
         diagnostics["price"]["gate_age_seconds"] = freshness.get("age_sec")
         diagnostics["mtf"] = {
-            "enabled": block_weak_mtf, "minimum": min_mtf_confluence,
-            "verdict": mtf_verdict, "confluence": mtf_confluence,
+            "enabled": block_weak_mtf,
+            "minimum": min_mtf_confluence,
+            "verdict": mtf_verdict,
+            "confluence": mtf_confluence,
         }
     return current_price, None
 
@@ -1136,7 +1241,9 @@ async def _reopen_gate(notification: dict, symbol: str, settings: dict, current_
     exit_reason = str(prior_trade.get("exit_reason") or "").lower()
     trailing_kapanis = exit_reason in {"trailing_stop", "breakeven_stop"}
     if not trailing_kapanis:
-        return _blocked(symbol, "reopen_not_allowed", price=current_price, detail=f"onceki kapanis: {exit_reason or '?'}")
+        return _blocked(
+            symbol, "reopen_not_allowed", price=current_price, detail=f"onceki kapanis: {exit_reason or '?'}"
+        )
 
     notif_price = float(notification.get("price") or 0)
     if notif_price <= 0 or current_price <= notif_price:
@@ -1152,26 +1259,30 @@ async def _reopen_gate(notification: dict, symbol: str, settings: dict, current_
     if prior_tp > 0 and current_price >= prior_tp:
         return _blocked(symbol, "reopen_not_allowed", price=current_price, detail="hedefe ulasildi")
 
-    logger.info("auto_paper %s: trailing/breakeven kapanisi sonrasi kosullar saglaniyor (%s) - "
-                "ayni bildirimle yeniden islem aciliyor", symbol, exit_reason)
+    logger.info(
+        "auto_paper %s: trailing/breakeven kapanisi sonrasi kosullar saglaniyor (%s) - "
+        "ayni bildirimle yeniden islem aciliyor",
+        symbol,
+        exit_reason,
+    )
     return None
 
 
 async def _max_open_gate(symbol: str, settings: dict, current_price: float) -> dict | None:
     """Aşama 5 — global maksimum açık pozisyon tavanı (0 = sınırsız)."""
-    max_open = int(settings.get("max_open_positions",
-                                getattr(config, "AUTO_PAPER_MAX_OPEN_POSITIONS", 0)))
+    max_open = int(settings.get("max_open_positions", getattr(config, "AUTO_PAPER_MAX_OPEN_POSITIONS", 0)))
     if max_open <= 0:
         return None
     open_count = len(await database.list_auto_paper_trades(status="open", apply_reports_baseline=False))
     if open_count >= max_open:
-        logger.warning("auto_paper %s: max acik pozisyon (%d/%d) - acilmadi (R3-06)",
-                       symbol, open_count, max_open)
+        logger.warning("auto_paper %s: max acik pozisyon (%d/%d) - acilmadi (R3-06)", symbol, open_count, max_open)
         return _blocked(symbol, "max_open", price=current_price, open_count=open_count, max_open=max_open)
     return None
 
 
-async def _sizing_gate(notification: dict, symbol: str, settings: dict) -> tuple[float | None, float | None, dict | None]:
+async def _sizing_gate(
+    notification: dict, symbol: str, settings: dict
+) -> tuple[float | None, float | None, dict | None]:
     """Aşama 6 — sizing (bakiye x balance_pct, plan tavani) + likidite/korelasyon kume kapisi."""
     balance = await database.get_wallet_balance()
     balance_pct = float(settings.get("balance_pct", config.AUTO_PAPER_BALANCE_PCT_DEFAULT)) / 100.0
@@ -1182,6 +1293,8 @@ async def _sizing_gate(notification: dict, symbol: str, settings: dict) -> tuple
         logger.warning("auto_paper %s giris engellendi: %s (R3-06)", symbol, gate.get("reason"))
         return balance, order_value, gate
     return balance, order_value, None
+
+
 async def _try_open_impl(notification: dict) -> dict | None:
     """Bir monitoring bildirimi geldiğinde otonom paper pozisyonu aç — aşamalı orkestratör.
 
@@ -1249,23 +1362,35 @@ async def _try_open_impl(notification: dict) -> dict | None:
         diagnostics = notification.get("_paper_diagnostics")
         if diagnostics is not None:
             diagnostics["stages_without_block"] = [
-                "entry_context", "entry_quality", "cooldown", "price_and_mtf",
-                "reopen", "position_limit", "sizing",
+                "entry_context",
+                "entry_quality",
+                "cooldown",
+                "price_and_mtf",
+                "reopen",
+                "position_limit",
+                "sizing",
             ]
         # 8) Yeni pozisyon aç (atomik; DB tarafında çift-açılış kontrolü de var)
-        return await _open_new_trade(symbol, notification, current_price, settings,
-                                     order_value=order_value, balance=balance)
+        return await _open_new_trade(
+            symbol, notification, current_price, settings, order_value=order_value, balance=balance
+        )
     except Exception as exc:
         logger.exception("auto_paper try_open: %s", exc)
-        return _blocked(str((notification or {}).get("symbol") or "?").upper(),
-                        f"exception:{type(exc).__name__}", error=str(exc)[:160])
+        return _blocked(
+            str((notification or {}).get("symbol") or "?").upper(),
+            f"exception:{type(exc).__name__}",
+            error=str(exc)[:160],
+        )
 
 
-
-
-async def _resolve_order_size(symbol: str, notification: dict, settings: dict, current_price: float,
-                              order_value: float | None, balance: float | None
-                              ) -> tuple[float | None, float | None, float, dict | None]:
+async def _resolve_order_size(
+    symbol: str,
+    notification: dict,
+    settings: dict,
+    current_price: float,
+    order_value: float | None,
+    balance: float | None,
+) -> tuple[float | None, float | None, float, dict | None]:
     """Aşama 1 — bakiye/sizing + min emir kapısı. Dönüş: (balance, order_value, min_order, block)."""
     balance_pct = float(settings.get("balance_pct", config.AUTO_PAPER_BALANCE_PCT_DEFAULT)) / 100.0
     min_order = float(settings.get("min_order_try", config.AUTO_PAPER_MIN_ORDER_TRY))
@@ -1281,17 +1406,35 @@ async def _resolve_order_size(symbol: str, notification: dict, settings: dict, c
         logger.warning(
             "auto_paper %s: risk bütçesi yetersiz (bakiye %.2f %s × %%%.1f = %.2f %s "
             "< min emir %.2f %s) — açılmadı; balance_pct/min_order_try ayarlayın",
-            symbol, balance, quote, balance_pct * 100, order_value, quote, min_order, quote)
-        return balance, order_value, min_order, _blocked(
-            symbol, "order_below_min", price=current_price,
-            order_value=round(order_value, 2), min_order=min_order,
-            balance=round(balance, 2), balance_pct=round(balance_pct * 100, 2))
+            symbol,
+            balance,
+            quote,
+            balance_pct * 100,
+            order_value,
+            quote,
+            min_order,
+            quote,
+        )
+        return (
+            balance,
+            order_value,
+            min_order,
+            _blocked(
+                symbol,
+                "order_below_min",
+                price=current_price,
+                order_value=round(order_value, 2),
+                min_order=min_order,
+                balance=round(balance, 2),
+                balance_pct=round(balance_pct * 100, 2),
+            ),
+        )
     return balance, order_value, min_order, None
 
 
-def _exit_apply_ppo(symbol: str, sl_pct: float, target_pct: float, order_value: float,
-                    ppo_apply: bool, atr_pct: float | None = None
-                    ) -> tuple[float, float | None, float]:
+def _exit_apply_ppo(
+    symbol: str, sl_pct: float, target_pct: float, order_value: float, ppo_apply: bool, atr_pct: float | None = None
+) -> tuple[float, float | None, float]:
     """PPO/RL adaptasyonu — yalnız kullanıcı planı/profili YOKKEN.
 
     Döner: (target_pct, ppo_sl_pct | None, order_value). SL önerisi ATR'den
@@ -1313,9 +1456,9 @@ def _exit_apply_ppo(symbol: str, sl_pct: float, target_pct: float, order_value: 
     ppo_sl_pct: float | None = None
     try:
         from app.ai_trading_suite import evaluate_ppo_adaptive_policy
+
         vol_in = float(atr_pct) if atr_pct and float(atr_pct) > 0 else sl_pct * 100.0
-        ppo_action = evaluate_ppo_adaptive_policy(
-            symbol=symbol, volatility_atr_pct=vol_in, daily_drawdown_pct=0.5)
+        ppo_action = evaluate_ppo_adaptive_policy(symbol=symbol, volatility_atr_pct=vol_in, daily_drawdown_pct=0.5)
         if ppo_apply:
             tp_pct = float(ppo_action.recommended_tp_pct) * 100.0
             # Sağduyu tavanı: scalper için makul üst sınır %8. ATR aşırı yüksek
@@ -1323,8 +1466,7 @@ def _exit_apply_ppo(symbol: str, sl_pct: float, target_pct: float, order_value: 
             if 0.05 <= tp_pct <= 8.0:
                 target_pct = max(target_pct, tp_pct)
             elif tp_pct > 0:
-                logger.warning("auto_paper %s PPO TP önerisi mantıksız (%.2f%%) — yok sayıldı",
-                               symbol, tp_pct)
+                logger.warning("auto_paper %s PPO TP önerisi mantıksız (%.2f%%) — yok sayıldı", symbol, tp_pct)
             if ppo_action.recommended_sl_pct > 0:
                 ppo_sl_pct = max(0.006, min(0.028, ppo_action.recommended_sl_pct))
             if ppo_action.position_size_multiplier != 1.0:
@@ -1338,6 +1480,7 @@ def _exit_apply_volume_breakout(symbol: str, current_price: float, target_pct: f
     """Wyckoff VSA & Volume Anomaly Breakout hedef adaptasyonu."""
     try:
         from app.ai_trading_suite import evaluate_volume_breakout
+
         vol_bo = evaluate_volume_breakout(symbol=symbol, price=current_price)
         if vol_bo.is_box_breakout and vol_bo.take_profit > current_price:
             bo_tp_pct = (vol_bo.take_profit - current_price) / current_price * 100.0
@@ -1356,6 +1499,7 @@ def _atr_pct_for(symbol: str, price: float, timeframe: str) -> float | None:
     """
     try:
         from app.technical_analysis import _atr
+
         kline = market.get_ut_kline(symbol, timeframe)
         if not kline:
             return None
@@ -1520,8 +1664,7 @@ def _decay_exit_signal(symbol: str, mfe_pct: float, price: float) -> tuple[bool,
         stall = len(highs) >= 6 and max(highs[-5:]) < max(highs[-15:-5] or highs[-5:])
     except Exception:
         stall = False
-    detail = (f"skor={score} kitap={imbalance} akis={trade_imb} cvd={cvd} "
-              f"whale={whales_b}/{whales_s} duraklama={stall}")
+    detail = f"skor={score} kitap={imbalance} akis={trade_imb} cvd={cvd} whale={whales_b}/{whales_s} duraklama={stall}"
     return (score >= 2 and stall), detail
 
 
@@ -1533,11 +1676,15 @@ def _shadow_trail_log(symbol: str, legacy: tuple[float, float], tight: tuple[flo
     _SHADOW_LOG_TS[symbol] = now
     logger.info(
         "auto_paper %s: ÇIKIŞ GÖLGESİ legacy(tetik %.2f/mesafe %.2f) → sıkı(tetik %.2f/mesafe %.2f)",
-        symbol, legacy[0], legacy[1], tight[0], tight[1])
+        symbol,
+        legacy[0],
+        legacy[1],
+        tight[0],
+        tight[1],
+    )
 
 
-def _exit_volatility_sl(symbol: str, current_price: float, sl_pct: float,
-                        volatility_sl_enabled: bool) -> float:
+def _exit_volatility_sl(symbol: str, current_price: float, sl_pct: float, volatility_sl_enabled: bool) -> float:
     """Volatiliteye duyarlı SL (ATR koruması; yalnız GENİŞLETİR).
 
     2026-11-25 (kullanıcı: "otonom işlemler neden zarar ediyor"): yalnız 5m ATR
@@ -1578,18 +1725,25 @@ def _exit_profile_context(plan_exit, exit_profile, now: float) -> tuple[str | No
         trade_max_hold = (plan_exit["exit_at"] - now + plan_exit["grace_minutes"] * 60) / 60.0
         if trade_max_hold <= 0:
             return None
-        plan_context = json.dumps({"exit_at": plan_exit["exit_at"],
-                                   "grace_minutes": plan_exit["grace_minutes"],
-                                   "plan_key": plan_exit["plan_key"]})
+        plan_context = json.dumps(
+            {
+                "exit_at": plan_exit["exit_at"],
+                "grace_minutes": plan_exit["grace_minutes"],
+                "plan_key": plan_exit["plan_key"],
+            }
+        )
     else:
         trade_exit_profile = exit_profile["name"] if exit_profile else None
-        trade_max_hold = (float(exit_profile["max_hold_minutes"])
-                          if exit_profile and exit_profile.get("max_hold_minutes") else None)
+        trade_max_hold = (
+            float(exit_profile["max_hold_minutes"]) if exit_profile and exit_profile.get("max_hold_minutes") else None
+        )
         plan_context = None
     return trade_exit_profile, trade_max_hold, plan_context
 
 
-def _exit_sl_ratio(symbol: str, notification: dict, settings: dict | None = None) -> tuple[float, dict | None, dict | None]:
+def _exit_sl_ratio(
+    symbol: str, notification: dict, settings: dict | None = None
+) -> tuple[float, dict | None, dict | None]:
     """SL oranını (kesir) ve bağlamı çöz. Döner: (sl_pct, plan_exit, exit_profile).
 
     Öncelik: kullanıcı planı > kural-sinyal çıkış profili > bildirim sl_pct >
@@ -1599,8 +1753,7 @@ def _exit_sl_ratio(symbol: str, notification: dict, settings: dict | None = None
     sl_pct = float(settings.get("stop_loss_pct", _exit_defaults()["stop_loss_pct"])) / 100.0
     _is_rule_signal = str(notification.get("source") or "") in _RULE_SIGNAL_SOURCES
     plan_exit = _plan_exit_params(notification)
-    exit_profile = (ma_buy_profiles.exit_overrides(notification)
-                    if (_is_rule_signal and plan_exit is None) else None)
+    exit_profile = ma_buy_profiles.exit_overrides(notification) if (_is_rule_signal and plan_exit is None) else None
     if exit_profile and exit_profile.get("stop_loss_pct"):
         sl_pct = float(exit_profile["stop_loss_pct"]) / 100.0
     elif notification.get("sl_pct"):
@@ -1610,8 +1763,9 @@ def _exit_sl_ratio(symbol: str, notification: dict, settings: dict | None = None
     return sl_pct, plan_exit, exit_profile
 
 
-def _exit_resolve_target(symbol: str, notification: dict, target_pct: float,
-                         settings: dict, plan_exit: dict | None) -> float:
+def _exit_resolve_target(
+    symbol: str, notification: dict, target_pct: float, settings: dict, plan_exit: dict | None
+) -> float:
     """Hedefi çöz ve tavanla sınırla (plan varsa plan değeri kazanır).
 
     Sıra: TP2 runner (plan yoksa) → plan hedefi → tavan (`max_target_pct`, 0 = sınırsız).
@@ -1631,8 +1785,7 @@ def _exit_resolve_target(symbol: str, notification: dict, target_pct: float,
     # Hedef tavanı (0 = sınırsız) — plan dahil TÜM profillere.
     max_target = float(settings.get("max_target_pct", 0.0) or 0.0)
     if max_target > 0 and target_pct > max_target:
-        logger.info("auto_paper %s: hedef +%.2f%% tavanı +%.2f%%'e çekildi",
-                    symbol, target_pct, max_target)
+        logger.info("auto_paper %s: hedef +%.2f%% tavanı +%.2f%%'e çekildi", symbol, target_pct, max_target)
         target_pct = max_target
     return target_pct
 
@@ -1651,10 +1804,15 @@ def _exit_fill_and_quantity(current_price: float, order_value: float) -> tuple[f
     return fill_entry, quantity, fill_entry * quantity
 
 
-def _exit_apply_rr_ratio(symbol: str, sl_pct: float, target_pct: float,
-                         settings: dict, plan_exit: dict | None,
-                         exit_profile: dict | None,
-                         atr_floor_pct: float | None = None) -> tuple[float, float]:
+def _exit_apply_rr_ratio(
+    symbol: str,
+    sl_pct: float,
+    target_pct: float,
+    settings: dict,
+    plan_exit: dict | None,
+    exit_profile: dict | None,
+    atr_floor_pct: float | None = None,
+) -> tuple[float, float]:
     """SL/TP oranını sınırla: SL en fazla `max_sl_tp_ratio` × TP olsun.
 
     Dönüş: `(sl_pct, target_pct)` — ikisi de KESİR cinsinden.
@@ -1706,16 +1864,21 @@ def _exit_apply_rr_ratio(symbol: str, sl_pct: float, target_pct: float,
         allowed_sl = max(allowed_sl, floor)
     if sl_pct <= allowed_sl:
         return sl_pct, target_pct
-    logger.info("auto_paper %s: SL/TP oranı sınırlandı — SL %.2f%% -> %.2f%% "
-                "(hedef %.2f%%, üst oran %.2f, ATR tabanı %s)",
-                symbol, sl_pct * 100, allowed_sl * 100, target_pct, ratio_cap,
-                f"{atr_floor_pct * 100:.2f}%" if atr_floor_pct else "yok")
+    logger.info(
+        "auto_paper %s: SL/TP oranı sınırlandı — SL %.2f%% -> %.2f%% (hedef %.2f%%, üst oran %.2f, ATR tabanı %s)",
+        symbol,
+        sl_pct * 100,
+        allowed_sl * 100,
+        target_pct,
+        ratio_cap,
+        f"{atr_floor_pct * 100:.2f}%" if atr_floor_pct else "yok",
+    )
     return allowed_sl, target_pct
 
 
-async def _calc_exit_plan(symbol: str, notification: dict, current_price: float, settings: dict,
-                          order_value: float
-                          ) -> tuple[dict | None, dict | None]:
+async def _calc_exit_plan(
+    symbol: str, notification: dict, current_price: float, settings: dict, order_value: float
+) -> tuple[dict | None, dict | None]:
     """Aşama 2 — çıkış planı: SL/TP yüzdeleri (profil/plan/PPO/volume-breakout),
     ATR koruması, hedef tavanı, komisyon+slippage ve fill/miktar.
 
@@ -1728,8 +1891,8 @@ async def _calc_exit_plan(symbol: str, notification: dict, current_price: float,
     # PPO/RL adaptasyonu: yalnız kullanıcı planı/profili YOKKEN.
     ppo_apply = exit_profile is None and plan_exit is None
     target_pct, ppo_sl_pct, order_value = _exit_apply_ppo(
-        symbol, sl_pct, target_pct, order_value, ppo_apply,
-        atr_pct=notification.get("atr_pct"))
+        symbol, sl_pct, target_pct, order_value, ppo_apply, atr_pct=notification.get("atr_pct")
+    )
 
     target_pct = _exit_apply_volume_breakout(symbol, current_price, target_pct)
 
@@ -1746,16 +1909,14 @@ async def _calc_exit_plan(symbol: str, notification: dict, current_price: float,
         return None, _blocked(symbol, "zero_quantity", price=current_price)
 
     commission_pct = paper_ledger.commission_pct()
-    cost_markup = paper_ledger.round_trip_markup(
-        commission_pct, paper_ledger.slippage_pct(), exit_kind="take_profit")
+    cost_markup = paper_ledger.round_trip_markup(commission_pct, paper_ledger.slippage_pct(), exit_kind="take_profit")
     if plan_exit is not None:
         # Plan brüt hedefi ücret+kaymayı ZATEN içerir → mark-up ikinci kez eklenmez.
         cost_markup = 0.0
     take_profit_price = fill_entry * (1 + target_pct / 100 + cost_markup)
 
     # Volatiliteye duyarlı SL (ATR koruması; yalnız GENİŞLETİR).
-    volatility_sl_enabled = (bool(settings.get("volatility_sl_enabled", True)) and not exit_profile
-                             and plan_exit is None)
+    volatility_sl_enabled = bool(settings.get("volatility_sl_enabled", True)) and not exit_profile and plan_exit is None
     effective_sl_pct = _exit_volatility_sl(symbol, current_price, sl_pct, volatility_sl_enabled)
     # PPO SL: yalnız volatilite SL açıkken ve stopu GENİŞLETİYORSA (asla daraltmaz).
     if ppo_apply and volatility_sl_enabled and ppo_sl_pct is not None:
@@ -1776,8 +1937,8 @@ async def _calc_exit_plan(symbol: str, notification: dict, current_price: float,
             atr_floor_pct = None
     _tp_net_ratio = target_pct if plan_exit is not None else target_pct + cost_markup * 100
     effective_sl_pct, _ = _exit_apply_rr_ratio(
-        symbol, effective_sl_pct, _tp_net_ratio, settings, plan_exit, exit_profile,
-        atr_floor_pct=atr_floor_pct)
+        symbol, effective_sl_pct, _tp_net_ratio, settings, plan_exit, exit_profile, atr_floor_pct=atr_floor_pct
+    )
     if plan_exit is not None:
         target_pct = plan_exit["target_pct"]
 
@@ -1786,11 +1947,11 @@ async def _calc_exit_plan(symbol: str, notification: dict, current_price: float,
     # stoplarını taşır; ör. MA-buy H4 profili %6). Kapalı bırakmak için
     # AUTO_PAPER_SL_MAX_PCT=0.
     _sl_before = effective_sl_pct
-    effective_sl_pct = _clamp_sl_pct(
-        effective_sl_pct, plan_locked=(plan_exit is not None or exit_profile is not None))
+    effective_sl_pct = _clamp_sl_pct(effective_sl_pct, plan_locked=(plan_exit is not None or exit_profile is not None))
     if effective_sl_pct < _sl_before:
-        logger.info("auto_paper %s: stop tavanı uygulandı %.2f%% -> %.2f%%",
-                    symbol, _sl_before * 100, effective_sl_pct * 100)
+        logger.info(
+            "auto_paper %s: stop tavanı uygulandı %.2f%% -> %.2f%%", symbol, _sl_before * 100, effective_sl_pct * 100
+        )
 
     # D) Stop genişliğine göre boyut: ATR ile genişleyen stopta TL riski sabit
     # kalsın (çarpan yalnız KÜÇÜLTÜR). Miktar/fill yeniden hesaplanır.
@@ -1803,16 +1964,22 @@ async def _calc_exit_plan(symbol: str, notification: dict, current_price: float,
         if quantity <= 0:
             return None, _blocked(symbol, "zero_quantity", price=current_price)
         take_profit_price = fill_entry * (1 + target_pct / 100 + cost_markup)
-        logger.info("auto_paper %s: oynaklık boyut çarpanı %.2f (stop %.2f%%)",
-                    symbol, vol_mult, effective_sl_pct * 100)
+        logger.info(
+            "auto_paper %s: oynaklık boyut çarpanı %.2f (stop %.2f%%)", symbol, vol_mult, effective_sl_pct * 100
+        )
 
     stop_loss_price = fill_entry * (1 - effective_sl_pct)
     now = time.time()
 
     profile_ctx = _exit_profile_context(plan_exit, exit_profile, now)
     if profile_ctx is None:
-        return None, _blocked(symbol, "plan_expired", price=current_price,
-                              exit_at=plan_exit["exit_at"], grace_minutes=plan_exit["grace_minutes"])
+        return None, _blocked(
+            symbol,
+            "plan_expired",
+            price=current_price,
+            exit_at=plan_exit["exit_at"],
+            grace_minutes=plan_exit["grace_minutes"],
+        )
     trade_exit_profile, trade_max_hold, plan_context = profile_ctx
 
     return {
@@ -1867,8 +2034,7 @@ def _squeeze_oi_shadow(symbol: str, scan: dict, confirmation: dict, settings: di
     return evidence
 
 
-def _build_trade_record(symbol: str, notification: dict, plan: dict, settings: dict
-                        ) -> tuple[dict, dict]:
+def _build_trade_record(symbol: str, notification: dict, plan: dict, settings: dict) -> tuple[dict, dict]:
     """Aşama 3 — `trade_data` + `signal` sözlüklerini kurar (DB insert girdisi)."""
     now = plan["now"]
     # R3-09 (P0): notification_id bigint'e yalnız TAM SAYI; string id → key (TEXT).
@@ -1883,6 +2049,7 @@ def _build_trade_record(symbol: str, notification: dict, plan: dict, settings: d
     fill_entry = plan["fill_entry"]
     try:
         from app.state import analyzer as _analyzer
+
         volume_ratio_val = _analyzer._entry_volume_ratio(symbol, None)
     except Exception:
         volume_ratio_val = None
@@ -1913,7 +2080,9 @@ def _build_trade_record(symbol: str, notification: dict, plan: dict, settings: d
         "tp1_scalp_pct": float(plan["tp1_scalp_val"]) if plan["tp1_scalp_val"] is not None else None,
         "tp2_runner_pct": float(plan["tp2_runner_val"]) if plan["tp2_runner_val"] is not None else None,
         "confluence_4way": bool(notification.get("confluence_4way")),
-        "trailing_gap_pct": float(getattr(config, "MASTER_SURGE_BE_GAP_PCT", 0.40)) if notification.get("confluence_4way") else None,
+        "trailing_gap_pct": float(getattr(config, "MASTER_SURGE_BE_GAP_PCT", 0.40))
+        if notification.get("confluence_4way")
+        else None,
         "exit_profile": plan["trade_exit_profile"],
         "max_hold_minutes": plan["trade_max_hold"],
         "plan_context": plan["plan_context"],
@@ -1950,18 +2119,22 @@ def _build_trade_record(symbol: str, notification: dict, plan: dict, settings: d
         "symbol": symbol,
         "action": "BUY_SIGNAL",
         "price": fill_entry,
-        "reason": (f"AUTO_PAPER skor {notification.get('score', 0):.1f} hedef +%{plan['target_pct']:.1f} "
-                   f"TP={plan['take_profit_price']:.6f} SL={plan['stop_loss_price']:.6f}"),
+        "reason": (
+            f"AUTO_PAPER skor {notification.get('score', 0):.1f} hedef +%{plan['target_pct']:.1f} "
+            f"TP={plan['take_profit_price']:.6f} SL={plan['stop_loss_price']:.6f}"
+        ),
         "strategy": "AUTO_PAPER",
         "trade_id": None,
-        "max_open_positions": int(settings.get("max_open_positions",
-                                 getattr(config, "AUTO_PAPER_MAX_OPEN_POSITIONS", 0))),
+        "max_open_positions": int(
+            settings.get("max_open_positions", getattr(config, "AUTO_PAPER_MAX_OPEN_POSITIONS", 0))
+        ),
     }
     return trade_data, signal
 
 
-async def _apply_post_open_effects(symbol: str, notification: dict, plan: dict, current_price: float,
-                                   trade_id: int) -> None:
+async def _apply_post_open_effects(
+    symbol: str, notification: dict, plan: dict, current_price: float, trade_id: int
+) -> None:
     """Aşama 5 — açılış sonrası yan etkiler: state, giriş gecikmesi, akış evreni, WS, log."""
     fill_entry = plan["fill_entry"]
     now = plan["now"]
@@ -1976,21 +2149,37 @@ async def _apply_post_open_effects(symbol: str, notification: dict, plan: dict, 
     except Exception as exc:
         logger.warning("auto_paper %s akış evrenine ekleme hatası: %s", symbol, exc)
 
-    await _broadcast_trade({
-        "action": "OPENED", "symbol": symbol,
-        "entry": fill_entry, "take_profit": plan["take_profit_price"],
-        "stop_loss": plan["stop_loss_price"], "quantity": plan["quantity"],
-        "order_value": plan["net_order_value"], "score": notification.get("score"),
-        "target_pct": plan["target_pct"], "trade_id": trade_id,
-    })
+    await _broadcast_trade(
+        {
+            "action": "OPENED",
+            "symbol": symbol,
+            "entry": fill_entry,
+            "take_profit": plan["take_profit_price"],
+            "stop_loss": plan["stop_loss_price"],
+            "quantity": plan["quantity"],
+            "order_value": plan["net_order_value"],
+            "score": notification.get("score"),
+            "target_pct": plan["target_pct"],
+            "trade_id": trade_id,
+        }
+    )
 
-    logger.info("auto_paper %s: AÇILDI miktar=%.4f giriş=%.6f TP=%.6f SL=%.6f değer=%.2f %s skor=%.1f",
-                symbol, plan["quantity"], fill_entry, plan["take_profit_price"], plan["stop_loss_price"],
-                plan["net_order_value"], config.QUOTE_ASSET, notification.get("score"))
+    logger.info(
+        "auto_paper %s: AÇILDI miktar=%.4f giriş=%.6f TP=%.6f SL=%.6f değer=%.2f %s skor=%.1f",
+        symbol,
+        plan["quantity"],
+        fill_entry,
+        plan["take_profit_price"],
+        plan["stop_loss_price"],
+        plan["net_order_value"],
+        config.QUOTE_ASSET,
+        notification.get("score"),
+    )
 
 
-async def _handle_open_status(symbol: str, notification: dict, current_price: float,
-                              trade: dict | None, status: str) -> dict | None:
+async def _handle_open_status(
+    symbol: str, notification: dict, current_price: float, trade: dict | None, status: str
+) -> dict | None:
     """Aşama 4 — DB açılış sonucu dallanması. Dönüş: açıldıysa trade_id içeren dict, yoksa None."""
     if status == "already_open":
         # Arada başka bir çağrı açmış — TP güncellemesini dene.
@@ -2000,11 +2189,19 @@ async def _handle_open_status(symbol: str, notification: dict, current_price: fl
         return None
     if status == "already_traded":
         raw_nid = notification.get("id")
-        notification_id_val = (raw_nid if isinstance(raw_nid, int)
-                               else int(raw_nid) if isinstance(raw_nid, str) and raw_nid.lstrip("-").isdigit()
-                               else None)
-        logger.info("auto_paper %s: bildirim id=%s key=%s zaten işlendi — açılmadı",
-                    symbol, notification_id_val, notification.get("notification_key"))
+        notification_id_val = (
+            raw_nid
+            if isinstance(raw_nid, int)
+            else int(raw_nid)
+            if isinstance(raw_nid, str) and raw_nid.lstrip("-").isdigit()
+            else None
+        )
+        logger.info(
+            "auto_paper %s: bildirim id=%s key=%s zaten işlendi — açılmadı",
+            symbol,
+            notification_id_val,
+            notification.get("notification_key"),
+        )
         return None
     if status == "max_open":
         logger.warning("auto_paper %s: transaction içinde max açık pozisyon dolu — açılmadı", symbol)
@@ -2018,8 +2215,14 @@ async def _handle_open_status(symbol: str, notification: dict, current_price: fl
     return {"status": "opened"}
 
 
-async def _open_new_trade(symbol: str, notification: dict, current_price: float, settings: dict,
-                          order_value: float | None = None, balance: float | None = None) -> dict | None:
+async def _open_new_trade(
+    symbol: str,
+    notification: dict,
+    current_price: float,
+    settings: dict,
+    order_value: float | None = None,
+    balance: float | None = None,
+) -> dict | None:
     """Yeni otonom paper pozisyonu aç — aşamalı orkestratör (atomik DB insert).
 
     Aşamalar:
@@ -2034,7 +2237,8 @@ async def _open_new_trade(symbol: str, notification: dict, current_price: float,
     try:
         # 1) Sizing + min emir
         balance, order_value, _min_order, block = await _resolve_order_size(
-            symbol, notification, settings, current_price, order_value, balance)
+            symbol, notification, settings, current_price, order_value, balance
+        )
         if block is not None:
             return block
 
@@ -2057,13 +2261,18 @@ async def _open_new_trade(symbol: str, notification: dict, current_price: float,
         trade_id = trade["id"]
         oi_shadow = (trade_data.get("diagnostics") or {}).get("oi_shadow")
         if oi_shadow is not None:
-            logger.info("%s", json.dumps({
-                "event": "auto_paper_oi_shadow",
-                "entry_point": "super_scan",
-                "trade_id": trade_id,
-                "symbol": symbol,
-                **oi_shadow,
-            }))
+            logger.info(
+                "%s",
+                json.dumps(
+                    {
+                        "event": "auto_paper_oi_shadow",
+                        "entry_point": "super_scan",
+                        "trade_id": trade_id,
+                        "symbol": symbol,
+                        **oi_shadow,
+                    }
+                ),
+            )
 
         # 5) Açılış sonrası yan etkiler
         await _apply_post_open_effects(symbol, notification, plan, current_price, trade_id)
@@ -2105,18 +2314,18 @@ async def _update_existing_trade(open_trade: dict, notification: dict, current_p
         # halde sabit TP geri dirilir ve 2026-09-18 hatasi tekrarlanir. DB
         # `update_auto_paper_trade_tp` de ayni bayrakla korur (savunma derinligi).
         if bool(open_trade.get("tp_cancelled", False)):
-            logger.info("auto_paper %s: TP iptal edilmiş (tp_cancel_on_trail) — bildirim hedefi TP'yi yeniden yazmıyor",
-                        open_trade["symbol"])
+            logger.info(
+                "auto_paper %s: TP iptal edilmiş (tp_cancel_on_trail) — bildirim hedefi TP'yi yeniden yazmıyor",
+                open_trade["symbol"],
+            )
             return {"status": "no_change", "trade_id": open_trade["id"], "symbol": open_trade["symbol"]}
 
         # TP sadece yükseliyorsa güncelle (hedefe ulaşıp düzeltmeden sonra
         # yeni çıkış sinyali TP'yi yukarı taşır; aşağı çekmek kârı sınırlandırır).
         if new_tp > old_tp:
-            await database.update_auto_paper_trade_tp(
-                open_trade["id"], new_tp, notification.get("score"), target_pct)
+            await database.update_auto_paper_trade_tp(open_trade["id"], new_tp, notification.get("score"), target_pct)
 
-            logger.info("auto_paper %s: TP güncellendi %.6f → %.6f",
-                        open_trade["symbol"], old_tp, new_tp)
+            logger.info("auto_paper %s: TP güncellendi %.6f → %.6f", open_trade["symbol"], old_tp, new_tp)
 
             return {"status": "tp_updated", "trade_id": open_trade["id"], "symbol": open_trade["symbol"]}
         return {"status": "no_change", "trade_id": open_trade["id"], "symbol": open_trade["symbol"]}
@@ -2165,8 +2374,9 @@ async def auto_paper_management_loop():
             errors = int(_AUTO_PAPER_STATE.get("consecutive_errors", 0)) + 1
             _AUTO_PAPER_STATE["consecutive_errors"] = errors
             backoff_sec = min(60.0, 5.0 * (2 ** (errors - 1)))
-            logger.warning("auto_paper yönetim turu hatası (ardışık=%d, %.0fs sonra tekrar): %s",
-                           errors, backoff_sec, exc)
+            logger.warning(
+                "auto_paper yönetim turu hatası (ardışık=%d, %.0fs sonra tekrar): %s", errors, backoff_sec, exc
+            )
         await asyncio.sleep(backoff_sec)
 
 
@@ -2179,8 +2389,7 @@ async def _check_open_positions():
     # eski açık pozisyonlar hiç taranmaz → SL/TP/trailing UYGULANMAZ ve
     # pozisyon sonsuza dek "açık" kalıp telemetriyi de kirletir. Reset cutoff
     # (ilk argüman) YİNE uygulanır; kaldırılan yalnızca rapor filtresidir.
-    trades = await database.list_auto_paper_trades(
-        status="open", apply_reports_baseline=False)
+    trades = await database.list_auto_paper_trades(status="open", apply_reports_baseline=False)
     if not trades:
         return
 
@@ -2230,9 +2439,14 @@ async def _fresh_trade_price(trade: dict, symbol: str, now: float):
     if current_price > 0 and not price_is_fresh:
         _stale_logged = _stale_ticker_log_gate(symbol, now)
         if _stale_logged:
-            logger.warning("auto_paper %s: fiyat yürütmeye uygun değil (kaynak=%s, mum=%s, yaş=%.1fs) — ticker yedeği deneniyor (aralık=%ss)",
-                           symbol, (ticker or {}).get("source"), candle_price, (now * 1000 - ticker_ts) / 1000.0,
-                           int(_STALE_TICKER_LOG_INTERVAL_SEC))
+            logger.warning(
+                "auto_paper %s: fiyat yürütmeye uygun değil (kaynak=%s, mum=%s, yaş=%.1fs) — ticker yedeği deneniyor (aralık=%ss)",
+                symbol,
+                (ticker or {}).get("source"),
+                candle_price,
+                (now * 1000 - ticker_ts) / 1000.0,
+                int(_STALE_TICKER_LOG_INTERVAL_SEC),
+            )
     # 2026-10-15 (denetim düzeltmesi, madde 1): ticker bayat/eksikse ESKİDEN bu
     # tur erken dönülüyor, SL/trailing/max_hold hiç çalışmıyordu (WS akışında
     # olmayan sembolde pozisyon süresiz "izleniyor"da kalırdı). Artık REST
@@ -2260,8 +2474,9 @@ async def _fresh_trade_price(trade: dict, symbol: str, now: float):
             decision_quote = _rest_info
             price_is_fresh = True
             if _stale_logged:
-                logger.info("auto_paper %s: bayat/eksik ticker yerine REST fiyatı kullanıldı (%.6f)",
-                            symbol, current_price)
+                logger.info(
+                    "auto_paper %s: bayat/eksik ticker yerine REST fiyatı kullanıldı (%.6f)", symbol, current_price
+                )
     evidence = _exit_evidence.get()
     if evidence is not None:
         decision_price = current_price if price_is_fresh else last_known_price
@@ -2287,7 +2502,9 @@ def _hold_effective_stop(trade: dict) -> tuple[float | None, float | None, bool]
 
 def _hold_limit_minutes(trade: dict, settings: dict | None) -> float:
     """Tutma süresi tavanı (profilli işlem kendi süresini taşır)."""
-    max_hold_minutes = float((settings or {}).get("max_hold_minutes", getattr(config, "AUTO_PAPER_MAX_HOLD_MINUTES", 120.0)))
+    max_hold_minutes = float(
+        (settings or {}).get("max_hold_minutes", getattr(config, "AUTO_PAPER_MAX_HOLD_MINUTES", 120.0))
+    )
     # 2026-10-21: çıkış profilli işlem (MA BUY H4) kendi tutma süresini taşır; iz süren stop kuralı
     # profilden gelir, başabaş stop profilli işlemde uygulanmaz.
     _trade_hold = trade.get("max_hold_minutes")
@@ -2296,9 +2513,15 @@ def _hold_limit_minutes(trade: dict, settings: dict | None) -> float:
     return max_hold_minutes
 
 
-async def _hold_stale_force_close(symbol: str, trade_id: int, now: float, hold_minutes: float,
-                                  max_hold_minutes: float, price_is_fresh: bool,
-                                  last_known_price: float) -> bool:
+async def _hold_stale_force_close(
+    symbol: str,
+    trade_id: int,
+    now: float,
+    hold_minutes: float,
+    max_hold_minutes: float,
+    price_is_fresh: bool,
+    last_known_price: float,
+) -> bool:
     """1. SÜRE KONTROLÜ: taze fiyat yoksa ve süre aşıldıysa son bilinen fiyatla ZORLA kapat.
 
     Varsayılan `config.AUTO_PAPER_MAX_HOLD_MINUTES` (120 dk; 2026-09-21 Erkan
@@ -2312,18 +2535,35 @@ async def _hold_stale_force_close(symbol: str, trade_id: int, now: float, hold_m
         return False
     if hold_minutes < max_hold_minutes * _STALE_FORCE_CLOSE_FACTOR:
         return False
-    logger.warning("auto_paper %s: taze fiyat alınamıyor ve süre %.1f dk >= max_hold %.0f dk × %.1f — "
-                   "son bilinen fiyatla ZORLA kapatılıyor (çıkış=%.6f)",
-                   symbol, hold_minutes, max_hold_minutes, _STALE_FORCE_CLOSE_FACTOR, last_known_price)
-    await _close_trade(trade_id, symbol, _settlement_input("stale_force_close", last_known_price),
-                       now, "stale_force_close")
+    logger.warning(
+        "auto_paper %s: taze fiyat alınamıyor ve süre %.1f dk >= max_hold %.0f dk × %.1f — "
+        "son bilinen fiyatla ZORLA kapatılıyor (çıkış=%.6f)",
+        symbol,
+        hold_minutes,
+        max_hold_minutes,
+        _STALE_FORCE_CLOSE_FACTOR,
+        last_known_price,
+    )
+    await _close_trade(
+        trade_id, symbol, _settlement_input("stale_force_close", last_known_price), now, "stale_force_close"
+    )
     return True
 
 
-async def _hold_plan_exit(trade: dict, symbol: str, trade_id: int, now: float, hold_minutes: float,
-                          current_price: float, price_is_fresh: bool, entry_price: float,
-                          stop_loss: float | None, effective_stop_loss: float | None,
-                          take_profit: float | None, tp_cancelled: bool) -> bool:
+async def _hold_plan_exit(
+    trade: dict,
+    symbol: str,
+    trade_id: int,
+    now: float,
+    hold_minutes: float,
+    current_price: float,
+    price_is_fresh: bool,
+    entry_price: float,
+    stop_loss: float | None,
+    effective_stop_loss: float | None,
+    take_profit: float | None,
+    tp_cancelled: bool,
+) -> bool:
     """2026-10-27 (işlem planı): plan çıkış zamanı geldiyse piyasa çıkışı.
 
     max_hold (= exit_at + ek süre) bundan SONRA; taze fiyat yoksa bu tur ertelenir.
@@ -2335,8 +2575,7 @@ async def _hold_plan_exit(trade: dict, symbol: str, trade_id: int, now: float, h
         return False
     commission_pct = paper_ledger.commission_pct()
     try:
-        _advice = notification_plan.exit_advice(_plan_ctx, entry_price, current_price, now,
-                                                commission_pct)
+        _advice = notification_plan.exit_advice(_plan_ctx, entry_price, current_price, now, commission_pct)
     except Exception as plan_exc:
         logger.warning("auto_paper %s: plan çıkış önerisi hatası: %s", symbol, plan_exc)
         _advice = None
@@ -2344,25 +2583,36 @@ async def _hold_plan_exit(trade: dict, symbol: str, trade_id: int, now: float, h
         return False
     # Hedef / stop aynı anda tetiklendiyse onlar kendi adı ve dolum modeliyle kapanır.
     if not tp_cancelled and take_profit is not None and current_price >= take_profit:
-        await _close_trade(trade_id, symbol, _settlement_input("take_profit", current_price, take_profit),
-                           now, "take_profit")
+        await _close_trade(
+            trade_id, symbol, _settlement_input("take_profit", current_price, take_profit), now, "take_profit"
+        )
         return True
     if effective_stop_loss is not None and current_price <= effective_stop_loss:
         _sl_reason = "breakeven_stop" if (effective_stop_loss != stop_loss) else "stop_loss"
-        await _close_trade(trade_id, symbol,
-                           _settlement_input(_sl_reason, current_price, effective_stop_loss),
-                           now, _sl_reason)
+        await _close_trade(
+            trade_id, symbol, _settlement_input(_sl_reason, current_price, effective_stop_loss), now, _sl_reason
+        )
         return True
-    logger.info("auto_paper %s: PLAN SÜRESİ DOLDU (%.1f dk) — pozisyon kapatılıyor (çıkış=%.6f)",
-                symbol, hold_minutes, current_price)
-    await _close_trade(trade_id, symbol, _settlement_input(PLAN_EXIT_REASON, current_price),
-                       now, PLAN_EXIT_REASON)
+    logger.info(
+        "auto_paper %s: PLAN SÜRESİ DOLDU (%.1f dk) — pozisyon kapatılıyor (çıkış=%.6f)",
+        symbol,
+        hold_minutes,
+        current_price,
+    )
+    await _close_trade(trade_id, symbol, _settlement_input(PLAN_EXIT_REASON, current_price), now, PLAN_EXIT_REASON)
     return True
 
 
-async def _hold_time_stop(symbol: str, trade_id: int, now: float, hold_minutes: float,
-                          current_price: float, price_is_fresh: bool, entry_price: float,
-                          is_plan_trade: bool = False) -> bool:
+async def _hold_time_stop(
+    symbol: str,
+    trade_id: int,
+    now: float,
+    hold_minutes: float,
+    current_price: float,
+    price_is_fresh: bool,
+    entry_price: float,
+    is_plan_trade: bool = False,
+) -> bool:
     """2026-10-15 (radar iyileştirme): ZAMAN-DURDURMA — max_hold'dan ÖNCE.
 
     Süre `hold_minutes` ile, kâr canlı `gross_pnl_pct` ile AYNI formülle
@@ -2374,24 +2624,42 @@ async def _hold_time_stop(symbol: str, trade_id: int, now: float, hold_minutes: 
     """
     if is_plan_trade:
         return False
-    if not (AUTO_PAPER_TIME_STOP_MIN > 0 and price_is_fresh and current_price > 0
-            and hold_minutes >= AUTO_PAPER_TIME_STOP_MIN):
+    if not (
+        AUTO_PAPER_TIME_STOP_MIN > 0
+        and price_is_fresh
+        and current_price > 0
+        and hold_minutes >= AUTO_PAPER_TIME_STOP_MIN
+    ):
         return False
     _ts_gross_pct = ((current_price - entry_price) / entry_price * 100) if entry_price else 0
     if _ts_gross_pct >= AUTO_PAPER_TIME_STOP_MIN_PROFIT_PCT:
         return False
-    logger.info("auto_paper %s: ZAMAN-DURDURMA (%.1f dk >= %.1f dk, kâr %+.2f%% < %.2f%%) — pozisyon kapatılıyor (çıkış=%.6f)",
-                symbol, hold_minutes, AUTO_PAPER_TIME_STOP_MIN, _ts_gross_pct,
-                AUTO_PAPER_TIME_STOP_MIN_PROFIT_PCT, current_price)
+    logger.info(
+        "auto_paper %s: ZAMAN-DURDURMA (%.1f dk >= %.1f dk, kâr %+.2f%% < %.2f%%) — pozisyon kapatılıyor (çıkış=%.6f)",
+        symbol,
+        hold_minutes,
+        AUTO_PAPER_TIME_STOP_MIN,
+        _ts_gross_pct,
+        AUTO_PAPER_TIME_STOP_MIN_PROFIT_PCT,
+        current_price,
+    )
     # Piyasa çıkışı: anlık fiyattan dolar. `paper_ledger.exit_fill` burada
     # KULLANILMAZ — "time_stop" MARKET_EXITS'te tanımlı değil (ValueError).
     await _close_trade(trade_id, symbol, float(current_price), now, "time_stop")
     return True
 
 
-async def _hold_max_duration(trade: dict, symbol: str, trade_id: int, now: float,
-                             hold_minutes: float, max_hold_minutes: float,
-                             price_is_fresh: bool, current_price: float, entry_price: float) -> bool:
+async def _hold_max_duration(
+    trade: dict,
+    symbol: str,
+    trade_id: int,
+    now: float,
+    hold_minutes: float,
+    max_hold_minutes: float,
+    price_is_fresh: bool,
+    current_price: float,
+    entry_price: float,
+) -> bool:
     """MAKSİMUM SÜRE: süre dolduysa kapat (bayat fiyatla kapanış YOK, D-02)."""
     if max_hold_minutes <= 0 or hold_minutes < max_hold_minutes:
         return False
@@ -2399,19 +2667,30 @@ async def _hold_max_duration(trade: dict, symbol: str, trade_id: int, now: float
     # tazelik turunda kapatılır (gerekirse peak_price fallback'i ile
     # bilinçli olarak).
     if not price_is_fresh:
-        logger.info("auto_paper %s: max_hold doldu ama fiyat bayat — kapanış ertelendi (%.1f dk)",
-                    symbol, hold_minutes)
+        logger.info("auto_paper %s: max_hold doldu ama fiyat bayat — kapanış ertelendi (%.1f dk)", symbol, hold_minutes)
         return True
     exit_price = current_price if current_price > 0 else float(trade.get("peak_price") or entry_price)
-    logger.info("auto_paper %s: MAKSİMUM SÜRE DOLDU (%.1f dk >= %.1f dk) — pozisyon kapatılıyor (çıkış=%.6f)",
-                symbol, hold_minutes, max_hold_minutes, exit_price)
+    logger.info(
+        "auto_paper %s: MAKSİMUM SÜRE DOLDU (%.1f dk >= %.1f dk) — pozisyon kapatılıyor (çıkış=%.6f)",
+        symbol,
+        hold_minutes,
+        max_hold_minutes,
+        exit_price,
+    )
     await _close_trade(trade_id, symbol, _settlement_input("max_duration", exit_price), now, "max_duration")
     return True
 
 
-async def _check_hold_exit(trade: dict, symbol: str, trade_id: int, now: float,
-                           current_price: float, price_is_fresh: bool, last_known_price: float,
-                           settings: dict | None):
+async def _check_hold_exit(
+    trade: dict,
+    symbol: str,
+    trade_id: int,
+    now: float,
+    current_price: float,
+    price_is_fresh: bool,
+    last_known_price: float,
+    settings: dict | None,
+):
     """Süre tabanlı çıkışlar: stale force close / plan süresi / zaman-durdurma / max_hold.
 
     Döner: True → pozisyon kapatıldı (çağıran dönmeli); False → devam.
@@ -2423,23 +2702,44 @@ async def _check_hold_exit(trade: dict, symbol: str, trade_id: int, now: float,
     hold_minutes = (now - entry_time) / 60.0 if entry_time > 0 else 0.0
     max_hold_minutes = _hold_limit_minutes(trade, settings)
 
-    if await _hold_stale_force_close(symbol, trade_id, now, hold_minutes, max_hold_minutes,
-                                     price_is_fresh, last_known_price):
+    if await _hold_stale_force_close(
+        symbol, trade_id, now, hold_minutes, max_hold_minutes, price_is_fresh, last_known_price
+    ):
         return True
-    if await _hold_plan_exit(trade, symbol, trade_id, now, hold_minutes, current_price,
-                             price_is_fresh, entry_price, stop_loss, effective_stop_loss,
-                             take_profit, tp_cancelled):
+    if await _hold_plan_exit(
+        trade,
+        symbol,
+        trade_id,
+        now,
+        hold_minutes,
+        current_price,
+        price_is_fresh,
+        entry_price,
+        stop_loss,
+        effective_stop_loss,
+        take_profit,
+        tp_cancelled,
+    ):
         return True
-    if await _hold_time_stop(symbol, trade_id, now, hold_minutes, current_price,
-                             price_is_fresh, entry_price,
-                             is_plan_trade=bool(trade.get("plan_context"))):
+    if await _hold_time_stop(
+        symbol,
+        trade_id,
+        now,
+        hold_minutes,
+        current_price,
+        price_is_fresh,
+        entry_price,
+        is_plan_trade=bool(trade.get("plan_context")),
+    ):
         return True
-    return await _hold_max_duration(trade, symbol, trade_id, now, hold_minutes,
-                                    max_hold_minutes, price_is_fresh, current_price, entry_price)
+    return await _hold_max_duration(
+        trade, symbol, trade_id, now, hold_minutes, max_hold_minutes, price_is_fresh, current_price, entry_price
+    )
 
 
-async def _check_tp_sl_exit(trade: dict, symbol: str, trade_id: int, now: float, current_price: float,
-                            settings: dict | None):
+async def _check_tp_sl_exit(
+    trade: dict, symbol: str, trade_id: int, now: float, current_price: float, settings: dict | None
+):
     """TP-primary + SL çıkışları; tepe güncellemesi. Döner: (kapandı: bool, peak_price)."""
     entry_price = float(trade["entry_price"])
     stop_loss = float(trade["stop_loss"]) if trade.get("stop_loss") else None
@@ -2456,14 +2756,17 @@ async def _check_tp_sl_exit(trade: dict, symbol: str, trade_id: int, now: float,
     # yorumu ve work/ab_tp_cancel.py). Acikken trailing/breakeven'DEN ONCE degerlendirilir.
     # 2026-10-16 (maliyet/çıkış): varsayılanlar çıkış profilinden (DB ayarı önce).
     _exit_def = _exit_defaults()
-    tp_primary_exit_enabled = bool((settings or {}).get("tp_primary_exit_enabled", _exit_def["tp_primary_exit_enabled"]))
+    tp_primary_exit_enabled = bool(
+        (settings or {}).get("tp_primary_exit_enabled", _exit_def["tp_primary_exit_enabled"])
+    )
     # 2026-10-27 (işlem planı): plan işleminde hedefte satış genel ayardan bağımsız AÇIK.
     if trade.get("exit_profile") == PLAN_EXIT_PROFILE:
         tp_primary_exit_enabled = True
     if tp_primary_exit_enabled and not tp_cancelled and take_profit is not None and current_price >= take_profit:
         # D-08 (2026-09-12): TP dolumu TETİK fiyatından (gap-through: min(price, tp)).
-        await _close_trade(trade_id, symbol, _settlement_input("take_profit", current_price, take_profit),
-                           now, "take_profit")
+        await _close_trade(
+            trade_id, symbol, _settlement_input("take_profit", current_price, take_profit), now, "take_profit"
+        )
         return True, None
     # Peak güncelle
     peak_price = max(float(trade.get("peak_price") or entry_price), current_price)
@@ -2478,25 +2781,47 @@ async def _check_tp_sl_exit(trade: dict, symbol: str, trade_id: int, now: float,
     # kapanış olur (aşağıdaki breakeven korumasıyla aynı mantık).
     if effective_stop_loss is not None and current_price <= effective_stop_loss:
         sl_reason = "breakeven_stop" if (effective_stop_loss != stop_loss) else "stop_loss"
-        await _close_trade(trade_id, symbol, _settlement_input(sl_reason, current_price, effective_stop_loss),
-                           now, sl_reason)
+        await _close_trade(
+            trade_id, symbol, _settlement_input(sl_reason, current_price, effective_stop_loss), now, sl_reason
+        )
         return True, peak_price
     return False, peak_price
 
-async def _apply_breakeven(trade: dict, symbol: str, trade_id: int, now: float, current_price: float,
-                           entry_price: float, peak_price: float, gross_pnl_pct: float, tp_gain_pct,
-                           breakeven_trigger_pct: float, settings: dict | None,
-                           profile_no_trail: bool, profile_no_breakeven: bool, is_plan_trade: bool):
+
+async def _apply_breakeven(
+    trade: dict,
+    symbol: str,
+    trade_id: int,
+    now: float,
+    current_price: float,
+    entry_price: float,
+    peak_price: float,
+    gross_pnl_pct: float,
+    tp_gain_pct,
+    breakeven_trigger_pct: float,
+    settings: dict | None,
+    profile_no_trail: bool,
+    profile_no_breakeven: bool,
+    is_plan_trade: bool,
+):
     """Breakeven kâr kilidi. Döner: (kapandı: bool, breakeven_enabled: bool, trail_gap_pct: float)."""
     _exit_def = _exit_defaults()
-    breakeven_enabled = bool((settings or {}).get("breakeven_enabled", getattr(config, "AUTO_PAPER_BREAKEVEN_ENABLED", False))) \
-        and not profile_no_trail and not profile_no_breakeven and not is_plan_trade
+    breakeven_enabled = (
+        bool((settings or {}).get("breakeven_enabled", getattr(config, "AUTO_PAPER_BREAKEVEN_ENABLED", False)))
+        and not profile_no_trail
+        and not profile_no_breakeven
+        and not is_plan_trade
+    )
     BREAKEVEN_TRAIL_GAP_PCT = float(_exit_def["trailing_gap_pct"])  # 2026-10-16 (maliyet/çıkış): profil
     if not breakeven_enabled:
         return False, breakeven_enabled, BREAKEVEN_TRAIL_GAP_PCT
     breakeven_activated = bool(trade.get("breakeven_activated", False))
     # B2: Dynamic profit-lock triggers tied to TP target (Tavan korumalı)
-    dynamic_breakeven_enabled = bool((settings or {}).get("dynamic_breakeven_enabled", getattr(config, "AUTO_PAPER_DYNAMIC_BREAKEVEN_ENABLED", False)))
+    dynamic_breakeven_enabled = bool(
+        (settings or {}).get(
+            "dynamic_breakeven_enabled", getattr(config, "AUTO_PAPER_DYNAMIC_BREAKEVEN_ENABLED", False)
+        )
+    )
     # Master Surge Dinamik Uyarlanabilir Hedef Kilidi (2026-09-21):
     # 158 sinyallik testte gözlenen %71 kısmi kazancı (+%1.0-%3.7) korumak için
     # TP1 seviyesine (+%1.2-%1.8) ulaşıldığında kâr kilidi derhal devreye girer.
@@ -2510,7 +2835,9 @@ async def _apply_breakeven(trade: dict, symbol: str, trade_id: int, now: float, 
     elif tp_gain_pct is not None and dynamic_breakeven_enabled:
         breakeven_trigger_pct = min(breakeven_trigger_pct, max(0.8, tp_gain_pct * 0.5))
     # B4: Narrow breakeven buffer (admin-editable, default 0.02)
-    breakeven_buffer_pct = float((settings or {}).get("breakeven_buffer_pct", getattr(config, "AUTO_PAPER_BREAKEVEN_BUFFER_PCT", 0.02)))
+    breakeven_buffer_pct = float(
+        (settings or {}).get("breakeven_buffer_pct", getattr(config, "AUTO_PAPER_BREAKEVEN_BUFFER_PCT", 0.02))
+    )
     # Standart taban açıklık: config.AUTO_PAPER_TRAILING_GAP_PCT (TR %0.6);
     # Master Surge veya özel tanımlı işlemde sıkı takip (%0.40)
     custom_gap = trade.get("trailing_gap_pct")
@@ -2529,7 +2856,9 @@ async def _apply_breakeven(trade: dict, symbol: str, trade_id: int, now: float, 
         # kayması dahil (giriş kayması zaten çapa fill_entry'de). Bu fiyattan
         # satış, `_close_trade` muhasebesi sonrası daima pozitif net verir.
         exit_slip = paper_ledger.slippage_pct()
-        net_floor = entry_price * (1 + paper_ledger.round_trip_markup(commission_pct, exit_slip) + breakeven_buffer_pct / 100)
+        net_floor = entry_price * (
+            1 + paper_ledger.round_trip_markup(commission_pct, exit_slip) + breakeven_buffer_pct / 100
+        )
         trail_stop = peak_price * (1 - BREAKEVEN_TRAIL_GAP_PCT / 100)
         new_breakeven = max(net_floor, trail_stop)
         applied_breakeven = max(new_breakeven, current_breakeven_stop)
@@ -2538,21 +2867,33 @@ async def _apply_breakeven(trade: dict, symbol: str, trade_id: int, now: float, 
                 await database.update_auto_paper_breakeven(trade_id, True, applied_breakeven)
                 current_breakeven_stop = applied_breakeven
                 breakeven_activated = True
-                logger.info("auto_paper %s: breakeven stop=%.6f (gross=%+.2f%%)", symbol, applied_breakeven, gross_pnl_pct)
+                logger.info(
+                    "auto_paper %s: breakeven stop=%.6f (gross=%+.2f%%)", symbol, applied_breakeven, gross_pnl_pct
+                )
     # Breakeven stop koruması (in-memory değer kullanılır, DB okuması değil).
     # 2026-10-15 (madde 2): dolum iki fiyatın KÖTÜSÜ (min), gap iyimser yazılmaz.
     if breakeven_activated and current_breakeven_stop > 0 and current_price <= current_breakeven_stop:
-        await _close_trade(trade_id, symbol,
-                           _settlement_input("breakeven_stop", current_price, current_breakeven_stop),
-                           now, "breakeven_stop")
+        await _close_trade(
+            trade_id,
+            symbol,
+            _settlement_input("breakeven_stop", current_price, current_breakeven_stop),
+            now,
+            "breakeven_stop",
+        )
         return True, breakeven_enabled, BREAKEVEN_TRAIL_GAP_PCT
     return False, breakeven_enabled, BREAKEVEN_TRAIL_GAP_PCT
 
 
-def _trailing_params(symbol: str, current_price: float,
-                     _profile_manage, settings: dict | None, tp_gain_pct,
-                     gross_pnl_pct: float, breakeven_enabled: bool,
-                     breakeven_trail_gap_pct: float) -> tuple[float, float] | None:
+def _trailing_params(
+    symbol: str,
+    current_price: float,
+    _profile_manage,
+    settings: dict | None,
+    tp_gain_pct,
+    gross_pnl_pct: float,
+    breakeven_enabled: bool,
+    breakeven_trail_gap_pct: float,
+) -> tuple[float, float] | None:
     """Trailing tetik/mesafe yüzdelerini çözer. Döner: (trigger, gap) ya da `None` (kapalı).
 
     2026-10-21 19:46: profilli işlemde (MA BUY H4) iz süren stop ayarlardan BAĞIMSIZ — profil açık
@@ -2579,7 +2920,9 @@ def _trailing_params(symbol: str, current_price: float,
     if atr_based:
         trailing_trigger_pct, trailing_gap_pct = atr_levels
     # B2: Dynamic trailing trigger tied to TP target (Tavan korumalı)
-    dynamic_trailing_enabled = bool((settings or {}).get("dynamic_trailing_enabled", getattr(config, "AUTO_PAPER_DYNAMIC_TRAILING_ENABLED", False)))
+    dynamic_trailing_enabled = bool(
+        (settings or {}).get("dynamic_trailing_enabled", getattr(config, "AUTO_PAPER_DYNAMIC_TRAILING_ENABLED", False))
+    )
     if tp_gain_pct is not None and dynamic_trailing_enabled:
         trailing_trigger_pct = min(trailing_trigger_pct, max(1.2, tp_gain_pct * 0.6))
     # B3: Dynamic trailing gap compatible with TP
@@ -2605,9 +2948,16 @@ def _trailing_params(symbol: str, current_price: float,
     return trailing_trigger_pct, trailing_gap_pct
 
 
-async def _trailing_ratchet(symbol: str, trade_id: int, trade: dict, peak_price: float,
-                            current_price: float, current_trailing_stop: float,
-                            trailing_gap_pct: float, gross_pnl_pct: float) -> float:
+async def _trailing_ratchet(
+    symbol: str,
+    trade_id: int,
+    trade: dict,
+    peak_price: float,
+    current_price: float,
+    current_trailing_stop: float,
+    trailing_gap_pct: float,
+    gross_pnl_pct: float,
+) -> float:
     """Trailing stop'u zirvenin %gap gerisinden yukarı kilitler (yalnız yukarı). Döner: güncel stop."""
     # Zirvenin %gap gerisinden stop; yalnızca yukarı güncellenir (fiyat
     # yükseldikçe takip eder, düşerken eski stopta kalır).
@@ -2641,7 +2991,9 @@ async def _trailing_tp_cancel(symbol: str, trade_id: int, settings: dict | None)
      - `update_auto_paper_trade_tp` (bildirim hedefi + ratchet) bayrak
        set oldugu icin TP YAZMAZ (tek-yol bekci) → geri diriltilemez.
     """
-    tp_cancel_on_trail = bool((settings or {}).get("tp_cancel_on_trail", getattr(config, "AUTO_PAPER_TP_CANCEL_ON_TRAIL", False)))
+    tp_cancel_on_trail = bool(
+        (settings or {}).get("tp_cancel_on_trail", getattr(config, "AUTO_PAPER_TP_CANCEL_ON_TRAIL", False))
+    )
     if not tp_cancel_on_trail:
         return
     # Bayragi DB'de set et (kalici). In-memory `tp_cancelled` de set
@@ -2654,8 +3006,7 @@ async def _trailing_tp_cancel(symbol: str, trade_id: int, settings: dict | None)
     logger.info("auto_paper %s: trailing devreye girdi — sabit TP İPTAL edildi (tp_cancel_on_trail)", symbol)
 
 
-async def _trailing_tp_ratchet(symbol: str, trade_id: int, applied_trailing: float,
-                               take_profit, gross_pnl_pct: float):
+async def _trailing_tp_ratchet(symbol: str, trade_id: int, applied_trailing: float, take_profit, gross_pnl_pct: float):
     """TP KORUMALI TRAILING (2026-09-28, kârlılık düzeltmesi). Döner: güncel TP.
 
     Trailing devreye girdiğinde TP artık SİLİNMEZ. Fiyat TP'ye ulaşırsa → TP ile
@@ -2670,19 +3021,35 @@ async def _trailing_tp_ratchet(symbol: str, trade_id: int, applied_trailing: flo
         return take_profit
     try:
         await database.update_auto_paper_trade_tp(trade_id, applied_trailing)
-        logger.info("auto_paper %s: trailing TP'nin üstüne çıktı — TP ratchet: %.6f (gross=%+.2f%%)",
-                    symbol, applied_trailing, gross_pnl_pct)
+        logger.info(
+            "auto_paper %s: trailing TP'nin üstüne çıktı — TP ratchet: %.6f (gross=%+.2f%%)",
+            symbol,
+            applied_trailing,
+            gross_pnl_pct,
+        )
         return applied_trailing
     except Exception as tp_exc:
         logger.warning("auto_paper %s: TP ratchet hatası: %s", symbol, tp_exc)
         return take_profit
 
 
-async def _apply_trailing(trade: dict, symbol: str, trade_id: int, now: float, current_price: float,
-                          peak_price: float, gross_pnl_pct: float, tp_gain_pct,
-                          settings: dict | None, _profile_manage, is_plan_trade: bool,
-                          breakeven_enabled: bool, breakeven_trail_gap_pct: float,
-                          tp_cancelled: bool, take_profit):
+async def _apply_trailing(
+    trade: dict,
+    symbol: str,
+    trade_id: int,
+    now: float,
+    current_price: float,
+    peak_price: float,
+    gross_pnl_pct: float,
+    tp_gain_pct,
+    settings: dict | None,
+    _profile_manage,
+    is_plan_trade: bool,
+    breakeven_enabled: bool,
+    breakeven_trail_gap_pct: float,
+    tp_cancelled: bool,
+    take_profit,
+):
     """Trailing stop ratchet + TP ratchet/iptal. Döner: True → pozisyon kapatıldı."""
     # Trailing stop modülü (kullanıcı isteği 2026-09-08): %trailing_trigger_pct
     # kara geçince fiyatı %trailing_gap_pct geriden takip eder. Varsayılan AÇIK;
@@ -2696,8 +3063,15 @@ async def _apply_trailing(trade: dict, symbol: str, trade_id: int, now: float, c
     if not trailing_enabled:
         return False
     trailing_trigger_pct, trailing_gap_pct = _trailing_params(
-        symbol, current_price, _profile_manage, settings, tp_gain_pct, gross_pnl_pct,
-        breakeven_enabled, breakeven_trail_gap_pct)
+        symbol,
+        current_price,
+        _profile_manage,
+        settings,
+        tp_gain_pct,
+        gross_pnl_pct,
+        breakeven_enabled,
+        breakeven_trail_gap_pct,
+    )
     trailing_activated = bool(trade.get("trailing_activated", False))
     current_trailing_stop = float(trade.get("trailing_stop") or 0)
     # Aktif değilse ve kâr trigger eşiğine ulaşıldıysa trailing'i devreye al.
@@ -2705,18 +3079,19 @@ async def _apply_trailing(trade: dict, symbol: str, trade_id: int, now: float, c
         trailing_activated = True
     if trailing_activated:
         current_trailing_stop = await _trailing_ratchet(
-            symbol, trade_id, trade, peak_price, current_price,
-            current_trailing_stop, trailing_gap_pct, gross_pnl_pct)
+            symbol, trade_id, trade, peak_price, current_price, current_trailing_stop, trailing_gap_pct, gross_pnl_pct
+        )
         applied_trailing = current_trailing_stop
         if not tp_cancelled:
             await _trailing_tp_cancel(symbol, trade_id, settings)
             # DB iptali başarılıysa in-memory bayrak da güncellenir.
-            if bool((settings or {}).get("tp_cancel_on_trail", getattr(config, "AUTO_PAPER_TP_CANCEL_ON_TRAIL", False))):
+            if bool(
+                (settings or {}).get("tp_cancel_on_trail", getattr(config, "AUTO_PAPER_TP_CANCEL_ON_TRAIL", False))
+            ):
                 tp_cancelled = True
                 take_profit = None
         if not tp_cancelled:
-            take_profit = await _trailing_tp_ratchet(
-                symbol, trade_id, applied_trailing, take_profit, gross_pnl_pct)
+            take_profit = await _trailing_tp_ratchet(symbol, trade_id, applied_trailing, take_profit, gross_pnl_pct)
     # Trailing stop koruması: aktifse ve fiyat stopa düştüyse kapat.
     # 2026-10-15 (madde 2): dolum iki fiyatın KÖTÜSÜ (min), gap iyimser yazılmaz.
     # 2026-11-30: sürücü tükenişi katmanı (yalnız sıkı modda; shadow loglar).
@@ -2727,22 +3102,27 @@ async def _apply_trailing(trade: dict, symbol: str, trade_id: int, now: float, c
         now_ts = time.time()
         if now_ts - _DECAY_LOG_TS.get(symbol, 0) >= 60:
             _DECAY_LOG_TS[symbol] = now_ts
-            logger.info("auto_paper %s: TÜKENİŞ %s | %s", symbol,
-                        "TETİK" if fired else "yok", detail)
+            logger.info("auto_paper %s: TÜKENİŞ %s | %s", symbol, "TETİK" if fired else "yok", detail)
         if fired and mode == "atr_tight":
-            await _close_trade(trade_id, symbol,
-                               _settlement_input("decay_exit", current_price, current_price),
-                               now, "decay_exit")
+            await _close_trade(
+                trade_id, symbol, _settlement_input("decay_exit", current_price, current_price), now, "decay_exit"
+            )
             return True
     if trailing_activated and current_trailing_stop > 0 and current_price <= current_trailing_stop:
-        await _close_trade(trade_id, symbol,
-                           _settlement_input("trailing_stop", current_price, current_trailing_stop),
-                           now, "trailing_stop")
+        await _close_trade(
+            trade_id,
+            symbol,
+            _settlement_input("trailing_stop", current_price, current_trailing_stop),
+            now,
+            "trailing_stop",
+        )
         return True
     return False
 
 
-async def _manage_single_trade(trade: dict, now: float, breakeven_trigger_pct: float = 1.5, settings: dict | None = None):
+async def _manage_single_trade(
+    trade: dict, now: float, breakeven_trigger_pct: float = 1.5, settings: dict | None = None
+):
     token = _exit_evidence.set({"trade_id": trade["id"], "schema_version": 1, "trigger_price": None})
     try:
         await _manage_trade_step(trade, now, breakeven_trigger_pct, settings)
@@ -2775,8 +3155,7 @@ async def _manage_trade_step(trade: dict, now: float, breakeven_trigger_pct: flo
     current_price, price_is_fresh, last_known_price = await _fresh_trade_price(trade, symbol, now)
 
     # 2) Süre tabanlı çıkışlar (stale force close / plan / time-stop / max_hold)
-    if await _check_hold_exit(trade, symbol, trade_id, now, current_price, price_is_fresh,
-                              last_known_price, settings):
+    if await _check_hold_exit(trade, symbol, trade_id, now, current_price, price_is_fresh, last_known_price, settings):
         return
 
     # 3) SEMBOL STREAM GÜVENLİĞİ: açık pozisyonu olan sembol akışta tutulmalı
@@ -2814,16 +3193,43 @@ async def _manage_trade_step(trade: dict, now: float, breakeven_trigger_pct: flo
 
     # 5) Breakeven kâr kilidi
     closed, breakeven_enabled, be_gap = await _apply_breakeven(
-        trade, symbol, trade_id, now, current_price, entry_price, peak_price,
-        gross_pnl_pct, tp_gain_pct, breakeven_trigger_pct, settings,
-        profile_no_trail, profile_no_breakeven, is_plan_trade)
+        trade,
+        symbol,
+        trade_id,
+        now,
+        current_price,
+        entry_price,
+        peak_price,
+        gross_pnl_pct,
+        tp_gain_pct,
+        breakeven_trigger_pct,
+        settings,
+        profile_no_trail,
+        profile_no_breakeven,
+        is_plan_trade,
+    )
     if closed:
         return
 
     # 6) Trailing ratchet (+ TP ratchet/iptal)
-    await _apply_trailing(trade, symbol, trade_id, now, current_price, peak_price,
-                          gross_pnl_pct, tp_gain_pct, settings, _profile_manage, is_plan_trade,
-                          breakeven_enabled, be_gap, tp_cancelled, take_profit)
+    await _apply_trailing(
+        trade,
+        symbol,
+        trade_id,
+        now,
+        current_price,
+        peak_price,
+        gross_pnl_pct,
+        tp_gain_pct,
+        settings,
+        _profile_manage,
+        is_plan_trade,
+        breakeven_enabled,
+        be_gap,
+        tp_cancelled,
+        take_profit,
+    )
+
 
 async def _close_trade(trade_id: int, symbol: str, exit_price: float, now: float, reason: str):
     """Auto paper pozisyonunu kapat ve wallet'a iade et (atomik DB işlemi)."""
@@ -2851,12 +3257,23 @@ async def _close_trade(trade_id: int, symbol: str, exit_price: float, now: float
         exit_diagnostics = {}
         if evidence is not None and evidence["trade_id"] == trade_id:
             exit_diagnostics["diagnostics"] = {
-                **evidence, "reason": reason, "before_slippage_price": exit_price,
-                "fill_price": fill_price, "recorded_exit_at": now,
+                **evidence,
+                "reason": reason,
+                "before_slippage_price": exit_price,
+                "fill_price": fill_price,
+                "recorded_exit_at": now,
             }
         closed = await database.close_auto_paper_trade(
-            trade_id, fill_price, now, pnl, pnl_pct, total_commission, reason,
-            exit_commission_pct=settled["exit_commission_pct"], **exit_diagnostics)
+            trade_id,
+            fill_price,
+            now,
+            pnl,
+            pnl_pct,
+            total_commission,
+            reason,
+            exit_commission_pct=settled["exit_commission_pct"],
+            **exit_diagnostics,
+        )
         if not closed:
             logger.warning("auto_paper %s: kapanış başarısız (zaten kapalı?)", symbol)
             return
@@ -2868,34 +3285,57 @@ async def _close_trade(trade_id: int, symbol: str, exit_price: float, now: float
         else:
             _AUTO_PAPER_STATE["losing_trades"] += 1
 
-        await _broadcast_trade({
-            "action": "CLOSED", "symbol": symbol,
-            "exit": fill_price, "pnl": round(pnl, 2),
-            "reason": reason, "trade_id": trade_id,
-        })
+        await _broadcast_trade(
+            {
+                "action": "CLOSED",
+                "symbol": symbol,
+                "exit": fill_price,
+                "pnl": round(pnl, 2),
+                "reason": reason,
+                "trade_id": trade_id,
+            }
+        )
 
-        logger.info("auto_paper %s: KAPANDI (%s) çıkış=%.6f PnL=%.2f %s (%+.2f%%) süre=%.0fs",
-                    symbol, reason, fill_price, pnl, config.QUOTE_ASSET, pnl_pct, hold_seconds)
+        logger.info(
+            "auto_paper %s: KAPANDI (%s) çıkış=%.6f PnL=%.2f %s (%+.2f%%) süre=%.0fs",
+            symbol,
+            reason,
+            fill_price,
+            pnl,
+            config.QUOTE_ASSET,
+            pnl_pct,
+            hold_seconds,
+        )
 
         settings = await get_auto_paper_settings()
 
         # Kâr koruma (trailing/breakeven) kapanışı: yalnızca ayar AÇIKSA yeniden açma dene (varsayılan: False)
         # 2026-09-29 analizi: koruma kapanışı sonrası hemen yeniden açma 9 işlemde +79.40 TRY kârı geri vermişti.
-        reopen_enabled = bool(settings.get("reopen_after_protect_close", getattr(config, "AUTO_PAPER_REOPEN_AFTER_PROTECT_CLOSE", False)))
+        reopen_enabled = bool(
+            settings.get("reopen_after_protect_close", getattr(config, "AUTO_PAPER_REOPEN_AFTER_PROTECT_CLOSE", False))
+        )
         if reason in ("trailing_stop", "breakeven_stop") and reopen_enabled:
             orig_notification_id = trade.get("notification_id")
             _start_background(
                 lambda: _maybe_reopen_after_protect_close(symbol, orig_notification_id),
-                f"auto-paper-reopen-{symbol}", single_pass=True)
+                f"auto-paper-reopen-{symbol}",
+                single_pass=True,
+            )
 
         # Kârlı işlem sonrası kâr koruma beklemesi (post-win cooldown):
         # Kâr realizasyonu sonrası aynı sembole 15 dk yeni pozisyon açılmasını engelleyerek kârı koru.
         if pnl > 0 or reason in ("take_profit", "trailing_stop", "breakeven_stop"):
-            win_cooldown_min = float(settings.get("post_win_cooldown_minutes", getattr(config, "AUTO_PAPER_POST_WIN_COOLDOWN_MINUTES", 15.0)))
+            win_cooldown_min = float(
+                settings.get("post_win_cooldown_minutes", getattr(config, "AUTO_PAPER_POST_WIN_COOLDOWN_MINUTES", 15.0))
+            )
             if win_cooldown_min > 0:
                 _post_win_cooldowns[symbol] = now + (win_cooldown_min * 60.0)
-                logger.info("auto_paper %s: karlı kapanış (PnL=%.2f) sonrası %.0f dakika kâr koruma bekleme süresi (post_win_cooldown) başlatıldı",
-                            symbol, pnl, win_cooldown_min)
+                logger.info(
+                    "auto_paper %s: karlı kapanış (PnL=%.2f) sonrası %.0f dakika kâr koruma bekleme süresi (post_win_cooldown) başlatıldı",
+                    symbol,
+                    pnl,
+                    win_cooldown_min,
+                )
 
         # P2-4: `breakeven_stop` de bir STOP ailesidir — breakeven'a takılan
         # (çoğunlukla başa-baş/komisyon-altı kapanan) sembole hemen yeniden
@@ -2904,8 +3344,12 @@ async def _close_trade(trade_id: int, symbol: str, exit_price: float, now: float
             cooldown_min = float(settings.get("sl_cooldown_minutes", _SL_COOLDOWN_MINUTES_DEFAULT))
             if cooldown_min > 0:
                 _stop_loss_cooldowns[symbol] = now + (cooldown_min * 60.0)
-                logger.info("auto_paper %s: %s sonrası %.0f dakika yeni giriş bekleme süresi (cooldown) başlatıldı",
-                            symbol, reason, cooldown_min)
+                logger.info(
+                    "auto_paper %s: %s sonrası %.0f dakika yeni giriş bekleme süresi (cooldown) başlatıldı",
+                    symbol,
+                    reason,
+                    cooldown_min,
+                )
 
         # P2-4: cooldown haritaları restart'a dayanıklı olsun diye DB'ye yazılır.
         await _persist_cooldowns()
@@ -2941,8 +3385,9 @@ async def _reopen_rate_gate(symbol: str, now: float) -> str | None:
     """
     last_attempt = float(_reopen_last_attempt.get(symbol, 0) or 0)
     if now - last_attempt < _REOPEN_HOUR_BUCKET_SEC:
-        logger.info("auto_paper %s: yeniden açma denemesi saatlik sınırda (%ds) — atlandı",
-                    symbol, int(now - last_attempt))
+        logger.info(
+            "auto_paper %s: yeniden açma denemesi saatlik sınırda (%ds) — atlandı", symbol, int(now - last_attempt)
+        )
         return None
     _reopen_last_attempt[symbol] = now
     # D-06: kararlı bildirim id'si + mevcut dedup kontrolünü ZORLA. Bu saat
@@ -2960,8 +3405,7 @@ async def _reopen_rate_gate(symbol: str, now: float) -> str | None:
     except Exception:
         prior_reopen = None
     if prior_reopen:
-        logger.info("auto_paper %s: %s saat kovasında yeniden açma zaten yapıldı — atlandı",
-                    symbol, reopen_id)
+        logger.info("auto_paper %s: %s saat kovasında yeniden açma zaten yapıldı — atlandı", symbol, reopen_id)
         return None
     return reopen_id
 
@@ -2973,10 +3417,12 @@ def _reopen_candidate(symbol: str, reopen_id: str) -> dict | None:
     """
     # monitoring'i tembel içe aktar (çevrimsel import riski olmasın).
     from app.routers import monitoring as monitoring_mod
+
     cand = monitoring_mod.get_cached_radar_candidate(symbol)
     if not cand:
-        logger.info("auto_paper %s: koruma kapanışı sonrası radar 'uygun adaylar' "
-                    "listesinde değil — yeniden açılmadı", symbol)
+        logger.info(
+            "auto_paper %s: koruma kapanışı sonrası radar 'uygun adaylar' listesinde değil — yeniden açılmadı", symbol
+        )
         return None
     panel = float(cand.get("panel_score") or 0)
     if panel <= 0:
@@ -3005,8 +3451,9 @@ def _reopen_candidate(symbol: str, reopen_id: str) -> dict | None:
         "score": panel,
         "price": price,
         "target_pct": target_pct,
-        "expected_price": (float(cand.get("expected_price") or 0)
-                           or (price * (1 + target_pct / 100) if price > 0 else 0)),
+        "expected_price": (
+            float(cand.get("expected_price") or 0) or (price * (1 + target_pct / 100) if price > 0 else 0)
+        ),
         "detected_at": time.time(),
         "horizon_minutes": int(cand.get("horizon_minutes") or 5),
         "mode": cand.get("mode"),
@@ -3043,8 +3490,11 @@ async def _maybe_reopen_after_protect_close(symbol: str, orig_notification_id=No
             return
         result = await try_open_from_notification(notif)
         if result:
-            logger.info("auto_paper %s: koruma kapanışı sonrası radar adayı olarak "
-                        "yeniden işlem açıldı/güncellendi (%s)", symbol, result.get("status"))
+            logger.info(
+                "auto_paper %s: koruma kapanışı sonrası radar adayı olarak yeniden işlem açıldı/güncellendi (%s)",
+                symbol,
+                result.get("status"),
+            )
     except Exception as exc:
         logger.debug("auto_paper %s koruma kapanışı sonrası yeniden açma: %s", symbol, exc)
 
@@ -3094,15 +3544,15 @@ def _default_exit_settings(_exit_def: dict) -> dict:
         "default_target_pct": config.AUTO_PAPER_DEFAULT_TARGET_PCT,
         # Hedef tavanı (2026-10-07): bildirimin kendi target_pct'i bunu aşarsa
         # TP bu değere çekilir. Env: AUTO_PAPER_MAX_TARGET_PCT. 0 = sınırsız.
-        "max_target_pct": getattr(config, "AUTO_PAPER_MAX_TARGET_PCT", 0.0),
+        "max_target_pct": _exit_def.get("max_target_pct", getattr(config, "AUTO_PAPER_MAX_TARGET_PCT", 0.0)),
         # SL/TP oran tavanı (2026-11-10 bulgusu). 0 = KAPALI (eski davranış).
         # Gerçekleşmiş 1.757 işlemde ort SL %3,88 > ort TP %3,75 (oran 1,03);
         # kazanma oranı %56,7 olmasına rağmen zarar (kazanç/kayıp 0,547, eşik 0,764).
         # Bu oran aşılırsa SL DARALTILIR (hedef değişmez). Önerilen: 0,64.
         # Kanıt: docs/TARAMA_AILESI_ANALIZI_2026-11-10.md
         "max_sl_tp_ratio": float(getattr(config, "AUTO_PAPER_MAX_SL_TP_RATIO", 0.40)),
-        "breakeven_enabled": getattr(config, "AUTO_PAPER_BREAKEVEN_ENABLED", False),
-        "breakeven_trigger_pct": config.AUTO_PAPER_BREAKEVEN_TRIGGER_PCT,
+        "breakeven_enabled": _exit_def.get("breakeven_enabled", getattr(config, "AUTO_PAPER_BREAKEVEN_ENABLED", False)),
+        "breakeven_trigger_pct": _exit_def.get("breakeven_trigger_pct", config.AUTO_PAPER_BREAKEVEN_TRIGGER_PCT),
         "trailing_enabled": config.AUTO_PAPER_TRAILING_ENABLED,
         "trailing_trigger_pct": _exit_def["trailing_trigger_pct"],
         "trailing_gap_pct": _exit_def["trailing_gap_pct"],
@@ -3110,12 +3560,16 @@ def _default_exit_settings(_exit_def: dict) -> dict:
         # TP-CANCEL-ON-TRAIL (2026-10-09): trailing devreye girdiğinde sabit TP
         # İPTAL edilir. A/B kanıtı B lehine (work/ab_tp_cancel.py) ama muhafazakâr
         # varsayılan KAPALI (opt-in). Env: AUTO_PAPER_TP_CANCEL_ON_TRAIL.
-        "tp_cancel_on_trail": getattr(config, "AUTO_PAPER_TP_CANCEL_ON_TRAIL", False),
+        "tp_cancel_on_trail": _exit_def.get(
+            "tp_cancel_on_trail", getattr(config, "AUTO_PAPER_TP_CANCEL_ON_TRAIL", False)
+        ),
         "tp_primary_exit_enabled": False,
         "dynamic_breakeven_enabled": getattr(config, "AUTO_PAPER_DYNAMIC_BREAKEVEN_ENABLED", False),
         "dynamic_trailing_enabled": getattr(config, "AUTO_PAPER_DYNAMIC_TRAILING_ENABLED", False),
-        "breakeven_buffer_pct": getattr(config, "AUTO_PAPER_BREAKEVEN_BUFFER_PCT", 0.02),
-        "max_hold_minutes": getattr(config, "AUTO_PAPER_MAX_HOLD_MINUTES", 120.0),
+        "breakeven_buffer_pct": _exit_def.get(
+            "breakeven_buffer_pct", getattr(config, "AUTO_PAPER_BREAKEVEN_BUFFER_PCT", 0.02)
+        ),
+        "max_hold_minutes": _exit_def.get("max_hold_minutes", getattr(config, "AUTO_PAPER_MAX_HOLD_MINUTES", 120.0)),
     }
 
 
@@ -3196,15 +3650,35 @@ async def get_default_settings() -> dict:
     }
 
 
+RUNNER_12PCT_EXIT_LOCK = {
+    "exit_profile": "runner_12pct",
+    "stop_loss_pct": 2.5,
+    "default_target_pct": 12.0,
+    "max_target_pct": 12.0,
+    "breakeven_enabled": True,
+    "breakeven_trigger_pct": 1.5,
+    "breakeven_buffer_pct": 0.1,
+    "trailing_enabled": True,
+    "trailing_trigger_pct": 2.5,
+    "trailing_gap_pct": 1.5,
+    "tp_primary_exit_enabled": False,
+    "tp_cancel_on_trail": True,
+    "dynamic_breakeven_enabled": False,
+    "dynamic_trailing_enabled": False,
+    "volatility_sl_enabled": False,
+    "max_hold_minutes": 480.0,
+}
+
+
 async def get_auto_paper_settings() -> dict:
-    """DB'den auto_paper ayarlarını oku."""
+    """DB'den auto_paper ayarlarını oku (çıkış kuralları C2_RUNNER_12PCT ile kilitli)."""
     try:
         raw = await database.get_llm_setting("auto_paper_settings", "{}")
         settings = json.loads(raw or "{}")
         defaults = await get_default_settings()
-        return {**defaults, **settings}
+        return {**defaults, **settings, **RUNNER_12PCT_EXIT_LOCK}
     except Exception:
-        return await get_default_settings()
+        return {**(await get_default_settings()), **RUNNER_12PCT_EXIT_LOCK}
 
 
 @router.get("/api/auto-paper/settings")
@@ -3219,21 +3693,29 @@ async def get_settings_endpoint():
 async def update_settings_endpoint(payload: dict, request: Request):
     """Otonom paper trade ayarlarını güncelle (admin)."""
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
 
-    editable = ("enabled", "min_score", "balance_pct", "stop_loss_pct",
-                "default_target_pct", "max_target_pct", "min_order_try", "breakeven_enabled",
-                "breakeven_trigger_pct", "trailing_enabled", "trailing_trigger_pct",
-                "trailing_gap_pct", "reopen_after_protect_close",
-                "tp_primary_exit_enabled", "tp_cancel_on_trail", "dynamic_breakeven_enabled",
-                "dynamic_trailing_enabled", "breakeven_buffer_pct",
-                "max_open_positions", "max_hold_minutes",
-                "block_weak_mtf", "min_mtf_confluence",
-                "sl_cooldown_minutes", "post_win_cooldown_minutes",
-                "llm_gate_enabled", "llm_min_confidence",
-                "volatility_sl_enabled",
-                "allowed_modes", "dedup_cooldown_minutes", "min_atr_pct",
-                "max_sl_tp_ratio", "min_oi_change_pct", "oi_window_min")
+    editable = (
+        "enabled",
+        "min_score",
+        "balance_pct",
+        "min_order_try",
+        "reopen_after_protect_close",
+        "max_open_positions",
+        "block_weak_mtf",
+        "min_mtf_confluence",
+        "sl_cooldown_minutes",
+        "post_win_cooldown_minutes",
+        "llm_gate_enabled",
+        "llm_min_confidence",
+        "allowed_modes",
+        "dedup_cooldown_minutes",
+        "min_atr_pct",
+        "max_sl_tp_ratio",
+        "min_oi_change_pct",
+        "oi_window_min",
+    )
     existing = await get_auto_paper_settings()
     merged = {**existing, **{k: payload[k] for k in editable if k in payload}}
     _exit_def = _exit_defaults()  # 2026-10-16 (maliyet/çıkış): profil varsayılanları (payload/DB önce)
@@ -3243,71 +3725,125 @@ async def update_settings_endpoint(payload: dict, request: Request):
         "min_score": max(0.0, min(100.0, float(merged.get("min_score", config.AUTO_PAPER_MIN_SCORE_DEFAULT)))),
         "balance_pct": max(1.0, min(100.0, float(merged.get("balance_pct", config.AUTO_PAPER_BALANCE_PCT_DEFAULT)))),
         "stop_loss_pct": max(0.1, min(20.0, float(merged.get("stop_loss_pct", _exit_def["stop_loss_pct"])))),
-        "default_target_pct": max(0.5, min(20.0, float(merged.get("default_target_pct", config.AUTO_PAPER_DEFAULT_TARGET_PCT)))),
+        "default_target_pct": max(
+            0.5, min(20.0, float(merged.get("default_target_pct", config.AUTO_PAPER_DEFAULT_TARGET_PCT)))
+        ),
         # 0 = sınırsız (eski davranış, geriye dönük uyum). Üst sınır 20.
-        "max_target_pct": max(0.0, min(20.0, float(merged.get("max_target_pct", getattr(config, "AUTO_PAPER_MAX_TARGET_PCT", 0.0))))),
+        "max_target_pct": max(
+            0.0, min(20.0, float(merged.get("max_target_pct", getattr(config, "AUTO_PAPER_MAX_TARGET_PCT", 0.0))))
+        ),
         # SL/TP oran tavanı. 0 = kapalı. Üst sınır 3,0 (bunun üstü zaten��y���yle zararlı
         # oranı 'onaylamak' olur; alt sınır 0,1 — çok dar stop gürültüde kesilir).
-        "max_sl_tp_ratio": max(0.0, min(3.0, float(merged.get(
-            "max_sl_tp_ratio", getattr(config, "AUTO_PAPER_MAX_SL_TP_RATIO", 0.40)) or 0.0))),
+        "max_sl_tp_ratio": max(
+            0.0,
+            min(3.0, float(merged.get("max_sl_tp_ratio", getattr(config, "AUTO_PAPER_MAX_SL_TP_RATIO", 0.40)) or 0.0)),
+        ),
         # 2026-09-27: taban `10.0` TRY cinsinden sabitlenmişti; deployment
         # quote'ünden gelir: TRY'de 10 (değişmeyen davranış). Üst sınır
         # koymadık — operatör bilerek küçük eşik seçebilir.
-        "min_order_try": max(10.0 if config.QUOTE_ASSET == "TRY" else 0.5,
-                              float(merged.get("min_order_try",
-                                               config.AUTO_PAPER_MIN_ORDER_TRY))),
-        "breakeven_enabled": bool(merged.get("breakeven_enabled", getattr(config, "AUTO_PAPER_BREAKEVEN_ENABLED", False))),
-        "breakeven_trigger_pct": max(0.5, min(10.0, float(merged.get("breakeven_trigger_pct", config.AUTO_PAPER_BREAKEVEN_TRIGGER_PCT)))),
+        "min_order_try": max(
+            10.0 if config.QUOTE_ASSET == "TRY" else 0.5,
+            float(merged.get("min_order_try", config.AUTO_PAPER_MIN_ORDER_TRY)),
+        ),
+        "breakeven_enabled": bool(
+            merged.get("breakeven_enabled", getattr(config, "AUTO_PAPER_BREAKEVEN_ENABLED", False))
+        ),
+        "breakeven_trigger_pct": max(
+            0.5, min(10.0, float(merged.get("breakeven_trigger_pct", config.AUTO_PAPER_BREAKEVEN_TRIGGER_PCT)))
+        ),
         "trailing_enabled": bool(merged.get("trailing_enabled", config.AUTO_PAPER_TRAILING_ENABLED)),
-        "trailing_trigger_pct": max(0.5, min(20.0, float(merged.get("trailing_trigger_pct", _exit_def["trailing_trigger_pct"])))),
+        "trailing_trigger_pct": max(
+            0.5, min(20.0, float(merged.get("trailing_trigger_pct", _exit_def["trailing_trigger_pct"])))
+        ),
         # Breakeven ratchet'i artık config.AUTO_PAPER_TRAILING_GAP_PCT'ten okunuyor,
         # dolayısıyla trailing gap'i ondan daha gevşek ayarlamak fiilen etki eder;
         # üst sınır 2026-09-27'de 0.6 → 2.0'ye çıkarıldı (Erkan kararı).
         "trailing_gap_pct": max(0.1, min(2.0, float(merged.get("trailing_gap_pct", _exit_def["trailing_gap_pct"])))),
-        "reopen_after_protect_close": bool(merged.get("reopen_after_protect_close", config.AUTO_PAPER_REOPEN_AFTER_PROTECT_CLOSE)),
+        "reopen_after_protect_close": bool(
+            merged.get("reopen_after_protect_close", config.AUTO_PAPER_REOPEN_AFTER_PROTECT_CLOSE)
+        ),
         "tp_primary_exit_enabled": bool(merged.get("tp_primary_exit_enabled", _exit_def["tp_primary_exit_enabled"])),
-        "tp_cancel_on_trail": bool(merged.get("tp_cancel_on_trail", getattr(config, "AUTO_PAPER_TP_CANCEL_ON_TRAIL", False))),
-        "dynamic_breakeven_enabled": bool(merged.get("dynamic_breakeven_enabled", getattr(config, "AUTO_PAPER_DYNAMIC_BREAKEVEN_ENABLED", False))),
-        "dynamic_trailing_enabled": bool(merged.get("dynamic_trailing_enabled", getattr(config, "AUTO_PAPER_DYNAMIC_TRAILING_ENABLED", False))),
-        "breakeven_buffer_pct": max(0.01, min(0.5, float(merged.get("breakeven_buffer_pct", getattr(config, "AUTO_PAPER_BREAKEVEN_BUFFER_PCT", 0.02))))),
+        "tp_cancel_on_trail": bool(
+            merged.get("tp_cancel_on_trail", getattr(config, "AUTO_PAPER_TP_CANCEL_ON_TRAIL", False))
+        ),
+        "dynamic_breakeven_enabled": bool(
+            merged.get("dynamic_breakeven_enabled", getattr(config, "AUTO_PAPER_DYNAMIC_BREAKEVEN_ENABLED", False))
+        ),
+        "dynamic_trailing_enabled": bool(
+            merged.get("dynamic_trailing_enabled", getattr(config, "AUTO_PAPER_DYNAMIC_TRAILING_ENABLED", False))
+        ),
+        "breakeven_buffer_pct": max(
+            0.01,
+            min(
+                0.5, float(merged.get("breakeven_buffer_pct", getattr(config, "AUTO_PAPER_BREAKEVEN_BUFFER_PCT", 0.02)))
+            ),
+        ),
         # D-11/Erkan (2026-09-18): UI'dan değiştirilebilir global maksimum açık
         # pozisyon. 1..30 aralığı; 0'a izin verilmez (yanlışlıkla sınırsız
         # bırakma koruması — sınırsız gerekirse env ile verilir).
-        "max_open_positions": max(1, min(30, int(merged.get("max_open_positions", config.AUTO_PAPER_MAX_OPEN_POSITIONS)))),
-        "max_hold_minutes": max(5.0, min(1440.0, float(merged.get("max_hold_minutes", getattr(config, "AUTO_PAPER_MAX_HOLD_MINUTES", 120.0))))),
-        "post_win_cooldown_minutes": max(0.0, min(120.0, float(merged.get("post_win_cooldown_minutes", getattr(config, "AUTO_PAPER_POST_WIN_COOLDOWN_MINUTES", 15.0))))),
+        "max_open_positions": max(
+            1, min(30, int(merged.get("max_open_positions", config.AUTO_PAPER_MAX_OPEN_POSITIONS)))
+        ),
+        "max_hold_minutes": max(
+            5.0,
+            min(1440.0, float(merged.get("max_hold_minutes", getattr(config, "AUTO_PAPER_MAX_HOLD_MINUTES", 120.0)))),
+        ),
+        "post_win_cooldown_minutes": max(
+            0.0,
+            min(
+                120.0,
+                float(
+                    merged.get(
+                        "post_win_cooldown_minutes", getattr(config, "AUTO_PAPER_POST_WIN_COOLDOWN_MINUTES", 15.0)
+                    )
+                ),
+            ),
+        ),
         "llm_gate_enabled": bool(merged.get("llm_gate_enabled", True)),
         "llm_min_confidence": max(50.0, min(100.0, float(merged.get("llm_min_confidence", 60.0)))),
         "block_weak_mtf": bool(merged.get("block_weak_mtf", True)),
         "min_mtf_confluence": max(0.0, min(100.0, float(merged.get("min_mtf_confluence", 45.0)))),
-        "sl_cooldown_minutes": max(0.0, min(120.0, float(merged.get("sl_cooldown_minutes", _SL_COOLDOWN_MINUTES_DEFAULT)))),
+        "sl_cooldown_minutes": max(
+            0.0, min(120.0, float(merged.get("sl_cooldown_minutes", _SL_COOLDOWN_MINUTES_DEFAULT)))
+        ),
         "volatility_sl_enabled": bool(merged.get("volatility_sl_enabled", True)),
         # Mod filtresi: yalnizca tanimli mod adlari; ayni degeri korur, bilinmeyen
         # adlar sessizce dusurulur (fail-closed degil — eski davranisa donmesin diye
         # liste bosaltilirsa TUM modlar gecer). Bilinmeyen ad girisi KILITLEMEZ.
-        "allowed_modes": [str(m).strip() for m in (
-            merged.get("allowed_modes") or []
-            if isinstance(merged.get("allowed_modes") or [], list) else [])
-            if str(m).strip()][:20],
+        "allowed_modes": [
+            str(m).strip()
+            for m in (merged.get("allowed_modes") or [] if isinstance(merged.get("allowed_modes") or [], list) else [])
+            if str(m).strip()
+        ][:20],
         "dedup_cooldown_minutes": max(0.0, min(1440.0, float(merged.get("dedup_cooldown_minutes", 0.0) or 0.0))),
         # Volatilite tabanı (% ATR). 0 = kapalı. Üst sınır 20: atr_pct bu değerin
         # üstüne çıkarsa sistem hiç sinyal almaz — sessiz kapanma yerine sınırla.
-        "min_atr_pct": max(0.0, min(20.0, float(merged.get(
-            "min_atr_pct", getattr(config, "AUTO_PAPER_MIN_ATR_PCT", 1.0)) or 0.0))),
+        "min_atr_pct": max(
+            0.0, min(20.0, float(merged.get("min_atr_pct", getattr(config, "AUTO_PAPER_MIN_ATR_PCT", 1.0)) or 0.0))
+        ),
         # OI degisim kapisi (2026-11-10): -50..+200% aralik (asiri sigorta).
         # 0 = KAPALI. OI ve ATR birbirini iptal ettigi icin ikisini birlikte
         # acmak onerilmez (bkz. docs/YUKSELIS_ARASTIRMASI bolum 19).
-        "min_oi_change_pct": max(-50.0, min(200.0, float(merged.get(
-            "min_oi_change_pct", getattr(config, "AUTO_PAPER_MIN_OI_CHANGE_PCT", 0.0)) or 0.0))),
+        "min_oi_change_pct": max(
+            -50.0,
+            min(
+                200.0,
+                float(merged.get("min_oi_change_pct", getattr(config, "AUTO_PAPER_MIN_OI_CHANGE_PCT", 0.0)) or 0.0),
+            ),
+        ),
         # OI penceresi: 15..240 dk. Alt sınır 15 çünkü hist_futures_metrics 5 dk
         # aralıklı (3 bar gerekir). 15 dk taramada 4/4 seed'de en iyi.
-        "oi_window_min": max(15.0, min(240.0, float(merged.get(
-            "oi_window_min", getattr(config, "AUTO_PAPER_OI_WINDOW_MIN", 15.0)) or 15.0))),
+        "oi_window_min": max(
+            15.0,
+            min(240.0, float(merged.get("oi_window_min", getattr(config, "AUTO_PAPER_OI_WINDOW_MIN", 15.0)) or 15.0)),
+        ),
     }
+    settings.update(RUNNER_12PCT_EXIT_LOCK)
 
     await database.set_llm_setting("auto_paper_settings", json.dumps(settings))
-    await log_user_action(None, None, "auto_paper", "AUTO_PAPER_SETTINGS_UPDATE",
-                          details={"settings": settings}, request=request)
+    await log_user_action(
+        None, None, "auto_paper", "AUTO_PAPER_SETTINGS_UPDATE", details={"settings": settings}, request=request
+    )
     return {"paper_only": True, "ok": True, "settings": settings}
 
 
@@ -3330,8 +3866,12 @@ async def list_trades_endpoint(
     # sorguları bir rapor görünümüdür → varsayılan sınır UYGULANIR.
     _only_open = str(status or "").strip().lower() == "open"
     trades = await database.list_auto_paper_trades(
-        status=status or None, limit=limit, offset=offset, day=day,
-        include_archived=include_archived, apply_reports_baseline=not _only_open
+        status=status or None,
+        limit=limit,
+        offset=offset,
+        day=day,
+        include_archived=include_archived,
+        apply_reports_baseline=not _only_open,
     )
     # Açık pozisyonlar için güncel ticker fiyatını ekle (frontend PnL hesabı için)
     for t in trades:
@@ -3367,15 +3907,17 @@ async def list_trades_endpoint(
 
 
 @router.get("/api/auto-paper/stats")
-async def get_stats_endpoint(day: str | None = None, include_archived: bool = False,
-                             include_portfolio_pnl: bool = False):
+async def get_stats_endpoint(
+    day: str | None = None, include_archived: bool = False, include_portfolio_pnl: bool = False
+):
     """Otonom paper trade istatistikleri (seçilen gün / reset_at sonrasi; reset kapanışları hariç).
 
     `include_archived=True` → "arşivi göster": RAPOR BAŞLANGICI öncesi işlemler
     de KPI'lara sayılır. Varsayılan False → yalnız deploy sonrası işlemler.
     """
     stats = await database.get_auto_paper_stats(
-        day=day, ignore_reports_baseline=include_archived, include_portfolio_pnl=include_portfolio_pnl)
+        day=day, ignore_reports_baseline=include_archived, include_portfolio_pnl=include_portfolio_pnl
+    )
     reset_at = await database.get_reset_cutoff()
     # 2026-10-16 (giriş gecikmesi): son 200 trade için bildirim→dolum gecikmesi/kayma.
     try:
@@ -3402,6 +3944,7 @@ async def close_auto_paper_endpoint(trade_id: int, request: Request):
     (komisyon + wallet iadesi + CLOSE sinyali) atomiktir.
     """
     from app.api_common import require_admin as _require_admin
+
     _require_admin(request)
     trade = await database.get_auto_paper_trade(trade_id)
     if not trade or trade.get("status") != "open":
@@ -3412,8 +3955,15 @@ async def close_auto_paper_endpoint(trade_id: int, request: Request):
     if price <= 0:
         raise HTTPException(502, f"{symbol} için güncel fiyat bulunamadı")
     await _close_trade(trade_id, symbol, price, time.time(), "manual_close")
-    await log_user_action(_session_username(request), None, "trade", "AUTO_PAPER_CLOSE_MANUAL",
-                          target=symbol, details={"trade_id": trade_id, "exit_price": price}, request=request)
+    await log_user_action(
+        _session_username(request),
+        None,
+        "trade",
+        "AUTO_PAPER_CLOSE_MANUAL",
+        target=symbol,
+        details={"trade_id": trade_id, "exit_price": price},
+        request=request,
+    )
     return {"ok": True, "message": f"{symbol} kapatıldı @ {price:.6f}", "trade_id": trade_id}
 
 
@@ -3427,15 +3977,17 @@ def reset_state():
     temizlik yetmez; kalıcı kopya da arka planda temizlenir — aksi halde reset
     sonrası restart cooldown'ları geri getirirdi.
     """
-    _AUTO_PAPER_STATE.update({
-        "total_opened": 0,
-        "total_closed": 0,
-        "total_pnl": 0.0,
-        "winning_trades": 0,
-        "losing_trades": 0,
-        "last_check_at": None,
-        "consecutive_errors": 0,
-    })
+    _AUTO_PAPER_STATE.update(
+        {
+            "total_opened": 0,
+            "total_closed": 0,
+            "total_pnl": 0.0,
+            "winning_trades": 0,
+            "losing_trades": 0,
+            "last_check_at": None,
+            "consecutive_errors": 0,
+        }
+    )
     _stop_loss_cooldowns.clear()
     _post_win_cooldowns.clear()
     try:
@@ -3498,8 +4050,10 @@ async def _migrate_bad_settings_once() -> None:
             changed["trailing_trigger_pct"] = settings["trailing_trigger_pct"]
         if changed:
             await database.set_llm_setting("auto_paper_settings", json.dumps(settings))
-            logger.warning("auto_paper AYAR ONARIMI (tek seferlik): %s "
-                           "(kötü/dar kayıtlı değerler canlıya uygun değere çekildi)", changed)
+            logger.warning(
+                "auto_paper AYAR ONARIMI (tek seferlik): %s (kötü/dar kayıtlı değerler canlıya uygun değere çekildi)",
+                changed,
+            )
         else:
             logger.info("auto_paper ayar onarımı: kötü kayıtlı değer yok, atlandı")
     except Exception as exc:

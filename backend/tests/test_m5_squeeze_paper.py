@@ -97,15 +97,15 @@ class M5SqueezePaperLifecycleTests(unittest.TestCase):
         ev2 = {**ev, "signal_bar_ts": ev["signal_bar_ts"] + 300}
         assert m5_squeeze_paper._record_signal(conn, "TRUMPTRY", ev2, now + 300) == "blocked:already_open"
 
-        # Fiyat +%4 hedefe ulaşırsa TP ile kapanmalı
-        tp_bar = [{"t": int(now), "o": 45.0, "h": 46.5, "l": 44.8, "c": 46.2, "qv": 100_000.0}]
+        # Fiyat +%12 hedefe ulaşırsa TP ile kapanmalı
+        tp_bar = [{"t": int(now), "o": 45.0, "h": 50.0, "l": 44.8, "c": 49.5, "qv": 100_000.0}]
         m5_squeeze_paper._update_open_positions(conn, None, {"TRUMPTRY": tp_bar}, now + 600)
 
         row = dict(
             conn.execute("SELECT * FROM m5_squeeze_paper WHERE symbol='TRUMPTRY' AND status='closed'").fetchone()
         )
-        assert row["exit_reason"] == "take_profit_4pct"
-        assert row["net_pnl_pct"] > 3.0
+        assert row["exit_reason"] == "take_profit_12pct"
+        assert row["net_pnl_pct"] > 10.0
 
         async def run_report():
             async def fake_run_db(fn):
@@ -248,12 +248,12 @@ class M5SqueezePortfolioSyncTests(unittest.TestCase):
                 assert row_open["status"] == "open"
                 assert row_open["portfolio_synced"] == 1
 
-                # 2. TP ile kapanış
-                tp_bar = [{"t": int(now), "o": 2.65, "h": 2.75, "l": 2.64, "c": 2.72, "qv": 50_000.0}]
+                # 2. TP (+%12) ile kapanış
+                tp_bar = [{"t": int(now), "o": 2.65, "h": 2.95, "l": 2.64, "c": 2.92, "qv": 50_000.0}]
                 await m5_squeeze_paper._sync_with_analyzer(analyzer, None, [], {"NIGHTTRY": tp_bar}, now + 60)
                 assert "NIGHTTRY" not in analyzer.positions
                 assert len(analyzer.closed_calls) == 1
-                assert analyzer.closed_calls[0][2] == "m5_squeeze_take_profit_4pct"
+                assert analyzer.closed_calls[0][2] == "m5_squeeze_take_profit_12pct"
 
                 # 3. İkinci sinyal açılıp UI'dan manuel kapatılırsa senkronlanmalı
                 sig2 = {

@@ -121,7 +121,9 @@ const REASON_LABEL: Record<string, string> = {
   m5_squeeze_structural_stop: "M5 Squeeze yapısal stop",
   m5_squeeze_trailing_stop: "M5 Squeeze takip eden stop",
   m5_squeeze_take_profit_4pct: "M5 Squeeze kâr al (+%4)",
+  m5_squeeze_take_profit_12pct: "M5 Squeeze kâr al (+%12)",
   m5_squeeze_time_4h: "M5 Squeeze zaman aşımı (4s)",
+  m5_squeeze_time_8h: "M5 Squeeze zaman aşımı (8s)",
 };
 
 function MetricCard({ label, value, toneClass = "", hint }: { label: string; value: React.ReactNode; toneClass?: string; hint?: string }) {

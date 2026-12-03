@@ -1872,14 +1872,6 @@ function AutoPaperSettingsPanel() {
           <input type="number" min="1" max="100" disabled={pending} value={draft.balance_pct ?? 35} onChange={(e) => set("balance_pct", Number(e.target.value))} className="input" />
         </div>
         <div>
-          <label className="text-xs font-mono text-bunker-muted block mb-1">Stop Loss (%)</label>
-          <input type="number" min="0.1" max="20" step="0.1" disabled={pending} value={draft.stop_loss_pct ?? 3} onChange={(e) => set("stop_loss_pct", Number(e.target.value))} className="input" />
-        </div>
-        <div>
-          <label className="text-xs font-mono text-bunker-muted block mb-1">Varsayılan Hedef (%)</label>
-          <input type="number" min="0.5" max="20" step="0.1" disabled={pending} value={draft.default_target_pct ?? 2} onChange={(e) => set("default_target_pct", Number(e.target.value))} className="input" />
-        </div>
-        <div>
           <label className="text-xs font-mono text-bunker-muted block mb-1">Minimum Emir (TRY)</label>
           <input type="number" min="10" disabled={pending} value={draft.min_order_try ?? 50} onChange={(e) => set("min_order_try", Number(e.target.value))} className="input" />
         </div>
@@ -1890,21 +1882,10 @@ function AutoPaperSettingsPanel() {
               anında geçerli (deploy yenilemesine gerek yok). */}
           <input type="number" min="1" max="30" disabled={pending} value={draft.max_open_positions ?? 8} onChange={(e) => set("max_open_positions", Number(e.target.value))} className="input" />
         </div>
-        <div>
-          <label className="text-xs font-mono text-bunker-muted block mb-1">Başabaş (Breakeven) Koruması</label>
-          <select disabled={pending} value={draft.breakeven_enabled ? "1" : "0"} onChange={(e) => set("breakeven_enabled", e.target.value === "1")} className="input">
-            <option value="0">Kapalı (Tavsiye Edilen - Erken Kâr Kapanışını Önler)</option>
-            <option value="1">Açık</option>
-          </select>
-        </div>
-        <div>
-          <label className="text-xs font-mono text-bunker-muted block mb-1">Breakeven Tetikleme (%)</label>
-          <input type="number" min="0.5" max="10" step="0.1" disabled={pending || !draft.breakeven_enabled} value={draft.breakeven_trigger_pct ?? 1.5} onChange={(e) => set("breakeven_trigger_pct", Number(e.target.value))} className="input" />
-        </div>
         <div className="md:col-span-2 border-t border-bunker-800 pt-3">
-          <label className="text-xs font-mono text-neon-green block mb-2">KALİTE & KÂRLİLİK KORUMALARI (MTF & VOLATİLİTE)</label>
-          <p className="text-xs text-bunker-muted mb-3">Zayıf MTF (sahte kırılım riski %75) sinyallerini filtreler, stop olan sembollerde peş peşe işlem açılmasını (churn) engeller ve ATR ile volatiliteye nefes alma payı tanır.</p>
-          <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-4">
+          <label className="text-xs font-mono text-neon-green block mb-2">KALİTE & KÂRLİLİK KORUMALARI (MTF & COOLDOWN)</label>
+          <p className="text-xs text-bunker-muted mb-3">Zayıf MTF (sahte kırılım riski %75) sinyallerini filtreler ve stop olan sembollerde peş peşe işlem açılmasını (churn) engeller.</p>
+          <div className="grid gap-4 sm:grid-cols-3">
             <div>
               <label className="text-xs font-mono text-bunker-muted block mb-1">Zayıf MTF Filtresi</label>
               <select disabled={pending} value={draft.block_weak_mtf ? "1" : "0"} onChange={(e) => set("block_weak_mtf", e.target.value === "1")} className="input">
@@ -1920,59 +1901,20 @@ function AutoPaperSettingsPanel() {
               <label className="text-xs font-mono text-bunker-muted block mb-1">Stop Sonrası Bekleme (dk)</label>
               <input type="number" min="0" max="120" step="1" disabled={pending} value={draft.sl_cooldown_minutes ?? 5} onChange={(e) => set("sl_cooldown_minutes", Number(e.target.value))} className="input" />
             </div>
-            <div>
-              <label className="text-xs font-mono text-bunker-muted block mb-1">Volatilite Stopu (ATR)</label>
-              <select disabled={pending} value={draft.volatility_sl_enabled ? "1" : "0"} onChange={(e) => set("volatility_sl_enabled", e.target.value === "1")} className="input">
-                <option value="1">Açık (Nefes Payı)</option>
-                <option value="0">Sabit Stop</option>
-              </select>
-            </div>
           </div>
         </div>
         <div className="md:col-span-2 border-t border-bunker-800 pt-3">
-          <label className="text-xs font-mono text-neon-green block mb-2">SABİT TAKE-PROFIT (TP-PRIMARY) ÇIKIŞI</label>
-          <p className="text-xs text-bunker-muted mb-3">Bildirim hedefi sabit bir TP emri olarak konur ve fiyat değdiğinde pozisyonu kapatır. KAPALI (önerilen): TP emri konmaz, çıkışı trailing stop + stop-loss yönetir. Açıkken sabit TP, kazananın sağ kuyruğunu keser (hedef medyanı %4,30 ama tepe medyanı %1,62 — çoğu işlem zaten hedefe değmiyor).</p>
-          <div className="max-w-2xl">
-            <select disabled={pending} value={draft.tp_primary_exit_enabled ? "1" : "0"} onChange={(e) => set("tp_primary_exit_enabled", e.target.value === "1")} className="input">
-              <option value="0">Kapalı — sabit TP konmaz, çıkışı trailing + SL yönetir (2026-10-09 kanıtı: en karlı)</option>
-              <option value="1">Açık — bildirim hedefinde sabit TP emri konur</option>
-            </select>
-            <p className="text-xs text-bunker-muted mt-1">
-              30 günlük A/B (1231 işlem, 6/6 pencere): TP-primary kapalı +1,087%/işlem (mum-içi) ve
-              +0,690%/işlem (muhafazakâr close-only) — ratchet +0,299% / −0,110%. Train ve test
-              setinin ikisinde de pozitif kalan tek varyant. Kanıt: <span className="font-mono">docs/TP_IPTAL_KRIPTO_AB_2026-10-09.md</span>.
-              {" "}Kapalıyken "Trailing'de TP İptali" ayarı etkisizdir (iptal edilecek TP yoktur).
-            </p>
-          </div>
-        </div>
-        <div className="md:col-span-2 border-t border-bunker-800 pt-3">
-          <label className="text-xs font-mono text-neon-green block mb-2">TRAILING STOP MODÜLÜ</label>
-          <p className="text-xs text-bunker-muted mb-3">Pozisyon %trigger kadar kâra geçince fiyatı %gap geriden takip eder; fiyat bu seviyeye düşerse pozisyon otomatik kapanır. Varsayılan AÇIK. Trailing devreye girdiğinde sabit take-profit'in ne olacağı aşağıdaki anahtarla belirlenir.</p>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div>
-              <label className="text-xs font-mono text-bunker-muted block mb-1">Modül</label>
-              <select disabled={pending} value={draft.trailing_enabled ? "1" : "0"} onChange={(e) => set("trailing_enabled", e.target.value === "1")} className="input">
-                <option value="1">Açık</option>
-                <option value="0">Kapalı</option>
-              </select>
+          <div className="rounded-lg border border-sky-400/30 bg-sky-400/5 p-3">
+            <div className="text-xs font-mono text-sky-300 font-semibold mb-1.5">
+              ÇIKIŞ MODELİ — C2_RUNNER_12PCT (KİLİTLİ)
             </div>
-            <div>
-              <label className="text-xs font-mono text-bunker-muted block mb-1">Kâr Tetikleme (%)</label>
-              <input type="number" min="0.5" max="20" step="0.1" disabled={pending} value={draft.trailing_trigger_pct ?? 2} onChange={(e) => set("trailing_trigger_pct", Number(e.target.value))} className="input" />
-            </div>
-            <div>
-              <label className="text-xs font-mono text-bunker-muted block mb-1">Takip Mesafesi (%)</label>
-              <input type="number" min="0.1" max="2.0" step="0.05" disabled={pending} value={draft.trailing_gap_pct ?? 0.6} onChange={(e) => set("trailing_gap_pct", Number(e.target.value))} className="input" />
-            </div>
-          </div>
-          <div className="mt-4 max-w-2xl">
-            <label className="text-xs font-mono text-bunker-muted block mb-1">Trailing'de TP İptali (TP-cancel-on-trail)</label>
-            <select disabled={pending || !draft.trailing_enabled} value={draft.tp_cancel_on_trail ? "1" : "0"} onChange={(e) => set("tp_cancel_on_trail", e.target.value === "1")} className="input">
-              <option value="0">Kapalı — TP korunur, trailing üstüne çıkarsa yukarı kaydırılır (mevcut)</option>
-              <option value="1">Açık — trailing devreye girince sabit TP iptal edilir</option>
-            </select>
-            <p className="text-xs text-bunker-muted mt-1">
-              Açıkken: trailing devreye girdiği an sabit TP emri iptal edilir (bir daha geri diriltilmez) ve çıkışı trailing yönetir. 30 günlük A/B'de (1231 işlem) işlem başı +0,138% kazanç, 5/6 pencerede ve test setinde de pozitif (wilcoxon p=2e-14). Varsayılan KAPALI — açmadan önce kendi ayarlarınızla A/B'yi teyit edin.
+            <p className="text-xs text-bunker-muted leading-relaxed">
+              90 günlük IS/OOS doğrulamasıyla sabitlenmiştir (eski DB kayıtları veya panel ayarlarıyla ezilemez):{" "}
+              <span className="font-mono text-white">Stop Loss -%2.5</span> ·{" "}
+              <span className="font-mono text-white">Breakeven +%1.5 (+%0.1 kilit)</span> ·{" "}
+              <span className="font-mono text-white">Trailing +%2.5 sonrası %1.5 takip</span> ·{" "}
+              <span className="font-mono text-white">TP Tavanı +%12 (trailing&apos;de iptal)</span> ·{" "}
+              <span className="font-mono text-white">Max Süre 8 saat</span>
             </p>
           </div>
         </div>
