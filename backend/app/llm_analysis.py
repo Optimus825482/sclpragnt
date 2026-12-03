@@ -1,5 +1,6 @@
 import asyncio, ast, json, logging, math, os, re, time
 from urllib.error import HTTPError
+from urllib.parse import urlparse
 from urllib.request import Request
 from cryptography.fernet import Fernet
 import numpy as np
@@ -34,6 +35,7 @@ def _poll_queue_until(q, deadline):
         return q.get(timeout=q_timeout) if q_timeout else q.get_nowait()
     except Exception:  # queue.Empty ve olası diğer durumlar
         return None, None
+
 
 def get_persona(snapshot=None):
     user_name = ""
@@ -159,10 +161,8 @@ OUTPUT_RULES = """ÇIKTI BİÇİMİ KURALLARI:
 # Admin için yalnızca iki satır değişir: gösterge/ham sayı yasağı kalkar ve
 # analiz iskeleti `get_persona` içindeki TEKNİK ANALİZ FORMATI kuralına bırakılır.
 _ADMIN_OUTPUT_OVERRIDES = {
-    "- KESİNLİKLE GÖSTERGE LİSTESİ DÖKÜMÜ YAPMA:":
-        "- Admin kullanıcıya gösterge adlarını ve ham sayıları yaz (zaman dilimi bazlı tablo); yorumu sayıların yanında kısa tut.",
-    "- Analiz isteyen kullanıcının derdi":
-        "- Analiz isteyen admin için TEKNİK ANALİZ FORMATI kuralındaki sırayı izle: anlık durum, gösterge tablosu, uyumsuzluk, seviyeler, senaryo tablosu, uyarılar.",
+    "- KESİNLİKLE GÖSTERGE LİSTESİ DÖKÜMÜ YAPMA:": "- Admin kullanıcıya gösterge adlarını ve ham sayıları yaz (zaman dilimi bazlı tablo); yorumu sayıların yanında kısa tut.",
+    "- Analiz isteyen kullanıcının derdi": "- Analiz isteyen admin için TEKNİK ANALİZ FORMATI kuralındaki sırayı izle: anlık durum, gösterge tablosu, uyumsuzluk, seviyeler, senaryo tablosu, uyarılar.",
 }
 
 
@@ -182,32 +182,43 @@ def get_output_rules(snapshot=None):
         lines.append(line)
     return "\n".join(lines)
 
+
 def _decode_provider_response(raw):
     """Decode normal JSON, NDJSON and providers that append a second JSON object."""
-    if isinstance(raw, (dict, list)): return raw
+    if isinstance(raw, (dict, list)):
+        return raw
     text = raw.decode("utf-8-sig", errors="replace") if isinstance(raw, bytes) else str(raw)
     text = text.strip()
-    try: return json.loads(text)
+    try:
+        return json.loads(text)
     except json.JSONDecodeError as first_error:
         decoder = json.JSONDecoder()
         objects = []
         cursor = 0
         while cursor < len(text):
-            while cursor < len(text) and text[cursor].isspace(): cursor += 1
-            if cursor >= len(text): break
+            while cursor < len(text) and text[cursor].isspace():
+                cursor += 1
+            if cursor >= len(text):
+                break
             try:
                 item, end = decoder.raw_decode(text, cursor)
-                objects.append(item); cursor = end
+                objects.append(item)
+                cursor = end
             except json.JSONDecodeError:
                 # Ignore non-JSON trailing log/proxy text after a valid object.
-                if objects: break
+                if objects:
+                    break
                 raise first_error
-        if len(objects) == 1: return objects[0]
+        if len(objects) == 1:
+            return objects[0]
         for item in objects:
             candidate = item.get("data", item) if isinstance(item, dict) else item
-            if isinstance(candidate, dict) and (candidate.get("choices") or candidate.get("output_text") or candidate.get("response")):
+            if isinstance(candidate, dict) and (
+                candidate.get("choices") or candidate.get("output_text") or candidate.get("response")
+            ):
                 return candidate
         return objects[0] if objects else text
+
 
 def _provider_http_error(error: HTTPError):
     """Keep the upstream error body; compatible gateways often explain 5xx here."""
@@ -216,10 +227,12 @@ def _provider_http_error(error: HTTPError):
         detail = _decode_provider_response(raw)
         if isinstance(detail, dict):
             detail = detail.get("error", detail.get("message", detail))
-            if isinstance(detail, dict): detail = detail.get("message", detail)
+            if isinstance(detail, dict):
+                detail = detail.get("message", detail)
         return f"Provider HTTP {error.code}: {detail}"
     except Exception:
         return f"Provider HTTP {error.code}: {error.reason}"
+
 
 def _decode_json_value(value, label="JSON"):
     """Accept dicts, fenced JSON, NDJSON and provider JSON-string arguments."""
@@ -236,6 +249,7 @@ def _decode_json_value(value, label="JSON"):
     except Exception as exc:
         raise ValueError(f"{label} çözümlenemedi: {exc}") from exc
 
+
 def _looks_english(text: str) -> bool:
     """İngilizce cümle sinyali: yaygın İngilizce bağlaç/zamir kalıpları.
 
@@ -245,7 +259,23 @@ def _looks_english(text: str) -> bool:
     dil kullanılmaz). Kelime-sınırlı kalıplar; JSON/teknik terim tetiklemez.
     """
     lowered = f" {str(text).lower()} "
-    markers = (" the ", " and ", " with ", " that ", " this ", " have ", " now i ", "let me", "let's ", "i'll ", "i will ", "plan to", "holdings:", "technicals:", " next, ")
+    markers = (
+        " the ",
+        " and ",
+        " with ",
+        " that ",
+        " this ",
+        " have ",
+        " now i ",
+        "let me",
+        "let's ",
+        "i'll ",
+        "i will ",
+        "plan to",
+        "holdings:",
+        "technicals:",
+        " next, ",
+    )
     return any(marker in lowered for marker in markers)
 
 
@@ -302,7 +332,7 @@ def _brace_scan(text: str):
             elif char == quote:
                 quote = None
             continue
-        if char in ("\"", "'"):
+        if char in ('"', "'"):
             quote = char
         elif char == "{":
             if start is None:
@@ -312,7 +342,7 @@ def _brace_scan(text: str):
             if start is not None:
                 depth -= 1
                 if depth == 0:
-                    return text[start:index + 1]
+                    return text[start : index + 1]
     if start is not None and depth > 0:
         # Unterminated top-level object (model cut off mid-write).
         return text[start:]
@@ -329,9 +359,11 @@ def _repair_scalar_tokens(text: str) -> str:
     because they are already valid JSON.
     """
     single = re.compile(r"'((?:\\.|[^'\\])*)'")
+
     def _fix(match):
         body = match.group(1).replace("\\'", "'").replace("\\\\", "\\")
         return json.dumps(body)
+
     text = single.sub(_fix, text)
     text = re.sub(r"\bNone\b", "null", text)
     text = re.sub(r"\bTrue\b", "true", text)
@@ -430,7 +462,17 @@ def _prune_empty_and_truncate(data, depth=0):
         cleaned = {}
         for k, v in data.items():
             # Token koruması: prompt şişiren ham klines/derinlik dizilerini düşür
-            if k in ("klines", "raw_klines", "candles", "orderbook", "depth", "bids", "asks", "raw_data", "raw_candles"):
+            if k in (
+                "klines",
+                "raw_klines",
+                "candles",
+                "orderbook",
+                "depth",
+                "bids",
+                "asks",
+                "raw_data",
+                "raw_candles",
+            ):
                 continue
             pruned = _prune_empty_and_truncate(v, depth + 1)
             if pruned is not None:
@@ -451,7 +493,7 @@ def _prune_empty_and_truncate(data, depth=0):
 def _compact_json_dumps(data) -> str:
     """Serialize snapshot with minimal whitespace and pruned empty/raw fields."""
     pruned = _prune_empty_and_truncate(data)
-    return json.dumps({} if pruned is None else pruned, ensure_ascii=False, separators=(',', ':'), default=str)
+    return json.dumps({} if pruned is None else pruned, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
 def _repair_tool_pairing(messages: list[dict]) -> list[dict]:
@@ -467,7 +509,7 @@ def _repair_tool_pairing(messages: list[dict]) -> list[dict]:
     """
     declared: set[str] = set()
     for item in messages:
-        for call in (item.get("tool_calls") or []):
+        for call in item.get("tool_calls") or []:
             call_id = (call or {}).get("id")
             if call_id:
                 declared.add(str(call_id))
@@ -499,8 +541,9 @@ def _repair_tool_pairing(messages: list[dict]) -> list[dict]:
     return repaired
 
 
-async def execute_tool_calls(tool_calls: list[dict], tool_executor,
-                            timeout: float | None = None) -> list[tuple[str, dict]]:
+async def execute_tool_calls(
+    tool_calls: list[dict], tool_executor, timeout: float | None = None
+) -> list[tuple[str, dict]]:
     """Bir turdaki TÜM araçları PARALEL çalıştırır; sonuç sırası çağrı sırasıdır.
 
     NEDEN (2026-11-25, kullanıcı: "LLM çok geç yanıtlıyor"): sıralı çalıştırmada
@@ -635,6 +678,7 @@ def _trim_tool_result(value):
         return value if not isinstance(value, str) else text
     return {"truncated": True, "original_chars": len(text), "preview": text[:limit]}
 
+
 def _fernet(primary_env="LLM_ENCRYPTION_KEY", fallback_env=None):
     key = os.getenv(primary_env, "").strip()
     if not key and fallback_env:
@@ -642,6 +686,7 @@ def _fernet(primary_env="LLM_ENCRYPTION_KEY", fallback_env=None):
     if not key:
         raise RuntimeError(f"{primary_env} tanımlı değil")
     return Fernet(key.encode())
+
 
 def encrypt_key(value, primary_env="LLM_ENCRYPTION_KEY", fallback_env=None):
     return _fernet(primary_env, fallback_env).encrypt(value.encode()).decode()
@@ -655,29 +700,65 @@ def decrypt_key(value, primary_env="LLM_ENCRYPTION_KEY", fallback_env=None):
             return _fernet(fallback_env).decrypt(value.encode()).decode()
         raise
 
+
 async def list_config():
     return await database.get_llm_config()
 
+
 async def analyze(snapshot, max_tokens=None):
     cfg = await database.get_active_llm_config()
-    if not cfg: return {"enabled": False, "status": "disabled", "text": None}
+    if not cfg:
+        return {"enabled": False, "status": "disabled", "text": None}
     skills = "\n\n".join(s["instructions"] for s in cfg["skills"] if s["enabled"])
-    system = get_persona(snapshot) + "\n" + TRADE_MANAGER_RULES + "\n" + get_output_rules(snapshot) + "\nSen kripto scalping teknik analiz uzmanısın. TÜM yanıtlarını yalnızca Türkçe ver. Sadece sağlanan verileri yorumla; eksik likidite değerleri için tahmin uydurma. Emir açma, kapama veya gerçek işlem talimatı verme. Kullanıcı bir coin için analiz istediğinde kompakt ama gerekçeli yanıt ver: önce net durumu, sonra olası senaryoları (yön + tetikleyici seviye + bozulma seviyesi), sonra bu görüşün tek neden cümlesini, en sonda tek cümlelik sonucu söyle. Gösterge değerlerini istenmedikçe tek tek sıralama; tek kanıt cümlesi yeterli. Paper-trading ve fiyat hedefiyle ilgili genel uyarı/not cümlelerini her yanıtta tekrarlama; yalnızca kullanıcı özellikle sorarsa veya somut bir veri sınırlaması analizi doğrudan etkiliyorsa belirt.\n" + skills
+    system = (
+        get_persona(snapshot)
+        + "\n"
+        + TRADE_MANAGER_RULES
+        + "\n"
+        + get_output_rules(snapshot)
+        + "\nSen kripto scalping teknik analiz uzmanısın. TÜM yanıtlarını yalnızca Türkçe ver. Sadece sağlanan verileri yorumla; eksik likidite değerleri için tahmin uydurma. Emir açma, kapama veya gerçek işlem talimatı verme. Kullanıcı bir coin için analiz istediğinde kompakt ama gerekçeli yanıt ver: önce net durumu, sonra olası senaryoları (yön + tetikleyici seviye + bozulma seviyesi), sonra bu görüşün tek neden cümlesini, en sonda tek cümlelik sonucu söyle. Gösterge değerlerini istenmedikçe tek tek sıralama; tek kanıt cümlesi yeterli. Paper-trading ve fiyat hedefiyle ilgili genel uyarı/not cümlelerini her yanıtta tekrarlama; yalnızca kullanıcı özellikle sorarsa veya somut bir veri sınırlaması analizi doğrudan etkiliyorsa belirt.\n"
+        + skills
+    )
     base_url = await validate_provider_url(cfg["provider"]["base_url"])
     url = base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
+
     async def call(max_tokens):
-        payload = {"model": cfg["model"]["name"], "temperature": cfg["model"]["temperature"], "messages": [{"role": "system", "content": system}, {"role": "user", "content": _compact_json_dumps(snapshot)}]}
-        if max_tokens: payload["max_tokens"] = int(max_tokens)
-        req = Request(url, data=json.dumps(payload).encode(), headers={"Content-Type":"application/json", "Authorization":"Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"])}, method="POST")
+        payload = {
+            "model": cfg["model"]["name"],
+            "temperature": cfg["model"]["temperature"],
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": _compact_json_dumps(snapshot)},
+            ],
+        }
+        if max_tokens:
+            payload["max_tokens"] = int(max_tokens)
+        req = Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"]),
+            },
+            method="POST",
+        )
         response = await safe_provider_open(req, timeout=90)
         return _decode_provider_response(await asyncio.get_running_loop().run_in_executor(_LLM_EXECUTOR, response.read))
+
     def _unwrap(result):
         # Some compatible gateways wrap the upstream response in {success, data}.
-        payload_result = result.get("data") if isinstance(result, dict) and isinstance(result.get("data"), (dict, list, str)) else result
+        payload_result = (
+            result.get("data")
+            if isinstance(result, dict) and isinstance(result.get("data"), (dict, list, str))
+            else result
+        )
         if isinstance(payload_result, str):
-            try: payload_result = json.loads(payload_result)
-            except json.JSONDecodeError: pass
+            try:
+                payload_result = json.loads(payload_result)
+            except json.JSONDecodeError:
+                pass
         return payload_result
+
     def _extract_text(payload_result):
         choices = payload_result.get("choices") if isinstance(payload_result, dict) else None
         text = None
@@ -692,6 +773,7 @@ async def analyze(snapshot, max_tokens=None):
         if not text and isinstance(payload_result, str):
             text = payload_result
         return text, finish_reason
+
     try:
         result = await call(max_tokens)
         payload_result = _unwrap(result)
@@ -702,13 +784,26 @@ async def analyze(snapshot, max_tokens=None):
             payload_result = _unwrap(result)
             text, finish_reason = _extract_text(payload_result)
         if not text:
-            provider_error = (payload_result.get("error") if isinstance(payload_result, dict) else None) or (result.get("error") if isinstance(result, dict) else None)
+            provider_error = (payload_result.get("error") if isinstance(payload_result, dict) else None) or (
+                result.get("error") if isinstance(result, dict) else None
+            )
             detail = provider_error.get("message") if isinstance(provider_error, dict) else provider_error
-            fields = ', '.join(payload_result.keys()) if isinstance(payload_result, dict) else type(payload_result).__name__
-            raise RuntimeError(detail or f"Provider metin döndürmedi (alanlar: {fields}, finish_reason: {finish_reason})")
-        return {"enabled": True, "status": "ok", "text": text, "model": cfg["model"]["name"], "generated_at": time.time()}
+            fields = (
+                ", ".join(payload_result.keys()) if isinstance(payload_result, dict) else type(payload_result).__name__
+            )
+            raise RuntimeError(
+                detail or f"Provider metin döndürmedi (alanlar: {fields}, finish_reason: {finish_reason})"
+            )
+        return {
+            "enabled": True,
+            "status": "ok",
+            "text": text,
+            "model": cfg["model"]["name"],
+            "generated_at": time.time(),
+        }
     except Exception as exc:
         return {"enabled": True, "status": "error", "text": None, "error": str(exc)}
+
 
 # Sorgu embedding'i deterministik: aynı model + aynı metin → aynı vektör. Bellek
 # bağlamı sorguları (aynı sembol/soru) tekrar eder; her seferinde sağlayıcıya HTTP
@@ -736,32 +831,52 @@ def _embed_cache_put(key, value):
     _EMBED_CACHE[key] = (time.time(), value)
 
 
+def _is_voyage_provider(base_url: str) -> bool:
+    host = (urlparse(str(base_url or "")).hostname or "").lower()
+    return host == "voyageai.com" or host.endswith(".voyageai.com")
+
+
 async def embedding(text, model_id=None):
     cfg = await database.get_embedding_llm_config(model_id)
-    if not cfg: return {"status": "disabled", "error": "Aktif LLM yapılandırması yok"}
+    if not cfg:
+        return {"status": "disabled", "error": "Aktif LLM yapılandırması yok"}
     model = cfg["model"]
     if model.get("model_type", "chat") != "embedding":
         return {"status": "error", "error": "Aktif model embedding modeli değil"}
     payload = {"model": model["name"], "input": text}
     base_url = _validate_provider_url_sync(cfg["provider"]["base_url"])
+    if _is_voyage_provider(base_url) and model.get("dimensions"):
+        payload["output_dimension"] = int(model["dimensions"])
     url = base_url if base_url.endswith("/embeddings") else base_url + "/embeddings"
     # Anahtara SAĞLAYICI + model + BOYUT da girer: aynı adlı modelin boyutu
     # değişirse (yönetim ayarı) bayat vektör servis edilmesin ve boyut
     # doğrulaması atlanmasın (2026-09-17 — test_w11c_llm bunu yakaladı).
-    cache_key = (base_url, str(model["name"]), str(model.get("id")),
-                 int(model.get("dimensions") or 0), str(text))
+    cache_key = (base_url, str(model["name"]), str(model.get("id")), int(model.get("dimensions") or 0), str(text))
     cached = _embed_cache_get(cache_key)
     if cached is not None:
         return cached
+
     async def call():
-        req = Request(url, data=json.dumps(payload).encode(), headers={"Content-Type":"application/json", "Authorization":"Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"])}, method="POST")
+        req = Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"]),
+            },
+            method="POST",
+        )
         response = await safe_provider_open(req, timeout=30)
         return _decode_provider_response(await asyncio.get_running_loop().run_in_executor(_LLM_EXECUTOR, response.read))
+
     try:
-        result = await call(); data = result.get("data", result) if isinstance(result, dict) else result
+        result = await call()
+        data = result.get("data", result) if isinstance(result, dict) else result
         vector = data[0].get("embedding") if isinstance(data, list) and data else None
-        if vector is None and isinstance(data, dict): vector = data.get("embedding")
-        if not isinstance(vector, list) or not vector: raise RuntimeError("Provider embedding yanıtında vector bulunamadı")
+        if vector is None and isinstance(data, dict):
+            vector = data.get("embedding")
+        if not isinstance(vector, list) or not vector:
+            raise RuntimeError("Provider embedding yanıtında vector bulunamadı")
         # EMB-01: `dimensions` ZORUNLU. Eskiden NULL ise 2048 varsayılıyordu;
         # uyuşmazlık ancak 3 deneme × 30 sn sonra fark ediliyor ve yanlış
         # boyutlu vektörler pgvector'e yazılmaya çalışılıyordu.
@@ -770,11 +885,19 @@ async def embedding(text, model_id=None):
             raise RuntimeError("Embedding modeli için `dimensions` tanımlı değil; boyut doğrulanamaz")
         if len(vector) != int(expected):
             raise RuntimeError(f"Dimension uyumsuzluğu: beklenen {expected}, gelen {len(vector)}")
-        result = {"status":"ok", "model":model["name"], "model_id":model.get("id"), "dimensions":len(vector), "vector":vector, "latency_ms":None}
+        result = {
+            "status": "ok",
+            "model": model["name"],
+            "model_id": model.get("id"),
+            "dimensions": len(vector),
+            "vector": vector,
+            "latency_ms": None,
+        }
         _embed_cache_put(cache_key, result)
         return result
     except Exception as exc:
-        return {"status":"error", "error":str(exc), "model":model.get("name")}
+        return {"status": "error", "error": str(exc), "model": model.get("name")}
+
 
 def _build_plain_turkish_instruction():
     return (
@@ -791,6 +914,7 @@ def _build_plain_turkish_instruction():
         "- Boğa ve Ayı tezlerini sade dille 'Alıcıların Gücü' ve 'Olası Tuzaklar/Riskler' olarak tartıp sonuca bağla.\n"
         "- Kullanıcıya doğrudan karar aldıracak netlikte; yön, alıcı gücü, tahmin motorlarının genel beklentisi ve risk durumunu sade Türkçe ile özetle.\n"
     )
+
 
 def _quick_symbol_fallback(snapshot: dict) -> str:
     """Sağlayıcı yanıtı boş kaldığında yalnız doğrulanmış bilgileri göster."""
@@ -822,16 +946,35 @@ def _quick_symbol_fallback(snapshot: dict) -> str:
     )
 
 
-async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills=None, *, json_mode=False, max_tokens=None):
+async def chat(
+    snapshot, messages, tools=None, tool_executor=None, active_skills=None, *, json_mode=False, max_tokens=None
+):
     cfg = await database.get_active_llm_config()
-    if not cfg: return {"enabled": False, "status": "disabled", "text": None}
+    if not cfg:
+        return {"enabled": False, "status": "disabled", "text": None}
     selected = set(str(value) for value in (active_skills or []))
-    skills = "\n\n".join(s["instructions"] for s in cfg["skills"] if s["enabled"] and (not selected or str(s["id"]) in selected or s["name"] in selected))
+    skills = "\n\n".join(
+        s["instructions"]
+        for s in cfg["skills"]
+        if s["enabled"] and (not selected or str(s["id"]) in selected or s["name"] in selected)
+    )
     plain_turkish_instruction = ""
     if isinstance(snapshot, dict) and snapshot.get("plain_turkish"):
         plain_turkish_instruction = _build_plain_turkish_instruction()
-    system = get_persona(snapshot) + "\n" + TRADE_MANAGER_RULES + "\n" + get_output_rules(snapshot) + "\nSen Türkçe konuşan bir strateji araştırma asistanısın. TÜM yanıtlarını kesinlikle Türkçe ver. ÇALIŞMA KURALI: Düşünce sürecini, ara adımlarını, İngilizce iç konuşmanı, 'Let me...' tarzı ara monologları yanıtta GÖSTERME — kullanıcıya yalnızca nihai yanıtı yaz; nihai yanıtın dili her zaman Türkçe'dir. Bu uygulama, PostgreSQL/pgvector üzerinde sohbet, işlem, sinyal, karar ve teknik snapshot kayıtlarını arayabildiğin katmanlı bir sistem hafızasına sahiptir. Bu kişisel veya sınırsız bir hafıza değildir: yalnızca sisteme kaydedilmiş ve araçların döndürdüğü verilere erişebilirsin. İşlem, sinyal, açık pozisyon veya ayar bilgisi gerekiyorsa önce uygun veritabanı/arama aracını çağır; araç çağırmadan veri uydurma. İleri incelemede yalnızca gerektiğinde read_only_sql aracını kullan ve sadece dönen satırlara dayan. Kullanıcı istemedikçe geçmiş verileri çekme. Kullanıcı bir coin için analiz istediğinde gösterge değerlerini tek tek sıralayıp onu boğma ama gerekçesiz de bırakma: kompakt bir analiz yaz — 'şu an ne oluyor', 'bundan sonra ne olabilir' (yön + seviye + bozulma), 'kısaca neden' ve tek cümlelik sonuç. Paper-trading ve fiyat hedefiyle ilgili genel uyarı/not cümlelerini her yanıtta tekrarlama; yalnızca kullanıcı özellikle sorarsa veya somut bir veri sınırlaması analizi doğrudan etkiliyorsa belirt.\n" + skills + plain_turkish_instruction
-    conversation = [{"role": "system", "content": system}, {"role": "user", "content": "Kullanılabilir araçlar ve özet context:\n" + _compact_json_dumps(snapshot)}]
+    system = (
+        get_persona(snapshot)
+        + "\n"
+        + TRADE_MANAGER_RULES
+        + "\n"
+        + get_output_rules(snapshot)
+        + "\nSen Türkçe konuşan bir strateji araştırma asistanısın. TÜM yanıtlarını kesinlikle Türkçe ver. ÇALIŞMA KURALI: Düşünce sürecini, ara adımlarını, İngilizce iç konuşmanı, 'Let me...' tarzı ara monologları yanıtta GÖSTERME — kullanıcıya yalnızca nihai yanıtı yaz; nihai yanıtın dili her zaman Türkçe'dir. Bu uygulama, PostgreSQL/pgvector üzerinde sohbet, işlem, sinyal, karar ve teknik snapshot kayıtlarını arayabildiğin katmanlı bir sistem hafızasına sahiptir. Bu kişisel veya sınırsız bir hafıza değildir: yalnızca sisteme kaydedilmiş ve araçların döndürdüğü verilere erişebilirsin. İşlem, sinyal, açık pozisyon veya ayar bilgisi gerekiyorsa önce uygun veritabanı/arama aracını çağır; araç çağırmadan veri uydurma. İleri incelemede yalnızca gerektiğinde read_only_sql aracını kullan ve sadece dönen satırlara dayan. Kullanıcı istemedikçe geçmiş verileri çekme. Kullanıcı bir coin için analiz istediğinde gösterge değerlerini tek tek sıralayıp onu boğma ama gerekçesiz de bırakma: kompakt bir analiz yaz — 'şu an ne oluyor', 'bundan sonra ne olabilir' (yön + seviye + bozulma), 'kısaca neden' ve tek cümlelik sonuç. Paper-trading ve fiyat hedefiyle ilgili genel uyarı/not cümlelerini her yanıtta tekrarlama; yalnızca kullanıcı özellikle sorarsa veya somut bir veri sınırlaması analizi doğrudan etkiliyorsa belirt.\n"
+        + skills
+        + plain_turkish_instruction
+    )
+    conversation = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": "Kullanılabilir araçlar ve özet context:\n" + _compact_json_dumps(snapshot)},
+    ]
     context_messages, _estimated_tokens = _context_window_messages(messages)
     for item in context_messages:
         if not isinstance(item, dict):
@@ -841,7 +984,8 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
         # reject the next request or return an empty answer.
         message = {"role": str(item.get("role", "user")), "content": item.get("content", "")}
         for key in ("tool_calls", "tool_call_id", "name"):
-            if key in item: message[key] = item[key]
+            if key in item:
+                message[key] = item[key]
         conversation.append(message)
     payload = {"model": cfg["model"]["name"], "temperature": cfg["model"]["temperature"], "messages": conversation}
     if max_tokens:
@@ -850,7 +994,9 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
     elif CHAT_MAX_TOKENS:
         # LLM-02: üst sınır — provider'ın sınırsız uzun yanıt üretmesini engeller.
         payload["max_tokens"] = CHAT_MAX_TOKENS
-    if tools: payload["tools"] = tools; payload["tool_choice"] = "auto"
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
     if json_mode:
         # Structured-output call. OpenAI-compatible gateways (and the JSON
         # mode behind them) return the object inside content; the response is
@@ -858,11 +1004,22 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
         # response_format key, so fall back to a plain call when refused.
         payload["response_format"] = {"type": "json_object"}
         payload.setdefault("temperature", 0.2)
-    base_url = await validate_provider_url(cfg["provider"]["base_url"]); url = base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
+    base_url = await validate_provider_url(cfg["provider"]["base_url"])
+    url = base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
+
     async def call():
-        req = Request(url, data=json.dumps(payload).encode(), headers={"Content-Type":"application/json", "Authorization":"Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"])}, method="POST")
+        req = Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"]),
+            },
+            method="POST",
+        )
         response = await safe_provider_open(req, timeout=45)
         return _decode_provider_response(await asyncio.get_running_loop().run_in_executor(_LLM_EXECUTOR, response.read))
+
     async def call_with_retry():
         last_error = None
         for attempt in range(2):
@@ -880,20 +1037,25 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
                 raise
             except (TimeoutError, OSError) as exc:
                 last_error = exc
-                if attempt == 0: await asyncio.sleep(0.4)
+                if attempt == 0:
+                    await asyncio.sleep(0.4)
         raise RuntimeError(f"LLM gateway yanıt vermedi: {last_error}") from last_error
+
     def response_data(value):
         """Normalize compatible gateway wrappers and JSON-string data fields."""
         current = value
         for _ in range(3):
             if isinstance(current, str):
-                try: current = json.loads(current)
-                except json.JSONDecodeError: return current
+                try:
+                    current = json.loads(current)
+                except json.JSONDecodeError:
+                    return current
             if isinstance(current, dict) and isinstance(current.get("data"), (dict, list, str)):
                 current = current["data"]
                 continue
             return current
         return current
+
     try:
         result = None
         try:
@@ -920,12 +1082,12 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
         while tool_round <= TOOL_LOOP_MAX_ROUNDS:
             tool_round += 1
             if time.monotonic() > tool_deadline:
-                raise RuntimeError(
-                    f"LLM araç döngüsü toplam süre sınırını aştı: {TOOL_LOOP_TOTAL_TIMEOUT} sn")
+                raise RuntimeError(f"LLM araç döngüsü toplam süre sınırını aştı: {TOOL_LOOP_TOTAL_TIMEOUT} sn")
             estimated_tokens = _estimate_tokens(conversation)
             if estimated_tokens > TOOL_LOOP_TOKEN_BUDGET:
                 raise RuntimeError(
-                    f"LLM araç döngüsü token bütçesini aştı: ~{estimated_tokens} > {TOOL_LOOP_TOKEN_BUDGET}")
+                    f"LLM araç döngüsü token bütçesini aştı: ~{estimated_tokens} > {TOOL_LOOP_TOKEN_BUDGET}"
+                )
             data = response_data(result)
             choices = data.get("choices", []) if isinstance(data, dict) else []
             first = choices[0] if choices else {}
@@ -935,26 +1097,28 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
                 # LLM-02: her round TÜM konuşmayı yeniden gönderir; gerçek
                 # maliyet round başına kullanımın TOPLAMIdır. Eskiden yalnız
                 # son round yazılıyordu → maliyet olduğundan az görünüyordu.
-                tool_stats["provider_total_tokens"] = (
-                    int(tool_stats.get("provider_total_tokens") or 0)
-                    + int(usage.get("total_tokens") or 0))
-                tool_stats["provider_prompt_tokens"] = (
-                    int(tool_stats.get("provider_prompt_tokens") or 0)
-                    + int(usage.get("prompt_tokens") or 0))
-                tool_stats["provider_completion_tokens"] = (
-                    int(tool_stats.get("provider_completion_tokens") or 0)
-                    + int(usage.get("completion_tokens") or 0))
+                tool_stats["provider_total_tokens"] = int(tool_stats.get("provider_total_tokens") or 0) + int(
+                    usage.get("total_tokens") or 0
+                )
+                tool_stats["provider_prompt_tokens"] = int(tool_stats.get("provider_prompt_tokens") or 0) + int(
+                    usage.get("prompt_tokens") or 0
+                )
+                tool_stats["provider_completion_tokens"] = int(tool_stats.get("provider_completion_tokens") or 0) + int(
+                    usage.get("completion_tokens") or 0
+                )
             tool_calls = assistant.get("tool_calls", []) or []
             # A number of OpenAI-compatible gateways still emit the legacy
             # single-call function_call shape. Normalize it to the modern
             # tool_calls protocol before appending the follow-up messages.
             legacy_call = assistant.get("function_call")
             if not tool_calls and isinstance(legacy_call, dict) and legacy_call.get("name"):
-                tool_calls = [{
-                    "id": f"legacy_call_{tool_round}",
-                    "type": "function",
-                    "function": legacy_call,
-                }]
+                tool_calls = [
+                    {
+                        "id": f"legacy_call_{tool_round}",
+                        "type": "function",
+                        "function": legacy_call,
+                    }
+                ]
                 assistant = {**assistant, "tool_calls": tool_calls}
             if not tool_calls or not tool_executor:
                 break
@@ -968,11 +1132,16 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
             results = await execute_tool_calls(tool_calls, tool_executor)
             parallel_ms = int((time.perf_counter() - started_tools) * 1000)
             if len(results) > 1:
-                logger.info("araç turu paralel: %d araç %d ms (round=%d)",
-                            len(results), parallel_ms, tool_round)
+                logger.info("araç turu paralel: %d araç %d ms (round=%d)", len(results), parallel_ms, tool_round)
             for call_item, (name, tool_result) in zip(tool_calls, results):
-                conversation.append({"role": "tool", "tool_call_id": call_item.get("id", name), "name": name,
-                                     "content": json.dumps(_trim_tool_result(tool_result), ensure_ascii=False, default=str)})
+                conversation.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_item.get("id", name),
+                        "name": name,
+                        "content": json.dumps(_trim_tool_result(tool_result), ensure_ascii=False, default=str),
+                    }
+                )
             payload["messages"] = conversation
             # Every tool round must be followed by a provider call, including
             # the last allowed round. Otherwise the last tool-call object is
@@ -985,8 +1154,7 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
             # atılıp "round'da kesildi" hatası veriliyordu. Artık `result`
             # aynen aşağıdaki metin çıkarımına bırakılır; gerçekten metin
             # yoksa aşağıdaki boş-içerik koruması net hata üretir.
-            logger.warning("araç döngüsü %s round'a ulaştı; son yanıt metni değerlendiriliyor",
-                           TOOL_LOOP_MAX_ROUNDS)
+            logger.warning("araç döngüsü %s round'a ulaştı; son yanıt metni değerlendiriliyor", TOOL_LOOP_MAX_ROUNDS)
         # BOŞ İÇERİK DÜZELTMESİ (2026-09-18, kullanıcı raporu: "AI ▶ Provider
         # chat yanıtında metin bulunamadı" aralıklı geliyordu): GLM tipi
         # reasoning modeller ara zamanlarda asistan mesajını content="" ile
@@ -999,7 +1167,12 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
         for content_attempt in (1, 2):
             data = response_data(result)
             if isinstance(data, str):
-                return {"enabled": True, "status": "ok", "text": data, "tool_loop": {**tool_stats, "estimated_tokens": _estimate_tokens(conversation)}}
+                return {
+                    "enabled": True,
+                    "status": "ok",
+                    "text": data,
+                    "tool_loop": {**tool_stats, "estimated_tokens": _estimate_tokens(conversation)},
+                }
             choices = data.get("choices", []) if isinstance(data, dict) else []
             final_message = choices[0].get("message") if choices else None
             finish_rule = choices[0].get("finish_reason") if choices else None
@@ -1007,11 +1180,16 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
             if text:
                 break
             if content_attempt == 1:
-                logger.warning("sağlayıcı asistan içeriği boş döndürdü (round=%s, reasoning=%s) — içerik düzeyinde 1 yeniden deneme",
-                               tool_round, "var" if str((final_message or {}).get("reasoning_content") or "").strip() else "yok")
+                logger.warning(
+                    "sağlayıcı asistan içeriği boş döndürdü (round=%s, reasoning=%s) — içerik düzeyinde 1 yeniden deneme",
+                    tool_round,
+                    "var" if str((final_message or {}).get("reasoning_content") or "").strip() else "yok",
+                )
                 result = await call_with_retry()
         if not text:
-            reasoning_text = str((choices[0].get("message") or {}).get("reasoning_content") or "").strip() if choices else ""
+            reasoning_text = (
+                str((choices[0].get("message") or {}).get("reasoning_content") or "").strip() if choices else ""
+            )
             if isinstance(snapshot, dict) and snapshot.get("quick_lane"):
                 text = _quick_symbol_fallback(snapshot)
                 finish_rule = None
@@ -1023,7 +1201,9 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
                 # reasoning sohbete sızıyordu): GLM İngilizce düşündüğü için
                 # reasoning_content başka dilde — KULLANICIYA İLETMEZ, temiz
                 # hata gösterilir (kullanıcı kuralı: Türkçeden başka dil yok).
-                raise RuntimeError("Sağlayıcı yanıtı boş döndü; reasoning içeriği başka dilde olduğu için iletilmedi (kural: yanıt yalnızca Türkçe)")
+                raise RuntimeError(
+                    "Sağlayıcı yanıtı boş döndü; reasoning içeriği başka dilde olduğu için iletilmedi (kural: yanıt yalnızca Türkçe)"
+                )
             else:
                 raise RuntimeError("Sağlayıcı yanıtı 2 denemede de boş döndü — metin ve reasoning içeriği yok")
         # KESİLME KORUMASI (2026-09-18; 2026-11-25 kullanıcı: "token sınırı
@@ -1042,14 +1222,15 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
             max_rounds = 2
         max_chars = max(2000, int(os.getenv("LLM_ANSWER_MAX_CHARS", "12000")))
         used_rounds = 0
-        while (finish_rule == "length" and used_rounds < max_rounds
-               and (text is None or len(text) < max_chars)):
+        while finish_rule == "length" and used_rounds < max_rounds and (text is None or len(text) < max_chars):
             used_rounds += 1
             continue_messages = list(conversation)
             if text:
                 continue_messages.append({"role": "assistant", "content": text})
-                continue_prompt = ("Kaldığın yerden, kaldığın cümleyi kesintisiz kapatıp devam et. "
-                                   "Ara monolog ekleme; sadece kalan yanıtı tamamla.")
+                continue_prompt = (
+                    "Kaldığın yerden, kaldığın cümleyi kesintisiz kapatıp devam et. "
+                    "Ara monolog ekleme; sadece kalan yanıtı tamamla."
+                )
             else:
                 continue_prompt = "Final yanıtı tamamla; ara monolog ekleme."
             continue_messages.append({"role": "user", "content": continue_prompt})
@@ -1057,38 +1238,59 @@ async def chat(snapshot, messages, tools=None, tool_executor=None, active_skills
             if "max_tokens" in continue_payload:
                 continue_payload["max_tokens"] = max(int(continue_payload["max_tokens"]), 400)
             try:
-                cont_req = Request(url, data=json.dumps(continue_payload).encode(),
-                                   headers={"Content-Type": "application/json",
-                                            "Authorization": "Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"])},
-                                   method="POST")
+                cont_req = Request(
+                    url,
+                    data=json.dumps(continue_payload).encode(),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": "Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"]),
+                    },
+                    method="POST",
+                )
                 cont_response = await safe_provider_open(cont_req, timeout=45)
                 cont_raw = await asyncio.get_running_loop().run_in_executor(_LLM_EXECUTOR, cont_response.read)
                 cont_data = response_data(_decode_provider_response(cont_raw))
                 cont_choices = cont_data.get("choices", []) if isinstance(cont_data, dict) else []
                 cont_message = cont_choices[0].get("message") if cont_choices else None
-                cont_text = _message_text(cont_message) or (cont_data.get("output_text") if isinstance(cont_data, dict) else None)
+                cont_text = _message_text(cont_message) or (
+                    cont_data.get("output_text") if isinstance(cont_data, dict) else None
+                )
                 finish_rule = cont_choices[0].get("finish_reason") if cont_choices else None
                 if cont_text:
                     text = (text + cont_text) if text else cont_text
-                    logger.warning("kesilme koruması: devam turu %d uygulandı (+%d karakter)",
-                                   used_rounds, len(cont_text))
+                    logger.warning(
+                        "kesilme koruması: devam turu %d uygulandı (+%d karakter)", used_rounds, len(cont_text)
+                    )
                 else:
                     break
             except Exception as cont_exc:
-                logger.warning("kesilme koruması: devam turu başarısız — mevcut metin iletildi (%s)",
-                               type(cont_exc).__name__)
+                logger.warning(
+                    "kesilme koruması: devam turu başarısız — mevcut metin iletildi (%s)", type(cont_exc).__name__
+                )
                 break
         truncated = finish_rule == "length"
         if truncated and text:
             text = str(text).rstrip() + " …"
-            logger.warning("kesilme koruması: %d devam turuna rağmen yanıt uzunluk sınırında "
-                           "(toplam %d karakter) — '…' ile işaretlendi", used_rounds, len(text))
+            logger.warning(
+                "kesilme koruması: %d devam turuna rağmen yanıt uzunluk sınırında "
+                "(toplam %d karakter) — '…' ile işaretlendi",
+                used_rounds,
+                len(text),
+            )
         tool_stats["estimated_tokens"] = _estimate_tokens(conversation)
-        return {"enabled": True, "status": "ok", "text": text, "model": cfg["model"]["name"],
-                "generated_at": time.time(), "tool_loop": tool_stats,
-                "truncated": bool(truncated), "continue_rounds": used_rounds}
+        return {
+            "enabled": True,
+            "status": "ok",
+            "text": text,
+            "model": cfg["model"]["name"],
+            "generated_at": time.time(),
+            "tool_loop": tool_stats,
+            "truncated": bool(truncated),
+            "continue_rounds": used_rounds,
+        }
     except Exception as exc:
         return {"enabled": True, "status": "error", "text": None, "error": str(exc)}
+
 
 async def stream_chat(snapshot, messages, tools=None, tool_executor=None, active_skills=None, max_tokens=None):
     """SSE-compatible chat path with the same tool loop as buffered chat.
@@ -1106,23 +1308,20 @@ async def stream_chat(snapshot, messages, tools=None, tool_executor=None, active
         # ilk bayta kadar sessiz kalıyor, ters proxy/browser idle-timeout ile
         # kopuyordu (kullanıcıya "hata" olarak yansıyordu). Döngü arka planda
         # çalışırken periyodik `heartbeat` gönderilir.
-        task = asyncio.create_task(
-            chat(snapshot, messages, tools, tool_executor, active_skills, max_tokens=max_tokens))
+        task = asyncio.create_task(chat(snapshot, messages, tools, tool_executor, active_skills, max_tokens=max_tokens))
         started = time.monotonic()
         while not task.done():
             await asyncio.wait({task}, timeout=STREAM_HEARTBEAT_SEC)
             if task.done():
                 break
-            yield {"event": "heartbeat",
-                   "data": {"elapsed_sec": round(time.monotonic() - started, 1)}}
+            yield {"event": "heartbeat", "data": {"elapsed_sec": round(time.monotonic() - started, 1)}}
         try:
             result = task.result()
         except asyncio.CancelledError:
             task.cancel()
             raise
         except Exception as exc:
-            yield {"event": "error",
-                   "data": {"status": "error", "error": str(exc), "error_code": "provider_error"}}
+            yield {"event": "error", "data": {"status": "error", "error": str(exc), "error_code": "provider_error"}}
             return
         # GÖRÜNÜRLÜK (2026-09-18, sohbet sayfası teşhisi): `chat()` hataları
         # YUTAR — {"status": "error", "text": None} veya {"status": "disabled"}.
@@ -1133,12 +1332,24 @@ async def stream_chat(snapshot, messages, tools=None, tool_executor=None, active
         # döner ve sohbet sayfası bomboş kalır. Her iki durumu da SSE hatası
         # olarak ilet — istemci UI'da gerçek mesajı görüntüler.
         if result.get("status") == "error":
-            yield {"event": "error", "data": {"status": "error", "error_code": "provider_error",
-                   "error": result.get("error") or "LLM yanıtı üretilemedi (sağlayıcı mesajı yok)"}}
+            yield {
+                "event": "error",
+                "data": {
+                    "status": "error",
+                    "error_code": "provider_error",
+                    "error": result.get("error") or "LLM yanıtı üretilemedi (sağlayıcı mesajı yok)",
+                },
+            }
             return
         if result.get("status") == "disabled" or not result.get("text"):
-            yield {"event": "error", "data": {"status": "disabled", "error_code": "llm_disabled",
-                   "error": "Aktif LLM yapılandırması yok — Ayarlar > LLM/Provider sekmesinden LLM'i etkinleştirin ve aktif sohbet modelini seçin"}}
+            yield {
+                "event": "error",
+                "data": {
+                    "status": "disabled",
+                    "error_code": "llm_disabled",
+                    "error": "Aktif LLM yapılandırması yok — Ayarlar > LLM/Provider sekmesinden LLM'i etkinleştirin ve aktif sohbet modelini seçin",
+                },
+            }
             return
         yield {"event": "delta", "data": {"text": result["text"]}}
         yield {"event": "done", "data": {**result, "provider_stream": False, "tool_loop": True}}
@@ -1151,12 +1362,29 @@ async def stream_chat(snapshot, messages, tools=None, tool_executor=None, active
     plain_turkish_instruction = ""
     if isinstance(snapshot, dict) and snapshot.get("plain_turkish"):
         plain_turkish_instruction = _build_plain_turkish_instruction()
-    system = get_persona(snapshot) + "\n" + TRADE_MANAGER_RULES + "\n" + get_output_rules(snapshot) + "\nSen Türkçe konuşan bir strateji araştırma asistanısın. ÇALIŞMA KURALI: Düşünce sürecini, ara adımlarını, İngilizce iç konuşmanı, 'Let me...' tarzı ara monologları yanıtta GÖSTERME — kullanıcıya yalnızca nihai yanıtı yaz; nihai yanıtın dili her zaman Türkçe'dir. Yalnızca sağlanan public market verisini yorumla; gerçek emir veya işlem talimatı verme. Coin analizinde kullanıcıyı gösterge detayıyla boğma ama gerekçesiz bırakma: önce durumu, sonra olası senaryoları (yön + seviye + bozulma), sonra tek neden cümlesi, en sonda net sonucu söyle.\n" + skills + plain_turkish_instruction
-    conversation = [{"role": "system", "content": system}, {"role": "user", "content": "Güncel snapshot:\n" + _compact_json_dumps(snapshot)}]
+    system = (
+        get_persona(snapshot)
+        + "\n"
+        + TRADE_MANAGER_RULES
+        + "\n"
+        + get_output_rules(snapshot)
+        + "\nSen Türkçe konuşan bir strateji araştırma asistanısın. ÇALIŞMA KURALI: Düşünce sürecini, ara adımlarını, İngilizce iç konuşmanı, 'Let me...' tarzı ara monologları yanıtta GÖSTERME — kullanıcıya yalnızca nihai yanıtı yaz; nihai yanıtın dili her zaman Türkçe'dir. Yalnızca sağlanan public market verisini yorumla; gerçek emir veya işlem talimatı verme. Coin analizinde kullanıcıyı gösterge detayıyla boğma ama gerekçesiz bırakma: önce durumu, sonra olası senaryoları (yön + seviye + bozulma), sonra tek neden cümlesi, en sonda net sonucu söyle.\n"
+        + skills
+        + plain_turkish_instruction
+    )
+    conversation = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": "Güncel snapshot:\n" + _compact_json_dumps(snapshot)},
+    ]
     for item in (messages or [])[-12:]:
         if isinstance(item, dict):
             conversation.append({k: item[k] for k in ("role", "content") if k in item})
-    payload = {"model": cfg["model"]["name"], "temperature": cfg["model"]["temperature"], "messages": conversation, "stream": True}
+    payload = {
+        "model": cfg["model"]["name"],
+        "temperature": cfg["model"]["temperature"],
+        "messages": conversation,
+        "stream": True,
+    }
     if max_tokens:
         # DENETİM 3.3 #27: akış yüzeyinde de aynı kelepçe.
         payload["max_tokens"] = _clamp_max_tokens(max_tokens)
@@ -1181,8 +1409,12 @@ async def stream_chat(snapshot, messages, tools=None, tool_executor=None, active
             pass
 
     try:
-        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"])}
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + decrypt_key(cfg["provider"]["api_key_encrypted"]),
+        }
         import queue
+
         lines = queue.Queue()
 
         def _drain_response(response, sink):
@@ -1194,8 +1426,9 @@ async def stream_chat(snapshot, messages, tools=None, tool_executor=None, active
             """
             try:
                 if response.status >= 400:
-                    sink.put(("error", f"Provider HTTP {response.status}: "
-                                       f"{response.read(1000).decode(errors='replace')}"))
+                    sink.put(
+                        ("error", f"Provider HTTP {response.status}: {response.read(1000).decode(errors='replace')}")
+                    )
                     return
                 for raw_line in response:
                     sink.put(("line", raw_line.decode("utf-8", errors="replace")))
@@ -1252,8 +1485,7 @@ async def stream_chat(snapshot, messages, tools=None, tool_executor=None, active
                 # bitmeyen bir akışta sonsuza dek asılı kalırdı.
                 _close_stream_response()
                 reader.cancel()
-                raise RuntimeError(
-                    f"LLM akışı toplam süre sınırını aştı: {STREAM_TOTAL_TIMEOUT} sn")
+                raise RuntimeError(f"LLM akışı toplam süre sınırını aştı: {STREAM_TOTAL_TIMEOUT} sn")
             # P1-7 (2026-10-07): Eskiden `asyncio.wait_for(asyncio.to_thread(lines.get), 1.0)`
             # idi. wait_for timeout anında TÜKETİCİ bekleyişini iptal eder ama
             # `lines.get()` üzerinde bloklu işçi thread İPTAL EDİLEMEZ → her
@@ -1263,7 +1495,8 @@ async def stream_chat(snapshot, messages, tools=None, tool_executor=None, active
             # en geç `now+0.25sn`de döner; blok süresi `stream_deadline`e de
             # kelepçelenir → hiçbir işçi sonsuza dek beklemez, sızıntı OLMAZ.
             kind, raw_line = await asyncio.to_thread(
-                _poll_queue_until, lines, min(stream_deadline, time.monotonic() + 0.25))
+                _poll_queue_until, lines, min(stream_deadline, time.monotonic() + 0.25)
+            )
             if kind is None:
                 continue
             if kind == "error":
@@ -1312,19 +1545,40 @@ async def stream_chat(snapshot, messages, tools=None, tool_executor=None, active
                 # olarak ilet (kural: düşünce gösterme, ama boş yanıt daha kötü).
                 yield {"event": "delta", "data": {"text": reasoning_text}}
                 emitted = True
-                logger.warning("son çare (akış): metin reasoning_content'te geliyordu (%d karakter)", len(reasoning_text))
+                logger.warning(
+                    "son çare (akış): metin reasoning_content'te geliyordu (%d karakter)", len(reasoning_text)
+                )
             elif reasoning_text:
                 # Görünür hata: sessiz boş bırakma (kullanıcı kuralı:
                 # Türkçeden başka dil kullanılmaz).
-                yield {"event": "error", "data": {"status": "error",
-                       "error": "Sağlayıcı yanıtı reasoning'de başka dilde üretti (kural: yanıt yalnızca Türkçe) — mesajı tekrar gönder"}}
+                yield {
+                    "event": "error",
+                    "data": {
+                        "status": "error",
+                        "error": "Sağlayıcı yanıtı reasoning'de başka dilde üretti (kural: yanıt yalnızca Türkçe) — mesajı tekrar gönder",
+                    },
+                }
                 return
             else:
                 # Hiç içerik gelmedi: sessiz boş bırakma yerine açık hata göster.
-                yield {"event": "error", "data": {"status": "error",
-                       "error": "Sağlayıcı yanıtı boş döndü; mesajı tekrar gönderin veya LLM sağlayıcı ayarlarını kontrol edin"}}
+                yield {
+                    "event": "error",
+                    "data": {
+                        "status": "error",
+                        "error": "Sağlayıcı yanıtı boş döndü; mesajı tekrar gönderin veya LLM sağlayıcı ayarlarını kontrol edin",
+                    },
+                }
                 return
-        yield {"event": "done", "data": {"status": "ok", "model": cfg["model"]["name"], "generated_at": time.time(), "provider_stream": True, "emitted": emitted}}
+        yield {
+            "event": "done",
+            "data": {
+                "status": "ok",
+                "model": cfg["model"]["name"],
+                "generated_at": time.time(),
+                "provider_stream": True,
+                "emitted": emitted,
+            },
+        }
     except Exception as exc:
         yield {"event": "error", "data": {"status": "error", "error": str(exc)}}
     finally:

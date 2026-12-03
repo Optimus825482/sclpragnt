@@ -2,6 +2,7 @@
 
 Mutasyon kanıtı: `outputs/denetim_2026-09-12/scratch/verify_w11c_llm_mutations.py`.
 """
+
 import asyncio
 import contextlib
 import json
@@ -21,14 +22,14 @@ def _cfg():
     return {
         "model": {"name": "test-model", "temperature": 0.3},
         "skills": [],
-        "provider": {"base_url": "https://api.example.com/v1",
-                     "api_key_encrypted": "enc"},
+        "provider": {"base_url": "https://api.example.com/v1", "api_key_encrypted": "enc"},
     }
 
 
 def _async_value(value):
     async def _inner(*args, **kwargs):
         return value
+
     return _inner
 
 
@@ -45,10 +46,10 @@ class _FakeHttpResponse:
 
 def _chat_context(stack, handler, extra=None):
     """chat/stream_chat için ortak yamalar."""
-    stack.enter_context(mock.patch.object(
-        database, "get_active_llm_config", _async_value(_cfg())))
-    stack.enter_context(mock.patch.object(
-        llm_analysis, "validate_provider_url", _async_value("https://api.example.com/v1")))
+    stack.enter_context(mock.patch.object(database, "get_active_llm_config", _async_value(_cfg())))
+    stack.enter_context(
+        mock.patch.object(llm_analysis, "validate_provider_url", _async_value("https://api.example.com/v1"))
+    )
     stack.enter_context(mock.patch.object(llm_analysis, "safe_provider_open", handler))
     stack.enter_context(mock.patch.object(llm_analysis, "decrypt_key", lambda *a, **k: "key"))
     for name, value in (extra or {}).items():
@@ -85,8 +86,7 @@ class StreamOffloadTests(unittest.TestCase):
         assert loop_thread, "senaryo çalışmadı"
         # `for raw_line in response:` senkron soket okumasıdır; event-loop
         # thread'inde çalışırsa tüm uygulama durur.
-        assert threads[0] != loop_thread[0], (
-            "SSE gövdesi event-loop thread'inde okunuyor (LLM-01 geri geldi)")
+        assert threads[0] != loop_thread[0], "SSE gövdesi event-loop thread'inde okunuyor (LLM-01 geri geldi)"
         assert any(e["event"] == "delta" and e["data"]["text"] == "merhaba" for e in events)
         assert events[-1]["event"] == "done"
 
@@ -148,6 +148,7 @@ class ChatLimitTests(unittest.TestCase):
             with contextlib.ExitStack() as stack:
                 _chat_context(stack, handler, extra)
                 return await llm_analysis.chat({}, [], **chat_kwargs)
+
         return asyncio.run(scenario())
 
     def test_payload_carries_max_tokens(self):
@@ -173,10 +174,20 @@ class ChatLimitTests(unittest.TestCase):
 
     def test_tool_loop_aborts_on_the_total_deadline(self):
         async def handler(request, timeout=None):
-            return _FakeHttpResponse({"choices": [{"message": {
-                "content": None,
-                "tool_calls": [{"id": "c1", "type": "function",
-                                "function": {"name": "ping", "arguments": "{}"}}]}}]})
+            return _FakeHttpResponse(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": None,
+                                "tool_calls": [
+                                    {"id": "c1", "type": "function", "function": {"name": "ping", "arguments": "{}"}}
+                                ],
+                            }
+                        }
+                    ]
+                }
+            )
 
         async def executor(name, arguments):
             return {"ok": True}
@@ -188,8 +199,9 @@ class ChatLimitTests(unittest.TestCase):
         # okumalarda birebir aynı değeri verir — 2000/2000 ölçüldü). O durumda
         # son tarih kapısı hiç ateşlenmez ve döngü 25-round tavanına düşer;
         # test makine yüküne bağlı olarak KIRILGAN oluyordu.
-        result = self._run(handler, {"TOOL_LOOP_TOTAL_TIMEOUT": -1},
-                           tools=[{"type": "function"}], tool_executor=executor)
+        result = self._run(
+            handler, {"TOOL_LOOP_TOTAL_TIMEOUT": -1}, tools=[{"type": "function"}], tool_executor=executor
+        )
         assert result["status"] == "error", result
         assert "toplam süre" in result["error"], result
 
@@ -200,13 +212,22 @@ class ChatLimitTests(unittest.TestCase):
         async def handler(request, timeout=None):
             calls["n"] += 1
             if calls["n"] >= 2:
-                return _FakeHttpResponse({"choices": [{"message": {"content": "bitti"}}],
-                                          "usage": dict(usage)})
-            return _FakeHttpResponse({"choices": [{"message": {
-                "content": None,
-                "tool_calls": [{"id": "c1", "type": "function",
-                                "function": {"name": "ping", "arguments": "{}"}}]}}],
-                "usage": dict(usage)})
+                return _FakeHttpResponse({"choices": [{"message": {"content": "bitti"}}], "usage": dict(usage)})
+            return _FakeHttpResponse(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": None,
+                                "tool_calls": [
+                                    {"id": "c1", "type": "function", "function": {"name": "ping", "arguments": "{}"}}
+                                ],
+                            }
+                        }
+                    ],
+                    "usage": dict(usage),
+                }
+            )
 
         async def executor(name, arguments):
             return {"ok": True}
@@ -242,20 +263,26 @@ class LlmExecutorTests(unittest.TestCase):
 class EmbeddingDimensionTests(unittest.TestCase):
     """EMB-01 — `dimensions` zorunlu; uyuşmazlık erken yakalanmalı."""
 
-    def _run(self, model, vector):
+    def _run(self, model, vector, base_url=None, captured_payloads=None):
         async def handler(request, timeout=None):
+            if captured_payloads is not None:
+                captured_payloads.append(json.loads(request.data.decode("utf-8")))
             return _FakeHttpResponse({"data": [{"embedding": vector}]})
+
+        provider = dict(_cfg()["provider"])
+        if base_url is not None:
+            provider["base_url"] = base_url
 
         async def scenario():
             with contextlib.ExitStack() as stack:
-                stack.enter_context(mock.patch.object(
-                    database, "get_embedding_llm_config",
-                    _async_value({"model": model, "provider": _cfg()["provider"]})))
-                stack.enter_context(mock.patch.object(
-                    llm_analysis, "_validate_provider_url_sync", lambda url: url))
+                stack.enter_context(
+                    mock.patch.object(
+                        database, "get_embedding_llm_config", _async_value({"model": model, "provider": provider})
+                    )
+                )
+                stack.enter_context(mock.patch.object(llm_analysis, "_validate_provider_url_sync", lambda url: url))
                 stack.enter_context(mock.patch.object(llm_analysis, "safe_provider_open", handler))
-                stack.enter_context(mock.patch.object(
-                    llm_analysis, "decrypt_key", lambda *a, **k: "key"))
+                stack.enter_context(mock.patch.object(llm_analysis, "decrypt_key", lambda *a, **k: "key"))
                 return await llm_analysis.embedding("metin")
 
         return asyncio.run(scenario())
@@ -277,6 +304,35 @@ class EmbeddingDimensionTests(unittest.TestCase):
         result = self._run(model, [0.1] * 3)
         assert result["status"] == "ok", result
         assert result["dimensions"] == 3
+
+    def test_voyage_provider_sends_output_dimension(self):
+        llm_analysis._EMBED_CACHE.clear()
+        captured = []
+        model = {"name": "voyage-4-lite", "model_type": "embedding", "dimensions": 2048}
+        result = self._run(
+            model,
+            [0.1] * 2048,
+            base_url="https://api.voyageai.com/v1",
+            captured_payloads=captured,
+        )
+        assert result["status"] == "ok", result
+        assert result["dimensions"] == 2048
+        assert len(captured) == 1
+        assert captured[0]["output_dimension"] == 2048
+
+    def test_non_voyage_provider_omits_output_dimension(self):
+        llm_analysis._EMBED_CACHE.clear()
+        captured = []
+        model = {"name": "text-embedding-3", "model_type": "embedding", "dimensions": 3}
+        result = self._run(
+            model,
+            [0.1] * 3,
+            base_url="https://api.openai.com/v1",
+            captured_payloads=captured,
+        )
+        assert result["status"] == "ok", result
+        assert len(captured) == 1
+        assert "output_dimension" not in captured[0]
 
 
 class EmbeddingWorkerStartTests(unittest.TestCase):
