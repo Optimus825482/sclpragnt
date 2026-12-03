@@ -586,6 +586,28 @@ LLM_MONITORING_TOOL = {
         "parameters": {"type": "object", "properties": {}, "required": []},
     },
 }
+LLM_SPOT_FUTURES_COMPARE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "compare_spot_futures_symbols",
+        "description": "Bir veya daha fazla sembolü (en fazla 4) Binance TR Spot (5dk/15dk mum, emir defteri), Binance Global Spot (alıcı oranı TBR, hacim) ve Binance Futures (5dk BSR) verileriyle canlı inceler ve yan yana karşılaştırır. Açık pozisyon giriş fiyatı verilirse kâr koruma / trailing stop planını hesaplar. Salt okunur.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "symbols": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Karşılaştırılacak veya analiz edilecek semboller (ör. ['STRKTRY', 'OPGTRY']).",
+                },
+                "entry_prices": {
+                    "type": "object",
+                    "description": "Opsiyonel açık pozisyon giriş fiyatları sözlüğü (ör. {'OPGTRY': 7.18}).",
+                },
+            },
+            "required": ["symbols"],
+        },
+    },
+}
 
 # Tahmin Motoru Tool'ları (2026-09-22): Master Surge, ML Fiyat Tahmini ve Öğrenme Karnesi
 LLM_MASTER_SURGE_TOOL = {
@@ -840,6 +862,7 @@ LLM_NON_ADMIN_TOOL_ALLOWLIST = frozenset(
         "get_auto_paper_status",
         "get_dashboard_summary",
         "get_monitoring_status",
+        "compare_spot_futures_symbols",
         "get_pattern_research_runs",
         "list_research_patterns",
         "list_indicator_research_catalog",
@@ -4381,6 +4404,17 @@ async def get_monitoring_status_tool():
         return {"paper_only": True, "monitoring": {"error": str(exc)}}
 
 
+async def compare_spot_futures_symbols_tool(args: dict):
+    """Canlı TR Spot + Global Spot + Futures 5dk analiz ve karşılaştırma."""
+    from app.spot_futures_analyst import compare_symbols_spot_futures
+
+    symbols = args.get("symbols") or []
+    if isinstance(symbols, str):
+        symbols = [s.strip() for s in symbols.split(",") if s.strip()]
+    entry_prices = args.get("entry_prices") if isinstance(args.get("entry_prices"), dict) else None
+    return await compare_symbols_spot_futures(symbols, entry_prices=entry_prices)
+
+
 async def deactivate_coin(args: dict):
     symbol = str(args.get("symbol") or "").replace("_", "").upper()
     if symbol in analyzer.positions:
@@ -5024,6 +5058,7 @@ async def symbol_analysis_llm_chat(symbol: str, payload: dict = None, request: R
             LLM_AUTO_PAPER_TOOL,
             LLM_DASHBOARD_TOOL,
             LLM_MONITORING_TOOL,
+            LLM_SPOT_FUTURES_COMPARE_TOOL,
             LLM_MASTER_SURGE_TOOL,
             LLM_ML_FORECAST_TOOL,
             LLM_SURGE_BIAS_TOOL,
@@ -5148,6 +5183,8 @@ async def symbol_analysis_llm_chat(symbol: str, payload: dict = None, request: R
             return await get_dashboard_summary_tool()
         if name == "get_monitoring_status":
             return await get_monitoring_status_tool()
+        if name == "compare_spot_futures_symbols":
+            return await compare_spot_futures_symbols_tool(args)
         if name == "run_ai_trading_suite_evaluation":
             return await execute_ai_trading_suite_evaluation({**args, "symbol": args.get("symbol") or symbol})
         if name == "get_hedge_fund_council_deliberation":
@@ -5515,6 +5552,9 @@ def _tool_activity_summary(name: str, args: dict) -> str:
         return "Dashboard özeti hesaplanıyor"
     if name == "get_monitoring_status":
         return "Monitoring radar durumu alınıyor"
+    if name == "compare_spot_futures_symbols":
+        syms = ", ".join(str(s) for s in (args.get("symbols") or [])[:4])
+        return f"Spot-Vadeli uyum analizi yapılıyor ({syms or symbol})"
     if name == "place_paper_order":
         return f"{symbol} paper emri oluşturuluyor"
     if name == "cancel_paper_order":
@@ -6634,6 +6674,8 @@ async def strategies_llm_chat(payload: dict = None, request: Request = None):
             return await get_dashboard_summary_tool()
         if name == "get_monitoring_status":
             return await get_monitoring_status_tool()
+        if name == "compare_spot_futures_symbols":
+            return await compare_spot_futures_symbols_tool(args)
         if name == "cancel_paper_order":
             denied = _llm_admin_denied(auth_user)
             if denied:
@@ -7060,6 +7102,7 @@ async def strategies_llm_chat(payload: dict = None, request: Request = None):
             LLM_AUTO_PAPER_TOOL,
             LLM_DASHBOARD_TOOL,
             LLM_MONITORING_TOOL,
+            LLM_SPOT_FUTURES_COMPARE_TOOL,
             LLM_MASTER_SURGE_TOOL,
             LLM_ML_FORECAST_TOOL,
             LLM_SURGE_BIAS_TOOL,

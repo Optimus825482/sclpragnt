@@ -137,6 +137,19 @@ OI_SKILL_INSTRUCTIONS = (
     "positive funding with crowded longs is the worst measured bucket, negative funding with shorts "
     "piling up is the squeeze setup — but OI CHANGE is the signal, funding LEVEL is only context."
 )
+SPOT_FUTURES_SKILL_NAME = "Spot-Vadeli Uyumsuzluk & Karşılaştırma Analisti"
+SPOT_FUTURES_SKILL_INSTRUCTIONS = (
+    "Kullanıcı bir coin analizi, 'gireyim mi / tutayım mı / çıkayım mı' sorusu veya 2+ coin karşılaştırması "
+    "istediğinde MUTLAKA `compare_spot_futures_symbols` aracını çağır (açık pozisyon giriş fiyatı verildiyse "
+    "`entry_prices` parametresine ekle). "
+    "KURALLAR: 1) Sağlıklı 2. dalga / temiz giriş: Vadeli Alıcı >= 1.30x + Global Alım >= %55 + EMA20 mesafesi <= +%2.5 "
+    "+ Üst Fitil < %35 + yüksek Global hacim (>= $10M). "
+    "2) Vadeli-Spot Uyumsuzluğu (Tuzak Riski): Vadeli Alıcı >= 1.60x AMA Global Alım < %42 (özellikle < $5M sığ tahtada) "
+    "ise fiyat sadece vadeli itmesiyle gidiyordur — tepeden kovalama, açık pozisyon varsa trailing stopu sıkılaştır. "
+    "3) Açık Pozisyon (C2_RUNNER_12PCT): +%1.5 görüldüğünde stopu maliyete (giriş * 1.0015), +%2.5 görüldüğünde tepe "
+    "noktasının %1.5 altına çek; Vadeli < 0.80x ve Global < %38 görülürse erken kâr koruma çıkışı öner. "
+    "4) Çıktıyı sade Öz Türkçe ver; karşılaştırmada yan yana tablo ve net kazanan/stop seviyelerini yaz."
+)
 
 
 def _json_value(value, fallback):
@@ -643,6 +656,11 @@ async def init_db():
             "ON CONFLICT(name) DO NOTHING",
             (OI_SKILL_NAME, OI_SKILL_INSTRUCTIONS, time.time()),
         )
+        conn.execute(
+            "INSERT INTO llm_skills(name,instructions,enabled,created_at) VALUES(%s,%s,TRUE,%s) "
+            "ON CONFLICT(name) DO NOTHING",
+            (SPOT_FUTURES_SKILL_NAME, SPOT_FUTURES_SKILL_INSTRUCTIONS, time.time()),
+        )
         # Reconcile migrated cash with trades and open positions.
         # Portföy reseti sonrası yeniden init, reset ÖNCESİ PnL'i cüzdana
         # geri yüklememeli — reset cutoff'u burada da uygulanır.
@@ -683,6 +701,11 @@ async def ensure_default_scalper_skill():
             f"INSERT INTO llm_skills(name,instructions,enabled,created_at) VALUES(?,?,{enabled_literal},?) "
             "ON CONFLICT(name) DO NOTHING",
             (OI_SKILL_NAME, OI_SKILL_INSTRUCTIONS, time.time()),
+        )
+        conn.execute(
+            f"INSERT INTO llm_skills(name,instructions,enabled,created_at) VALUES(?,?,{enabled_literal},?) "
+            "ON CONFLICT(name) DO NOTHING",
+            (SPOT_FUTURES_SKILL_NAME, SPOT_FUTURES_SKILL_INSTRUCTIONS, time.time()),
         )
         conn.commit()
 

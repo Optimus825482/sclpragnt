@@ -676,7 +676,7 @@ function ChatPageInner() {
   const loadSidePanels = useCallback(() => {
     Promise.all([
       getJSON<{ evaluations?: AgentEvaluation[] }>("/api/llm/evaluations?limit=8"),
-      getJSON<{ instincts?: unknown[] }>("/api/llm/instincts?status=active&limit=6"),
+      getJSON<{ instincts?: { status?: string }[] }>("/api/llm/instincts?limit=50"),
       getJSON<{ traces?: AgentTrace[] }>("/api/llm/agent-traces?limit=8"),
     ])
       .then(([evaluationData, instinctData, traceData]) => {
@@ -1491,9 +1491,15 @@ function ChatPageInner() {
                     {evaluations.filter((item) => item.passed).length}/{evaluations.length || 0}
                   </span>
                 </span>
-                <span className="rounded border border-bunker-700 p-2 text-center">
+                <span
+                  className="rounded border border-bunker-700 p-2 text-center"
+                  title="Kesinleşen (aktif/onaylı) / Toplam öğrenilen kural (adaylar dahil)"
+                >
                   <span className="block text-bunker-muted">Kural</span>
-                  <span className="text-white font-bold">{instincts.length}</span>
+                  <span className="text-white font-bold tabular-nums">
+                    {instincts.filter((item) => item?.status === "active" || item?.status === "approved").length}/
+                    {instincts.length}
+                  </span>
                 </span>
               </div>
             </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import SymbolLink from "../components/SymbolLink";
 import { API_BASE, apiRequest } from "../lib/api";
 import { fmtDateTime, formatPrice } from "../lib/format";
@@ -60,6 +60,54 @@ const STAGE_BADGE: Record<IgnitionStage, { label: string; cls: string }> = {
     cls: "border-sky-400/40 bg-sky-400/10 text-sky-300",
   },
 };
+
+function explainCandidate(item: IgnitionItem): { text: string; cls: string } {
+  const bsr = item.bsr_now.toFixed(2);
+  const tbr = item.global_tbr_pct != null ? `%${item.global_tbr_pct.toFixed(0)}` : "—";
+  const vol = item.vol_ratio_5m != null ? `${item.vol_ratio_5m.toFixed(2)}×` : "—";
+  const wickPct = Math.round(item.upper_wick_ratio * 100);
+
+  if (item.upper_wick_ratio >= 0.55) {
+    return {
+      text: `Alıcı baskısı var ama mum tepesinden sert satış geliyor (üst fitil %${wickPct}) — acele etme, satışın durmasını bekle.`,
+      cls: "text-amber-300",
+    };
+  }
+  if (item.stage === "IGNITION") {
+    if (item.change_24h_pct <= -5) {
+      return {
+        text: `Düşüş sonrası sert tepki ateşlemesi (24s ${item.change_24h_pct.toFixed(1)}%): Vadeli alıcı (${bsr}×) ve hacim (${vol}) çok güçlü ama ana yön eksi — yakın direnç ve kısa stopla grafiğe bak.`,
+        cls: "text-orange-300",
+      };
+    }
+    return {
+      text: `Temiz ateşleme: Vadeli alıcı 2 mumdur güçlü (${bsr}×), Global alım ${tbr} ve hacim ${vol} — grafiği açıp giriş seviyesi kontrol edilebilir.`,
+      cls: "text-neon-green",
+    };
+  }
+  if (item.stage === "BUILDING") {
+    return {
+      text: `Kıvılcım aşaması: Vadeli alıcı (${bsr}×) ve hacim (${vol}) hızlanıyor — bir sonraki 5dk mumda devam ederse ateşlemeye geçer.`,
+      cls: "text-amber-200",
+    };
+  }
+  if (item.vol_ratio_5m == null || item.vol_ratio_5m < 1.2) {
+    return {
+      text: `Erken izleme: Alıcılar uyanıyor (Global ${tbr}) ama 5dk hacim henüz zayıf (${vol}) — hacim artışı gelmeden erken.`,
+      cls: "text-sky-200/80",
+    };
+  }
+  if (!item.above_ema20) {
+    return {
+      text: `İzleme listesinde: Alıcı hareketi başladı (Vadeli ${bsr}×) ama fiyat henüz 5dk ortalamanın altında — teyit bekleniyor.`,
+      cls: "text-bunker-muted",
+    };
+  }
+  return {
+    text: `İzleme listesinde: Vadeli alıcı hafif üstün (${bsr}×), henüz tam sıçrama teyidi yok — takipte kalsın.`,
+    cls: "text-bunker-muted",
+  };
+}
 
 export default function FuturesIgnitionTab({
   compact = false,
@@ -140,6 +188,7 @@ export default function FuturesIgnitionTab({
         <ul className="space-y-1.5">
           {hotRows.slice(0, 6).map((item) => {
             const badge = STAGE_BADGE[item.stage];
+            const note = explainCandidate(item);
             return (
               <li
                 key={item.symbol}
@@ -168,6 +217,9 @@ export default function FuturesIgnitionTab({
                 >
                   GRAFİKTE AÇ
                 </Link>
+                <p className={`w-full pt-0.5 text-[11px] leading-relaxed whitespace-normal break-words ${note.cls}`}>
+                  ↳ {note.text}
+                </p>
               </li>
             );
           })}
@@ -297,60 +349,68 @@ export default function FuturesIgnitionTab({
                   <th className="py-2 text-right">GRAFİK</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-bunker-800/70">
+              <tbody>
                 {allRows.map((item) => {
                   const badge = STAGE_BADGE[item.stage];
+                  const note = explainCandidate(item);
                   return (
-                    <tr key={item.symbol} className="hover:bg-bunker-900/40 transition-colors">
-                      <td className="py-2.5 pr-3 whitespace-nowrap">
-                        <span className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}>
-                          {badge.label}
-                        </span>
-                      </td>
-                      <td className="py-2.5 pr-3 whitespace-nowrap">
-                        <SymbolLink symbol={item.symbol} className="font-bold text-white" />
-                        <span className="ml-1.5 text-[10px] text-bunker-muted">{item.usdt_symbol}</span>
-                      </td>
-                      <td className="py-2.5 pr-3 text-right text-white tabular-nums">
-                        ₺{formatPrice(item.price_try)}
-                      </td>
-                      <td className="py-2.5 pr-3 text-right tabular-nums">
-                        <span className="text-bunker-muted">{item.bsr_prev.toFixed(2)} → </span>
-                        <span className={item.bsr_now >= 1.6 ? "font-bold text-orange-300" : "font-bold text-amber-300"}>
-                          {item.bsr_now.toFixed(2)}×
-                        </span>
-                      </td>
-                      <td className="py-2.5 pr-3 text-right tabular-nums">
-                        <span className={(item.global_tbr_pct ?? 0) >= 60 ? "font-bold text-neon-green" : "text-white"}>
-                          %{item.global_tbr_pct != null ? item.global_tbr_pct.toFixed(0) : "—"}
-                        </span>
-                      </td>
-                      <td className="py-2.5 pr-3 text-right text-white tabular-nums">
-                        {item.vol_ratio_5m != null ? `${item.vol_ratio_5m.toFixed(2)}×` : "—"}
-                      </td>
-                      <td className="py-2.5 pr-3 text-right tabular-nums whitespace-nowrap">
-                        <span className={(item.ret_15m_pct ?? 0) >= 0 ? "text-neon-green" : "text-neon-red"}>
-                          {item.ret_15m_pct != null ? `${item.ret_15m_pct >= 0 ? "+" : ""}${item.ret_15m_pct.toFixed(2)}%` : "—"}
-                        </span>
-                        <span className="text-bunker-muted"> / </span>
-                        <span className={item.change_24h_pct >= 0 ? "text-neon-green" : "text-neon-red"}>
-                          {item.change_24h_pct >= 0 ? "+" : ""}{item.change_24h_pct.toFixed(1)}%
-                        </span>
-                      </td>
-                      <td className="py-2.5 pr-3 text-right tabular-nums">
-                        <span className={item.upper_wick_ratio >= 0.55 ? "text-amber-300" : "text-bunker-muted"}>
-                          %{(item.upper_wick_ratio * 100).toFixed(0)}
-                        </span>
-                      </td>
-                      <td className="py-2.5 text-right whitespace-nowrap">
-                        <Link
-                          href={`/charts?symbol=${encodeURIComponent(item.symbol)}`}
-                          className="ui-button ui-button-secondary inline-flex min-h-[30px] items-center px-2.5 py-1 text-[11px]"
-                        >
-                          GRAFİK
-                        </Link>
-                      </td>
-                    </tr>
+                    <Fragment key={item.symbol}>
+                      <tr className="hover:bg-bunker-900/40 transition-colors">
+                        <td className="pt-2.5 pb-1 pr-3 whitespace-nowrap">
+                          <span className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td className="pt-2.5 pb-1 pr-3 whitespace-nowrap">
+                          <SymbolLink symbol={item.symbol} className="font-bold text-white" />
+                          <span className="ml-1.5 text-[10px] text-bunker-muted">{item.usdt_symbol}</span>
+                        </td>
+                        <td className="pt-2.5 pb-1 pr-3 text-right text-white tabular-nums">
+                          ₺{formatPrice(item.price_try)}
+                        </td>
+                        <td className="pt-2.5 pb-1 pr-3 text-right tabular-nums">
+                          <span className="text-bunker-muted">{item.bsr_prev.toFixed(2)} → </span>
+                          <span className={item.bsr_now >= 1.6 ? "font-bold text-orange-300" : "font-bold text-amber-300"}>
+                            {item.bsr_now.toFixed(2)}×
+                          </span>
+                        </td>
+                        <td className="pt-2.5 pb-1 pr-3 text-right tabular-nums">
+                          <span className={(item.global_tbr_pct ?? 0) >= 60 ? "font-bold text-neon-green" : "text-white"}>
+                            %{item.global_tbr_pct != null ? item.global_tbr_pct.toFixed(0) : "—"}
+                          </span>
+                        </td>
+                        <td className="pt-2.5 pb-1 pr-3 text-right text-white tabular-nums">
+                          {item.vol_ratio_5m != null ? `${item.vol_ratio_5m.toFixed(2)}×` : "—"}
+                        </td>
+                        <td className="pt-2.5 pb-1 pr-3 text-right tabular-nums whitespace-nowrap">
+                          <span className={(item.ret_15m_pct ?? 0) >= 0 ? "text-neon-green" : "text-neon-red"}>
+                            {item.ret_15m_pct != null ? `${item.ret_15m_pct >= 0 ? "+" : ""}${item.ret_15m_pct.toFixed(2)}%` : "—"}
+                          </span>
+                          <span className="text-bunker-muted"> / </span>
+                          <span className={item.change_24h_pct >= 0 ? "text-neon-green" : "text-neon-red"}>
+                            {item.change_24h_pct >= 0 ? "+" : ""}{item.change_24h_pct.toFixed(1)}%
+                          </span>
+                        </td>
+                        <td className="pt-2.5 pb-1 pr-3 text-right tabular-nums">
+                          <span className={item.upper_wick_ratio >= 0.55 ? "text-amber-300" : "text-bunker-muted"}>
+                            %{(item.upper_wick_ratio * 100).toFixed(0)}
+                          </span>
+                        </td>
+                        <td className="pt-2.5 pb-1 text-right whitespace-nowrap">
+                          <Link
+                            href={`/charts?symbol=${encodeURIComponent(item.symbol)}`}
+                            className="ui-button ui-button-secondary inline-flex min-h-[30px] items-center px-2.5 py-1 text-[11px]"
+                          >
+                            GRAFİK
+                          </Link>
+                        </td>
+                      </tr>
+                      <tr className="border-b border-bunker-800/80">
+                        <td colSpan={9} className={`pb-2.5 pt-0 text-[11px] leading-relaxed whitespace-normal break-words ${note.cls}`}>
+                          ↳ {note.text}
+                        </td>
+                      </tr>
+                    </Fragment>
                   );
                 })}
               </tbody>
