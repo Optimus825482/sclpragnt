@@ -5,6 +5,7 @@ const labels: Record<string, string> = {
   "/": "Canlı Terminal",
   "/portfolio": "Sanal Portföy",
   "/monitoring": "Radar & Hız Avcısı",
+  "/futures-ignition": "Vadeli Ateşleme Radarı",
   "/monitor": "Monitor",
   "/charts": "Grafik",
   "/technical-charts": "Teknik Grafik (4'lü Ekran)",

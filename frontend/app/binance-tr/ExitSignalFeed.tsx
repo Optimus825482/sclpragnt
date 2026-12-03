@@ -229,10 +229,10 @@ export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string
                 <span className="w-14 shrink-0 text-right text-bunker-muted">
                   {s.score ?? 0}/{s.need ?? 0}
                 </span>
-                <span className="w-16 shrink-0 text-right text-bunker-muted">
-                  şd {fmtCompact(s.cvd)}
+                <span className="w-16 shrink-0 text-right text-bunker-muted" title="Net alış-satış hacim farkı (CVD)">
+                  akış {fmtCompact(s.cvd)}
                 </span>
-                <span className="w-14 shrink-0 text-right text-bunker-muted">
+                <span className="w-14 shrink-0 text-right text-bunker-muted" title="Emir defteri alıcı/satıcı dengesi (-1 satıcı, +1 alıcı)">
                   {s.depth_imbalance === null || s.depth_imbalance === undefined
                     ? "-"
                     : s.depth_imbalance.toFixed(2)}
@@ -246,9 +246,9 @@ export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string
                           ? "border-neon-red/40 bg-neon-red/10 text-neon-red"
                           : "border-bunker-700 bg-bunker-900/60 text-bunker-muted"
                     }`}
-                    title="Global Spot Alıcı Oranı (TBR)"
+                    title="Binance Global spot işlemlerinde alıcı payı (%60+ güçlü, %38 altı zayıf)"
                   >
-                    GL %{(s.global_tbr * 100).toFixed(0)}
+                    Global %{(s.global_tbr * 100).toFixed(0)}
                   </span>
                 ) : null}
                 {s.futures_bsr !== null && s.futures_bsr !== undefined ? (
@@ -260,17 +260,17 @@ export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string
                           ? "border-neon-red/40 bg-neon-red/10 text-neon-red"
                           : "border-bunker-700 bg-bunker-900/60 text-bunker-muted"
                     }`}
-                    title="Binance Futures 5dk Alıcı/Satıcı Oranı (BSR)"
+                    title="Vadeli piyasada alıcı/satıcı gücü (1.20× üstü alıcı güçlü, 0.80× altı satıcı baskın)"
                   >
-                    BSR {s.futures_bsr.toFixed(2)}
+                    Vadeli {s.futures_bsr.toFixed(2)}×
                   </span>
                 ) : null}
                 {s.upper_wick_ratio !== null && s.upper_wick_ratio !== undefined && s.upper_wick_ratio >= 0.55 ? (
                   <span
                     className="shrink-0 rounded border border-amber-400/40 bg-amber-400/10 px-1 py-0.5 text-[10px] tabular-nums text-amber-300"
-                    title="1dk Üst Fitil Reddi Oranı"
+                    title="Mumun tepesinden gelen satış reddi oranı (%55 üstü satış baskısı)"
                   >
-                    Fitil {s.upper_wick_ratio.toFixed(2)}
+                    Üst Fitil %{(s.upper_wick_ratio * 100).toFixed(0)}
                   </span>
                 ) : null}
                 <span className="min-w-0 flex-1 truncate text-bunker-muted" title={s.reason || ""}>

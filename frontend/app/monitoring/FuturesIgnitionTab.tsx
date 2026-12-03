@@ -30,6 +30,8 @@ type IgnitionSnapshot = {
   enabled: boolean;
   paper_only: boolean;
   auto_trade: boolean;
+  background_active?: boolean;
+  scan_interval_sec?: number;
   scanned_at: number | null;
   scanned_count: number;
   futures_universe_count: number;
@@ -93,7 +95,7 @@ export default function FuturesIgnitionTab({
 
   useEffect(() => {
     void load(false);
-    const timer = window.setInterval(() => void load(false), compact ? 45_000 : 30_000);
+    const timer = window.setInterval(() => void load(false), compact ? 30_000 : 15_000);
     return () => window.clearInterval(timer);
   }, [load, compact]);
 
@@ -121,7 +123,7 @@ export default function FuturesIgnitionTab({
               </span>
             </h2>
             <p className="mt-1 text-xs text-bunker-muted">
-              5dk Binance Futures agresif alıcı oranı (BSR) + Global Spot TBR patlaması yakalanan semboller. Otonom alım açmaz.
+              5dk vadeli piyasada agresif alıcı baskısı + Global spot alım patlaması yakalanan semboller. Otonom alım açmaz.
             </p>
           </div>
           {onOpenTab ? (
@@ -148,10 +150,10 @@ export default function FuturesIgnitionTab({
                 </span>
                 <SymbolLink symbol={item.symbol} className="font-mono text-sm font-black text-white" />
                 <span className="text-orange-300 tabular-nums">
-                  BSR: <b>{item.bsr_prev.toFixed(2)} → {item.bsr_now.toFixed(2)}</b>
+                  Vadeli Alıcı: <b>{item.bsr_prev.toFixed(2)} → {item.bsr_now.toFixed(2)}×</b>
                 </span>
                 <span className="text-neon-green tabular-nums">
-                  GL TBR: <b>%{item.global_tbr_pct != null ? item.global_tbr_pct.toFixed(0) : "—"}</b>
+                  Global Alım: <b>%{item.global_tbr_pct != null ? item.global_tbr_pct.toFixed(0) : "—"}</b>
                 </span>
                 <span className="text-bunker-muted tabular-nums">
                   {item.vol_ratio_5m != null ? `${item.vol_ratio_5m.toFixed(1)}× hacim` : "—"}
@@ -182,13 +184,13 @@ export default function FuturesIgnitionTab({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-bunker-800/80 pb-3">
           <div>
             <h2 className="font-mono text-lg font-black text-orange-300 flex flex-wrap items-center gap-2">
-              <span>🔥</span> VADELİ ATEŞLEME (5DK FUTURES BSR + GLOBAL TBR)
+              <span>🔥</span> VADELİ ATEŞLEME (5DK VADELİ &amp; GLOBAL ALIM RADARI)
               <span className="rounded-md border border-orange-400/50 bg-orange-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-orange-300">
                 İZLEME RADARI
               </span>
             </h2>
             <p className="text-xs text-bunker-muted mt-1">
-              Binance Futures 5dk taker BSR ≥ 1.60 (2 bar) + Global Spot TBR ≥ %60 + 5dk Hacim ≥ 2× + 15dk +%0.5..+%4.5 + EMA20 üstü büyük sıçrama başlangıçlarını yakalar. Otonom alım açmaz.
+              Vadeli piyasada alıcılar satıcıların 1.6 katını geçtiğinde (2 mum üst üste), Global spot alımı %60 üstüne çıktığında ve 5dk hacim 2 katına fırladığında sıçrama başlangıçlarını yakalar. Otonom alım açmaz.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -240,19 +242,44 @@ export default function FuturesIgnitionTab({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-bunker-muted">
-          <span>
+          <span className="flex items-center gap-2">
+            <span className="relative flex h-2 w-2">
+              <span
+                className={`absolute inline-flex h-full w-full rounded-full motion-safe:animate-ping ${
+                  data?.background_active ? "bg-neon-green/60" : "bg-orange-400/60"
+                }`}
+              />
+              <span
+                className={`relative inline-flex h-2 w-2 rounded-full ${
+                  data?.background_active ? "bg-neon-green" : "bg-orange-400"
+                }`}
+              />
+            </span>
             Son tarama: {data?.scanned_at ? fmtDateTime(data.scanned_at * 1000) : "—"}
           </span>
-          <span>60sn önbellek · 30sn otomatik yenileme</span>
+          <span>
+            Arka plan taraması · {data?.scan_interval_sec ?? 45}sn · ekran 15sn otomatik tazelenir
+          </span>
         </div>
+
+        <details className="rounded-xl border border-bunker-800 bg-bunker-900/40 px-3 py-2 text-[11px] font-mono text-bunker-muted">
+          <summary className="cursor-pointer font-bold text-bunker-100">Sütunlar ne demek?</summary>
+          <ul className="mt-2 space-y-1 leading-relaxed">
+            <li><span className="text-orange-300 font-bold">Vadeli Alıcı Gücü:</span> Vadeli piyasada alıcıların satıcılara oranı (eski adıyla BSR). 1.00× dengeli, 1.60× üstü çok güçlü alıcı baskısıdır.</li>
+            <li><span className="text-neon-green font-bold">Global Alım %:</span> Binance Global spot işlemlerinde alıcıların payı. %60 ve üzeri güçlü gerçek alım desteğidir.</li>
+            <li><span className="text-white font-bold">5dk Hacim Artışı:</span> Son 5dk hacmin ortalamaya oranı (2.0× ve üzeri ciddi para girişi).</li>
+            <li><span className="text-white font-bold">15dk / 24s Değişim:</span> Son 15 dakikalık taze hareket ve 24 saatlik ana yön.</li>
+            <li><span className="text-amber-300 font-bold">Üst Satış (Fitil):</span> Mumun tepesinden gelen satış reddi. %0–%25 temiz, %55+ yukarıdan satış geliyor.</li>
+          </ul>
+        </details>
 
         {loading && !data ? (
           <div className="rounded-xl border border-bunker-800 bg-bunker-900/30 px-4 py-8 text-center font-mono text-xs text-bunker-muted">
-            Vadeli BSR & Global TBR taranıyor…
+            Vadeli alıcı gücü &amp; Global alım taranıyor…
           </div>
         ) : allRows.length === 0 ? (
           <div className="rounded-xl border border-bunker-800 bg-bunker-900/30 px-4 py-8 text-center font-mono text-xs text-bunker-muted">
-            Şu anda eşik üstünde 5dk Futures BSR ateşlemesi yok (BSR ≥ 1.35 ve GL TBR ≥ %53 bekleniyor).
+            Şu anda eşik üstünde vadeli ateşleme yok (Vadeli Alıcı ≥ 1.35× ve Global Alım ≥ %53 bekleniyor).
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -262,11 +289,11 @@ export default function FuturesIgnitionTab({
                   <th className="py-2 pr-3">AŞAMA</th>
                   <th className="py-2 pr-3">SEMBOL</th>
                   <th className="py-2 pr-3 text-right">FİYAT (TRY)</th>
-                  <th className="py-2 pr-3 text-right">BSR (Önce → Şimdi)</th>
-                  <th className="py-2 pr-3 text-right">GL TBR</th>
-                  <th className="py-2 pr-3 text-right">5DK HACİM</th>
-                  <th className="py-2 pr-3 text-right">15DK / 24S</th>
-                  <th className="py-2 pr-3 text-right">FİTİL</th>
+                  <th className="py-2 pr-3 text-right">VADELİ ALICI GÜCÜ</th>
+                  <th className="py-2 pr-3 text-right">GLOBAL ALIM %</th>
+                  <th className="py-2 pr-3 text-right">5DK HACİM ARTIŞI</th>
+                  <th className="py-2 pr-3 text-right">15DK / 24S DEĞİŞİM</th>
+                  <th className="py-2 pr-3 text-right">ÜST SATIŞ (FİTİL)</th>
                   <th className="py-2 text-right">GRAFİK</th>
                 </tr>
               </thead>
@@ -290,7 +317,7 @@ export default function FuturesIgnitionTab({
                       <td className="py-2.5 pr-3 text-right tabular-nums">
                         <span className="text-bunker-muted">{item.bsr_prev.toFixed(2)} → </span>
                         <span className={item.bsr_now >= 1.6 ? "font-bold text-orange-300" : "font-bold text-amber-300"}>
-                          {item.bsr_now.toFixed(2)}
+                          {item.bsr_now.toFixed(2)}×
                         </span>
                       </td>
                       <td className="py-2.5 pr-3 text-right tabular-nums">
@@ -312,7 +339,7 @@ export default function FuturesIgnitionTab({
                       </td>
                       <td className="py-2.5 pr-3 text-right tabular-nums">
                         <span className={item.upper_wick_ratio >= 0.55 ? "text-amber-300" : "text-bunker-muted"}>
-                          {item.upper_wick_ratio.toFixed(2)}
+                          %{(item.upper_wick_ratio * 100).toFixed(0)}
                         </span>
                       </td>
                       <td className="py-2.5 text-right whitespace-nowrap">

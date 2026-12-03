@@ -1312,6 +1312,9 @@ async def startup_services():
     from app.m5_squeeze_paper import run as run_m5_squeeze_paper
 
     _start_background(lambda: run_m5_squeeze_paper(market, analyzer), "m5-squeeze-paper")
+    from app.futures_ignition import run_background_loop as run_futures_ignition_loop
+
+    _start_background(run_futures_ignition_loop, "futures-ignition")
     await asyncio.sleep(_yield)
     _start_background(macd_monitor_start_loop, "macd-monitor")
     await asyncio.sleep(_yield)
@@ -5819,18 +5822,18 @@ async def _exit_signal_queue(symbol: str, entry_ts: float, now_ts: float) -> Non
 
 
 def _format_exit_telemetry(drivers: dict) -> str:
-    """Yeni Global TBR / Vadeli BSR / Üst Fitil telemetrisini log satırına ekler."""
+    """Yeni Global Alım / Vadeli Alıcı / Üst Fitil telemetrisini anlaşılır Türkçe ile log satırına ekler."""
     parts: list[str] = []
     gl = drivers.get("global_tbr")
     if gl is not None:
-        parts.append(f"GL %{float(gl) * 100.0:.0f}")
+        parts.append(f"Global Alım %{float(gl) * 100.0:.0f}")
     bsr = drivers.get("futures_bsr")
     if bsr is not None:
-        parts.append(f"BSR {float(bsr):.2f}")
+        parts.append(f"Vadeli Alıcı {float(bsr):.2f}×")
     wick = drivers.get("upper_wick_ratio")
     if wick is not None:
-        parts.append(f"Fitil {float(wick):.2f}")
-    return " · ".join(parts) if parts else "GL/BSR —"
+        parts.append(f"Üst Fitil %{float(wick) * 100.0:.0f}")
+    return " · ".join(parts) if parts else "Global/Vadeli veri yok"
 
 
 async def _exit_signal_log(

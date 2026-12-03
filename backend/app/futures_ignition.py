@@ -27,7 +27,8 @@ STABLE_TRY_SYMBOLS = frozenset(
 )
 
 UNIVERSE_TTL_SEC = 3600.0
-SCAN_CACHE_TTL_SEC = 60.0
+SCAN_CACHE_TTL_SEC = 45.0
+BACKGROUND_INTERVAL_SEC = 45.0
 FORCE_MIN_AGE_SEC = 15.0
 MAX_SCAN_SYMBOLS = 35
 CONCURRENCY_LIMIT = 6
@@ -35,6 +36,7 @@ CONCURRENCY_LIMIT = 6
 _UNIVERSE_CACHE: dict = {"at": 0.0, "symbols": set()}
 _SCAN_CACHE: dict = {"at": 0.0, "payload": None}
 _INFLIGHT_TASK: asyncio.Task | None = None
+_BACKGROUND_RUNNING = False
 
 
 def classify_ignition(
@@ -113,6 +115,63 @@ def _compute_ema(values: list[float], period: int = 20) -> float | None:
     return ema
 
 
+def _compute_bar_metrics(klines: list, now_ms: float | None = None) -> dict | None:
+    """5dk kline listesinden mum başı 0.03x/1.00 düşüşünü önleyen metrikleri hesaplar."""
+    if not isinstance(klines, list) or len(klines) < 6:
+        return None
+    try:
+        opens = [float(k[1]) for k in klines]
+        highs = [float(k[2]) for k in klines]
+        lows = [float(k[3]) for k in klines]
+        closes = [float(k[4]) for k in klines]
+        qvols = [float(k[7]) for k in klines]
+        tbqvols = [float(k[10]) for k in klines]
+        bar_ts = int(klines[-1][0])
+    except (IndexError, TypeError, ValueError):
+        return None
+
+    ref_ms = float(now_ms) if now_ms is not None else time.time() * 1000.0
+    elapsed_sec = max(0.0, (ref_ms - float(bar_ts)) / 1000.0)
+
+    hist_vols = qvols[:-2][-20:] if len(qvols) >= 4 else qvols[:-1][-20:]
+    avg_vol = (sum(hist_vols) / len(hist_vols)) if hist_vols else 0.0
+    vol_ratio_curr = (qvols[-1] / avg_vol) if avg_vol > 0 else None
+    vol_ratio_prev = (qvols[-2] / avg_vol) if avg_vol > 0 else None
+    if elapsed_sec < 180.0 and vol_ratio_curr is not None and vol_ratio_prev is not None:
+        vol_ratio_5m = max(vol_ratio_curr, vol_ratio_prev)
+    else:
+        vol_ratio_5m = vol_ratio_curr
+
+    if elapsed_sec < 120.0:
+        qv_sum = qvols[-2] + qvols[-1]
+        global_tbr = ((tbqvols[-2] + tbqvols[-1]) / qv_sum) if qv_sum > 0 else None
+    else:
+        global_tbr = (tbqvols[-1] / qvols[-1]) if qvols[-1] > 0 else None
+
+    c_now = closes[-1]
+    c_prev1 = closes[-2]
+    c_prev3 = closes[-4] if len(closes) >= 4 else closes[0]
+    ret_5m_pct = ((c_now / c_prev1 - 1.0) * 100.0) if c_prev1 > 0 else None
+    ret_15m_pct = ((c_now / c_prev3 - 1.0) * 100.0) if c_prev3 > 0 else None
+
+    ema20 = _compute_ema(closes[-25:], period=20)
+    above_ema20 = bool(ema20 is not None and c_now > ema20)
+
+    wick_idx = -2 if elapsed_sec < 60.0 else -1
+    rng = highs[wick_idx] - lows[wick_idx]
+    upper_wick_ratio = ((highs[wick_idx] - max(opens[wick_idx], closes[wick_idx])) / rng) if rng > 0 else 0.0
+
+    return {
+        "global_tbr": global_tbr,
+        "vol_ratio_5m": vol_ratio_5m,
+        "ret_5m_pct": ret_5m_pct,
+        "ret_15m_pct": ret_15m_pct,
+        "above_ema20": above_ema20,
+        "upper_wick_ratio": upper_wick_ratio,
+        "bar_ts": bar_ts,
+    }
+
+
 def _fetch_symbol_metrics_sync(usdt_sym: str) -> dict | None:
     """Tek sembol için 5dk Futures BSR + 5dk Global Spot kline metriklerini çeker."""
     try:
@@ -138,50 +197,16 @@ def _fetch_symbol_metrics_sync(usdt_sym: str) -> dict | None:
         )
     except Exception:
         return None
-    if not isinstance(klines, list) or len(klines) < 6:
+    bar = _compute_bar_metrics(klines)
+    if not bar:
         return None
-
-    try:
-        opens = [float(k[1]) for k in klines]
-        highs = [float(k[2]) for k in klines]
-        lows = [float(k[3]) for k in klines]
-        closes = [float(k[4]) for k in klines]
-        qvols = [float(k[7]) for k in klines]
-        tbqvols = [float(k[10]) for k in klines]
-    except (IndexError, TypeError, ValueError):
-        return None
-
-    qv_now = qvols[-1]
-    global_tbr = (tbqvols[-1] / qv_now) if qv_now > 0 else None
-    hist_vols = qvols[:-1][-20:]
-    avg_vol = (sum(hist_vols) / len(hist_vols)) if hist_vols else 0.0
-    vol_ratio_5m = (qv_now / avg_vol) if avg_vol > 0 else None
-
-    c_now = closes[-1]
-    c_prev1 = closes[-2]
-    c_prev3 = closes[-4] if len(closes) >= 4 else closes[0]
-    ret_5m_pct = ((c_now / c_prev1 - 1.0) * 100.0) if c_prev1 > 0 else None
-    ret_15m_pct = ((c_now / c_prev3 - 1.0) * 100.0) if c_prev3 > 0 else None
-
-    ema20 = _compute_ema(closes[-25:], period=20)
-    above_ema20 = bool(ema20 is not None and c_now > ema20)
-
-    rng = highs[-1] - lows[-1]
-    upper_wick_ratio = ((highs[-1] - max(opens[-1], c_now)) / rng) if rng > 0 else 0.0
-    bar_ts = int(klines[-1][0])
 
     return {
         "usdt_symbol": usdt_sym,
         "bsr_now": bsr_now,
         "bsr_prev": bsr_prev,
         "bsr_ts": bsr_ts,
-        "global_tbr": global_tbr,
-        "vol_ratio_5m": vol_ratio_5m,
-        "ret_5m_pct": ret_5m_pct,
-        "ret_15m_pct": ret_15m_pct,
-        "above_ema20": above_ema20,
-        "upper_wick_ratio": upper_wick_ratio,
-        "bar_ts": bar_ts,
+        **bar,
     }
 
 
@@ -319,6 +344,8 @@ async def _run_scan(extra_symbols: list[str] | None = None) -> dict:
         "enabled": True,
         "paper_only": True,
         "auto_trade": False,
+        "background_active": _BACKGROUND_RUNNING,
+        "scan_interval_sec": int(BACKGROUND_INTERVAL_SEC),
         "scanned_at": time.time(),
         "scanned_count": len(pool),
         "futures_universe_count": len(futures_universe),
@@ -337,13 +364,18 @@ async def _run_scan(extra_symbols: list[str] | None = None) -> dict:
     return payload
 
 
-async def scan_futures_ignition(force: bool = False, extra_symbols: list[str] | None = None) -> dict:
+async def scan_futures_ignition(
+    force: bool = False,
+    extra_symbols: list[str] | None = None,
+    *,
+    force_bg: bool = False,
+) -> dict:
     """Önbellekli ve tek-uçuşlu 5dk Vadeli Ateşleme taraması."""
     global _INFLIGHT_TASK
     now = time.time()
     cached_payload = _SCAN_CACHE.get("payload")
     age = now - float(_SCAN_CACHE.get("at") or 0.0)
-    if cached_payload is not None:
+    if cached_payload is not None and not force_bg:
         if not force and age < SCAN_CACHE_TTL_SEC:
             return cached_payload
         if force and age < FORCE_MIN_AGE_SEC:
@@ -352,3 +384,36 @@ async def scan_futures_ignition(force: bool = False, extra_symbols: list[str] | 
     if _INFLIGHT_TASK is None or _INFLIGHT_TASK.done():
         _INFLIGHT_TASK = asyncio.create_task(_run_scan(extra_symbols=extra_symbols))
     return await _INFLIGHT_TASK
+
+
+async def run_background_loop() -> None:
+    """Arka planda düzenli 5dk Vadeli Ateşleme taraması yürütür."""
+    global _BACKGROUND_RUNNING
+    await asyncio.sleep(15)
+    _BACKGROUND_RUNNING = True
+    while True:
+        try:
+            extra: list[str] = []
+            try:
+                from app.routers import monitoring as _mon
+
+                for bucket in (
+                    _mon._monitoring_state.get("pulse") or [],
+                    _mon._monitoring_state.get("warm") or [],
+                    _mon._monitoring_state.get("last_candidates") or [],
+                ):
+                    for row in bucket:
+                        if isinstance(row, dict) and row.get("symbol"):
+                            extra.append(str(row["symbol"]))
+            except Exception:
+                pass
+            await scan_futures_ignition(force=True, extra_symbols=extra, force_bg=True)
+            try:
+                from app import metrics
+
+                metrics.beat("futures_ignition_loop")
+            except Exception:
+                pass
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("futures_ignition_loop hata: %s", exc)
+        await asyncio.sleep(BACKGROUND_INTERVAL_SEC)

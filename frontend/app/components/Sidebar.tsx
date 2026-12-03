@@ -19,6 +19,7 @@ const MENU_ITEMS = [
     { href: "/profile", label: "Profil", icon: "👤", desc: "Hesap ve şifre" },
     { href: "/portfolio", label: "Sanal Portföy", icon: "💼", desc: "Canlı sanal portföy ve otonom işlemler" },
     { href: "/monitoring", label: "Radar", icon: "📡", desc: "Otonom izleme ve hız avcısı" },
+    { href: "/futures-ignition", label: "Vadeli Ateşleme", icon: "🔥", desc: "5dk vadeli alıcı gücü ve global alım sıçrama radarı" },
     { href: "/monitor", label: "Monitor", icon: "◉", desc: "Büyük Hareket erken izleme ve paper sinyalleri", adminOnly: true },
     { href: "/charts", label: "Grafik", icon: "📈", desc: "Mum grafikleri" },
     { href: "/technical-charts", label: "Teknik Grafik", icon: "🖥️", desc: "4'lü çoklu TradingView ekranı", adminOnly: true },

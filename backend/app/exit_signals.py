@@ -190,7 +190,7 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
         floor_pct = 1.2
     thr_pct = max(0.5 * float(s.atr_pct or 0.0), floor_pct)
     if s.upper_wick_ratio is not None and s.upper_wick_ratio >= 0.55 and dd_pct >= thr_pct * 0.7:
-        broken.append(f"upper_wick={s.upper_wick_ratio:.2f}")
+        broken.append(f"üstten satış fitili (%{s.upper_wick_ratio * 100:.0f})")
     strong = dd_pct >= thr_pct * 1.5
     confirmed = dd_pct >= thr_pct and len(broken) >= need
     detail = ", ".join(broken) if broken else "sürücü sağlam"
@@ -232,14 +232,14 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
             if fut_exhaust or glob_exhaust:
                 ex_parts = []
                 if fut_exhaust:
-                    ex_parts.append(f"BSR={s.futures_bsr:.2f}<0.80")
+                    ex_parts.append(f"Vadeli Alıcı {s.futures_bsr:.2f}× (<0.80)")
                 if glob_exhaust:
-                    ex_parts.append(f"global_tbr={s.global_tbr:.2f}<0.38")
+                    ex_parts.append(f"Global Alım %{s.global_tbr * 100:.0f} (<%38)")
                 return {
                     "decision": "CIK",
                     "score": max(len(broken), 1),
                     "need": need,
-                    "reason": f"vadeli/global tükenişi ({', '.join(ex_parts)} · dd %{dd_pct:.2f})",
+                    "reason": f"Global/Vadeli alıcı bitti ({', '.join(ex_parts)} · geri çekilme %{dd_pct:.2f}) — kâr koruma çıkışı",
                     "drivers": broken,
                     "dd_pct": dd_pct,
                     "thr_pct": thr_pct,
@@ -253,12 +253,16 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
     if not drivers:
         if dd_pct >= thr_pct:
             if global_strong and not strong:
-                g_note = f"global_tbr={s.global_tbr:.2f}" if s.global_tbr is not None else f"BSR={s.futures_bsr:.2f}"
+                g_note = (
+                    f"Global Alım %{s.global_tbr * 100:.0f}"
+                    if s.global_tbr is not None
+                    else f"Vadeli Alıcı {s.futures_bsr:.2f}×"
+                )
                 return {
                     "decision": "TUT",
                     "score": 0,
                     "need": 0,
-                    "reason": f"TR geri çekilme %{dd_pct:.2f} ama Global/Vadeli alıcı güçlü ({g_note})",
+                    "reason": f"TR geri çekildi (%{dd_pct:.2f}) ama {g_note} güçlü — erken çıkış engellendi",
                     "drivers": [],
                     "dd_pct": dd_pct,
                     "thr_pct": thr_pct,
@@ -284,12 +288,16 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
 
     if confirmed:
         if global_strong and not strong:
-            g_note = f"global_tbr={s.global_tbr:.2f}" if s.global_tbr is not None else f"BSR={s.futures_bsr:.2f}"
+            g_note = (
+                f"Global Alım %{s.global_tbr * 100:.0f}"
+                if s.global_tbr is not None
+                else f"Vadeli Alıcı {s.futures_bsr:.2f}×"
+            )
             return {
                 "decision": "TUT",
                 "score": len(broken),
                 "need": need,
-                "reason": f"TR geri çekilme %{dd_pct:.2f} ama Global/Vadeli alıcı güçlü ({g_note})",
+                "reason": f"TR geri çekildi (%{dd_pct:.2f}) ama {g_note} güçlü — erken çıkış engellendi",
                 "drivers": broken,
                 "dd_pct": dd_pct,
                 "thr_pct": thr_pct,

@@ -190,7 +190,7 @@ def test_global_alici_gucluyken_tr_geri_cekilmesini_frenler():
         ACETRY,
     )
     assert r["decision"] == "TUT"
-    assert "Global/Vadeli" in r["reason"]
+    assert "erken çıkış engellendi" in r["reason"]
 
 
 def test_vadeli_tukenisi_kardayken_cikis_verir():
@@ -200,7 +200,7 @@ def test_vadeli_tukenisi_kardayken_cikis_verir():
         ACETRY,
     )
     assert r["decision"] == "CIK"
-    assert "tükeniş" in r["reason"]
+    assert "alıcı bitti" in r["reason"]
 
 
 def test_basabas_kar_korumasi_c2_runner():
@@ -220,4 +220,4 @@ def test_ust_fitil_reddi_ek_surucu_olur():
         ACETRY,
     )
     assert r["decision"] == "CIK"
-    assert "upper_wick" in r["reason"]
+    assert "üstten satış fitili" in r["reason"]
