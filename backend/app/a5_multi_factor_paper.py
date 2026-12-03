@@ -680,7 +680,11 @@ async def run(market) -> None:
                     else:
                         continue
                     upd = step_position_exit(pos, b_hi, b_lo, b_cl, atr_v, vel_v, acc_v, wick_v, now_ts, is_new_bar)
-                    await database._run_db(_apply_position_update_sync, sym, int(pos["signal_bar_ts"]), upd)
+                    await database._run_db(
+                        lambda conn, _s=sym, _ts=int(pos["signal_bar_ts"]), _u=upd: _apply_position_update_sync(
+                            conn, _s, _ts, _u
+                        )
+                    )
 
             # 2) Yeni kapanmış 1h bar varsa A5 sinyallerini tara
             btc_raw = await fetch_klines("BTCTRY", "1h", limit=36)
@@ -692,10 +696,14 @@ async def run(market) -> None:
                 if valid_syms:
                     syms = [s for s in syms if s in valid_syms]
                 bars_by_sym = await _fetch_1h_bars(syms, limit=36)
-                fut_ctx = await database._run_db(_load_recent_fut_ctx_sync, list(bars_by_sym.keys()))
+                fut_ctx = await database._run_db(
+                    lambda conn, _syms=list(bars_by_sym.keys()): _load_recent_fut_ctx_sync(conn, _syms)
+                )
                 sigs = evaluate_a5_signals(bars_by_sym, btc_bars, fut_ctx=fut_ctx)
                 if sigs:
-                    opened = await database._run_db(_record_signals_sync, sigs, now_ts)
+                    opened = await database._run_db(
+                        lambda conn, _sigs=sigs, _now=now_ts: _record_signals_sync(conn, _sigs, _now)
+                    )
                     logger.info("A5 1h tarama (bar=%s): %d sinyal, %d açıldı", last_eval_bar_ts, len(sigs), opened)
         except asyncio.CancelledError:
             raise

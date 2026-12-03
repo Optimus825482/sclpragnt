@@ -448,6 +448,10 @@ export default function EmbeddingsPage() {
           >
             {starting || data?.backfill?.status === "running"
               ? "KUYRUĞA ALINIYOR..."
+              : scope === "trades_only"
+              ? `YAPILMAMIŞLARI BAŞLAT (İşlemler: ${Math.max(0, (data?.counts?.trades_total ?? 0) - (data?.counts?.trades_embedded ?? 0))})`
+              : scope === "signals_30d"
+              ? "YAPILMAMIŞLARI BAŞLAT (Son 30g)"
               : `YAPILMAMIŞLARI BAŞLAT (${progress.total_missing})`}
           </button>
           {(jobs.active > 0 || data?.backfill?.status === "running") && (

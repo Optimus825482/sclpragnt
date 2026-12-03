@@ -829,7 +829,11 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
                     else (
                         "Embedding kuyruğu hazır; worker kayıtları işliyor"
                         if queued > 0
-                        else "Kuyruğa eklenecek yeni kayıt bulunamadı"
+                        else (
+                            "Seçili kapsamda (Sadece İşlemler) yapılmamış kayıt kalmadı. Sinyaller için kapsamı 'İşlemler + Son 30 Gün Sinyalleri' veya 'Tümü' yapın."
+                            if scope == "trades_only"
+                            else "Seçili kapsamda kuyruğa eklenecek yeni kayıt bulunamadı"
+                        )
                     ),
                 }
             )

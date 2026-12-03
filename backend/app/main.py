@@ -5795,7 +5795,7 @@ async def _exit_signal_followup() -> None:
 
     def sel(conn):
         return conn.execute(
-            """select id, symbol, price, decision, extract(epoch from ts)::bigint
+            """select id, symbol, price, decision, extract(epoch from ts)::bigint as ts_epoch
                from exit_signal_log
                where followup_price is null and decision <> 'TUT'
                  and ts < now() - make_interval(mins => %s)
@@ -5807,7 +5807,8 @@ async def _exit_signal_followup() -> None:
         rows = await database._run_db(sel)
     except Exception:
         return
-    for row_id, symbol, price, decision, ts in rows:
+    for row in rows:
+        row_id, symbol, price, decision, ts = row[0], row[1], row[2], row[3], row[4]
         target_min = int(ts) // 60 + minutes
 
         def px(conn, sym=symbol, m=target_min):

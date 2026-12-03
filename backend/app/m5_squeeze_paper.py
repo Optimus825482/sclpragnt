@@ -120,10 +120,12 @@ def ensure_schema(conn=None) -> None:
             )
             """
         )
-        try:
-            conn.execute("ALTER TABLE m5_squeeze_paper ADD COLUMN portfolio_synced INTEGER DEFAULT 0")
-        except Exception:
-            pass
+        if conn.__class__.__module__.startswith("sqlite3"):
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(m5_squeeze_paper)").fetchall()}
+            if "portfolio_synced" not in cols:
+                conn.execute("ALTER TABLE m5_squeeze_paper ADD COLUMN portfolio_synced INTEGER DEFAULT 0")
+        else:
+            conn.execute("ALTER TABLE m5_squeeze_paper ADD COLUMN IF NOT EXISTS portfolio_synced INTEGER DEFAULT 0")
         conn.execute("CREATE INDEX IF NOT EXISTS m5_sq_status_ts_idx ON m5_squeeze_paper (status, signal_bar_ts DESC)")
         conn.commit()
     finally:
