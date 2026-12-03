@@ -12,9 +12,13 @@ import pytest
 from app import exit_signals as E
 
 ACETRY = {"drivers": [{"name": "depth_imbalance", "threshold": -0.1}]}
-CHIP = {"drivers": [{"name": "cvd", "threshold": -10000},
-                    {"name": "buy_ratio", "threshold": 0.45},
-                    {"name": "big_net", "threshold": -20000}]}
+CHIP = {
+    "drivers": [
+        {"name": "cvd", "threshold": -10000},
+        {"name": "buy_ratio", "threshold": 0.45},
+        {"name": "big_net", "threshold": -20000},
+    ]
+}
 PRICE_ONLY = {"drivers": []}
 
 
@@ -52,23 +56,20 @@ def test_geri_cekilme_var_surucu_saglam_tut():
 
 
 def test_chip_uc_surucuden_ikisi_yeterli():
-    r = E.decide(snap(price=1.50, peak_price=1.53, atr_pct=1.0,
-                      cvd=-20000, buy_ratio=0.60, big_net=-50000), CHIP)
+    r = E.decide(snap(price=1.50, peak_price=1.53, atr_pct=1.0, cvd=-20000, buy_ratio=0.60, big_net=-50000), CHIP)
     assert r["decision"] == "CIK"
     assert r["need"] == 2
 
 
 def test_chip_tek_surucu_gucle_tetikler():
     """Güçlü geri çekilme (>= 1,5×eşik) + en az 1 sürücü bozuk → CIK."""
-    r = E.decide(snap(price=1.50, peak_price=1.53, atr_pct=1.0,
-                      cvd=-20000, buy_ratio=0.60, big_net=+5000), CHIP)
+    r = E.decide(snap(price=1.50, peak_price=1.53, atr_pct=1.0, cvd=-20000, buy_ratio=0.60, big_net=+5000), CHIP)
     assert r["decision"] == "CIK"
     assert r["score"] == 1
 
 
 def test_chip_tek_surucu_zayif_geri_cekilme_tut():
-    r = E.decide(snap(price=1.51, peak_price=1.52, atr_pct=1.0,
-                      cvd=-20000, buy_ratio=0.60, big_net=+5000), CHIP)
+    r = E.decide(snap(price=1.51, peak_price=1.52, atr_pct=1.0, cvd=-20000, buy_ratio=0.60, big_net=+5000), CHIP)
     assert r["decision"] == "TUT"
 
 
@@ -98,8 +99,8 @@ def test_kuyruk_penceresi():
 
 
 def test_isabet_olcumu():
-    assert E.score_outcome("CIK", 4.70, 4.60) == "dogru"       # satıştan sonra düştü
-    assert E.score_outcome("CIK", 4.70, 4.85) == "erken"       # erken çıktık
+    assert E.score_outcome("CIK", 4.70, 4.60) == "dogru"  # satıştan sonra düştü
+    assert E.score_outcome("CIK", 4.70, 4.85) == "erken"  # erken çıktık
     assert E.score_outcome("CIK", 4.70, 4.705) == "notr"
     assert E.score_outcome("TUT", 4.70, 4.75) == "tut_dogru"
     assert E.score_outcome("TUT", 4.70, 4.60) == "tut_gec"
@@ -147,7 +148,7 @@ def test_sert_esik_altinda_surucu_kurali_gecerli():
 
     prof = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10}]}
     snap = Snapshot(price=53.76, peak_price=54.30, atr_pct=0.5, depth_imbalance=0.29)
-    assert decide(snap, prof)["decision"] == "TUT"      # -%1,0, sürücü sağlam
+    assert decide(snap, prof)["decision"] == "TUT"  # -%1,0, sürücü sağlam
 
 
 def test_eski_esik_0_8_artik_tetiklemez():
@@ -165,19 +166,58 @@ def test_sembolun_olculmus_esigi_acik_parametreyi_EZMEZ():
 
     Artık açık parametre TABAN'dır; sembolün ölçümü daha yüksekse o kullanılır.
     """
-    kenarsiz = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10}],
-                "min_retreat_pct": 0.8,
-                "behavior": {"exit_edge": False, "best_retreat_pct": 0.8}}
-    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=-0.30),
-                 kenarsiz, min_retreat_pct=1.2)
-    assert r["decision"] == "TUT"          # 2.5 tabanı uygulanır
+    kenarsiz = {
+        "drivers": [{"name": "depth_imbalance", "threshold": -0.10}],
+        "min_retreat_pct": 0.8,
+        "behavior": {"exit_edge": False, "best_retreat_pct": 0.8},
+    }
+    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=-0.30), kenarsiz, min_retreat_pct=1.2)
+    assert r["decision"] == "TUT"  # 2.5 tabanı uygulanır
     assert "2.5" in r["reason"] or "eşik" in r["reason"]
 
 
 def test_taban_ile_olculen_esik_birlikte():
     """Ölçülen eşik tabandan BÜYÜKSE o kullanılır (ör. 3.0)."""
-    profil = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10}],
-              "min_retreat_pct": 3.0, "behavior": {}}
-    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=-0.90),
-                 profil, min_retreat_pct=1.2)
+    profil = {"drivers": [{"name": "depth_imbalance", "threshold": -0.10}], "min_retreat_pct": 3.0, "behavior": {}}
+    r = E.decide(snap(price=4.70, peak_price=4.75, depth_imbalance=-0.90), profil, min_retreat_pct=1.2)
     assert r["decision"] == "TUT"
+
+
+def test_global_alici_gucluyken_tr_geri_cekilmesini_frenler():
+    """TR'de lokal kâr satışı varken Global Spot TBR >= 0.60 ise sahte CIK yerine TUT dönmeli."""
+    r = E.decide(
+        snap(price=4.67, peak_price=4.75, depth_imbalance=-0.30, global_tbr=0.72),
+        ACETRY,
+    )
+    assert r["decision"] == "TUT"
+    assert "Global/Vadeli" in r["reason"]
+
+
+def test_vadeli_tukenisi_kardayken_cikis_verir():
+    """Tepe +%1.5+ kâr sonrası dd >= %0.8 iken futures_bsr < 0.80 olursa erken CIK vermeli."""
+    r = E.decide(
+        snap(price=5.10, entry_price=4.80, peak_price=5.15, depth_imbalance=0.20, futures_bsr=0.65),
+        ACETRY,
+    )
+    assert r["decision"] == "CIK"
+    assert "tükeniş" in r["reason"]
+
+
+def test_basabas_kar_korumasi_c2_runner():
+    """Tepe +%1.5+ kâr gördükten sonra fiyat maliyete dönerse başabaş koruması CIK vermeli."""
+    r = E.decide(
+        snap(price=5.005, entry_price=5.00, peak_price=5.10, depth_imbalance=0.30),
+        ACETRY,
+    )
+    assert r["decision"] == "CIK"
+    assert "başabaş" in r["reason"]
+
+
+def test_ust_fitil_reddi_ek_surucu_olur():
+    """Çift tepe uzun üst fitil reddi (upper_wick_ratio >= 0.55) geri çekilmede sürücü olarak sayılır."""
+    r = E.decide(
+        snap(price=4.67, peak_price=4.75, depth_imbalance=0.20, upper_wick_ratio=0.68),
+        ACETRY,
+    )
+    assert r["decision"] == "CIK"
+    assert "upper_wick" in r["reason"]

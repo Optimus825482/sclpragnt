@@ -5651,14 +5651,61 @@ def exit_position_fields(poz: dict) -> tuple[str, float, float, float | None]:
 _EXIT_SIGNAL_DRV_CACHE: dict[str, tuple[float, dict]] = {}
 
 
+_EXIT_SIGNAL_GLOBAL_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def _fetch_global_futures_exit_sync(usdt_sym: str) -> dict:
+    """Global Spot 1m TBR (son 3 bar) + Futures 5m BSR (3 sn zaman aşımı, hata durumunda boş)."""
+    import json as _json
+    import urllib.request as _req
+
+    res: dict[str, float | None] = {"global_tbr": None, "futures_bsr": None}
+    try:
+        r1 = _req.Request(
+            f"https://api.binance.com/api/v3/klines?symbol={usdt_sym}&interval=1m&limit=3",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with _req.urlopen(r1, timeout=3) as resp:
+            rows = _json.loads(resp.read().decode("utf-8"))
+        if isinstance(rows, list) and rows:
+            qv_sum = sum(float(k[7] or 0) for k in rows if len(k) > 10)
+            tbq_sum = sum(float(k[10] or 0) for k in rows if len(k) > 10)
+            if qv_sum > 0:
+                res["global_tbr"] = tbq_sum / qv_sum
+    except Exception:
+        pass
+    try:
+        r2 = _req.Request(
+            f"https://fapi.binance.com/futures/data/takerlongshortRatio?symbol={usdt_sym}&period=5m&limit=1",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with _req.urlopen(r2, timeout=3) as resp:
+            rows = _json.loads(resp.read().decode("utf-8"))
+        if isinstance(rows, list) and rows:
+            res["futures_bsr"] = float(rows[-1]["buySellRatio"])
+    except Exception:
+        pass
+    return res
+
+
 async def _exit_signal_drivers(symbol: str, price: float) -> dict:
-    """Canlı sürücüler: defter dengesi, CVD, alıcı oranı, ATR(1m), duraklama.
+    """Canlı sürücüler: defter dengesi, CVD, alıcı oranı, ATR(1m), duraklama, üst fitil, global TBR & vadeli BSR.
 
     NOT: `big_net` (büyük işlem ₺ net akışı) canlı akışta yalnız SAYI olarak var
     (`whale_buys/whale_sells`); kalibrasyon eşikleri ₺ cinsinden olduğu için
     birim uyuşmazlığı yaratmamak adına `None` bırakılır ve karara sokulmaz.
     """
-    out = {"depth_imbalance": None, "cvd": None, "buy_ratio": None, "big_net": None, "atr_pct": 0.0, "stall": False}
+    out = {
+        "depth_imbalance": None,
+        "cvd": None,
+        "buy_ratio": None,
+        "big_net": None,
+        "atr_pct": 0.0,
+        "stall": False,
+        "upper_wick_ratio": None,
+        "global_tbr": None,
+        "futures_bsr": None,
+    }
     try:
         st = market.liquidity_status(symbol, 0, allow_warmup=True, ignore_ws_freshness=True)
         if isinstance(st, dict) and st.get("data_ready"):
@@ -5673,6 +5720,7 @@ async def _exit_signal_drivers(symbol: str, price: float) -> dict:
         logger.debug("exit_signal %s: likidite okunamadı (%s)", symbol, exc)
     try:
         kline = market.get_ut_kline(symbol, "1m")
+        opens = list((kline or {}).get("opens") or [])
         highs = list((kline or {}).get("highs") or [])
         lows = list((kline or {}).get("lows") or [])
         closes = list((kline or {}).get("closes") or [])
@@ -5685,8 +5733,29 @@ async def _exit_signal_drivers(symbol: str, price: float) -> dict:
             if price > 0:
                 out["atr_pct"] = atr_abs / price * 100.0
             out["stall"] = max(highs[-5:]) < max(highs[-15:-5])
+        if len(opens) >= 2 and len(opens) == len(highs) == len(lows) == len(closes):
+            wick_ratios = []
+            for j in (-2, -1):
+                rng = highs[j] - lows[j]
+                if rng > 0:
+                    wick_ratios.append((highs[j] - max(opens[j], closes[j])) / rng)
+            if wick_ratios:
+                out["upper_wick_ratio"] = max(wick_ratios)
     except Exception:
         pass
+    if symbol.endswith("TRY") and len(symbol) > 3 and symbol != "USDTTRY":
+        usdt_sym = f"{symbol[:-3]}USDT"
+        cached_g = _EXIT_SIGNAL_GLOBAL_CACHE.get(usdt_sym)
+        if cached_g and (time.time() - cached_g[0]) < 30.0:
+            g_data = cached_g[1]
+        else:
+            try:
+                g_data = await asyncio.to_thread(_fetch_global_futures_exit_sync, usdt_sym)
+                _EXIT_SIGNAL_GLOBAL_CACHE[usdt_sym] = (time.time(), g_data)
+            except Exception:
+                g_data = {}
+        out["global_tbr"] = g_data.get("global_tbr")
+        out["futures_bsr"] = g_data.get("futures_bsr")
     # Son geçerli değerlerle doldur (boş alanlar karara sokulmaz → skor 0 kalırdı).
     ttl = float(getattr(config, "EXIT_SIGNAL_DRIVERS_TTL_SEC", 90.0))
     onceki = _EXIT_SIGNAL_DRV_CACHE.get(symbol)
@@ -5989,6 +6058,9 @@ async def exit_signal_loop():
                         buy_ratio=drivers.get("buy_ratio"),
                         big_net=drivers.get("big_net"),
                         stall=bool(drivers.get("stall")),
+                        global_tbr=drivers.get("global_tbr"),
+                        futures_bsr=drivers.get("futures_bsr"),
+                        upper_wick_ratio=drivers.get("upper_wick_ratio"),
                     )
                     res = exit_signals.decide(
                         snap, profile, min_retreat_pct=float(getattr(config, "EXIT_SIGNAL_MIN_RETREAT_PCT", 0.8))

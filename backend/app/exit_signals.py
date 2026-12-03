@@ -108,6 +108,9 @@ class Snapshot:
     buy_ratio: float | None = None
     big_net: float | None = None
     stall: bool = False
+    global_tbr: float | None = None
+    futures_bsr: float | None = None
+    upper_wick_ratio: float | None = None
 
 
 def _driver_values(s: Snapshot) -> dict[str, float | None]:
@@ -180,6 +183,8 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
     else:
         floor_pct = 1.2
     thr_pct = max(0.5 * float(s.atr_pct or 0.0), floor_pct)
+    if s.upper_wick_ratio is not None and s.upper_wick_ratio >= 0.55 and dd_pct >= thr_pct * 0.7:
+        broken.append(f"upper_wick={s.upper_wick_ratio:.2f}")
     strong = dd_pct >= thr_pct * 1.5
     confirmed = dd_pct >= thr_pct and len(broken) >= need
     detail = ", ".join(broken) if broken else "sürücü sağlam"
@@ -199,8 +204,59 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
             "thr_pct": thr_pct,
         }
 
+    # C2_RUNNER_12PCT başabaş kâr koruması + Global/Vadeli tükenişi
+    peak_ret_pct = ((peak - s.entry_price) / s.entry_price * 100.0) if (s.entry_price and s.entry_price > 0) else 0.0
+    if s.entry_price and s.entry_price > 0 and peak_ret_pct >= 1.5:
+        if s.price <= s.entry_price * 1.0015:
+            return {
+                "decision": "CIK",
+                "score": max(len(broken), 1),
+                "need": need,
+                "reason": (
+                    f"başabaş kâr koruması (tepe +%{peak_ret_pct:.2f} sonrası "
+                    f"maliyet {s.entry_price:.4g} sınırına dönüş)"
+                ),
+                "drivers": broken,
+                "dd_pct": dd_pct,
+                "thr_pct": thr_pct,
+            }
+        if dd_pct >= 0.8:
+            fut_exhaust = s.futures_bsr is not None and s.futures_bsr < 0.80
+            glob_exhaust = s.global_tbr is not None and s.global_tbr < 0.38
+            if fut_exhaust or glob_exhaust:
+                ex_parts = []
+                if fut_exhaust:
+                    ex_parts.append(f"BSR={s.futures_bsr:.2f}<0.80")
+                if glob_exhaust:
+                    ex_parts.append(f"global_tbr={s.global_tbr:.2f}<0.38")
+                return {
+                    "decision": "CIK",
+                    "score": max(len(broken), 1),
+                    "need": need,
+                    "reason": f"vadeli/global tükenişi ({', '.join(ex_parts)} · dd %{dd_pct:.2f})",
+                    "drivers": broken,
+                    "dd_pct": dd_pct,
+                    "thr_pct": thr_pct,
+                }
+
+    # Global/Vadeli alıcılar güçlüyse ve düşüş sert eşikte değilse TR'deki lokal kâr satışında erken çıkışı frenle
+    global_strong = (s.global_tbr is not None and s.global_tbr >= 0.60) or (
+        s.futures_bsr is not None and s.futures_bsr >= 1.20
+    )
+
     if not drivers:
         if dd_pct >= thr_pct:
+            if global_strong and not strong:
+                g_note = f"global_tbr={s.global_tbr:.2f}" if s.global_tbr is not None else f"BSR={s.futures_bsr:.2f}"
+                return {
+                    "decision": "TUT",
+                    "score": 0,
+                    "need": 0,
+                    "reason": f"TR geri çekilme %{dd_pct:.2f} ama Global/Vadeli alıcı güçlü ({g_note})",
+                    "drivers": [],
+                    "dd_pct": dd_pct,
+                    "thr_pct": thr_pct,
+                }
             return {
                 "decision": "CIK",
                 "score": 0,
@@ -221,6 +277,17 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
         }
 
     if confirmed:
+        if global_strong and not strong:
+            g_note = f"global_tbr={s.global_tbr:.2f}" if s.global_tbr is not None else f"BSR={s.futures_bsr:.2f}"
+            return {
+                "decision": "TUT",
+                "score": len(broken),
+                "need": need,
+                "reason": f"TR geri çekilme %{dd_pct:.2f} ama Global/Vadeli alıcı güçlü ({g_note})",
+                "drivers": broken,
+                "dd_pct": dd_pct,
+                "thr_pct": thr_pct,
+            }
         return {
             "decision": "CIK",
             "score": len(broken),
