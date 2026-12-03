@@ -5,11 +5,13 @@ from .memory_service import build_document, upsert_document, save_embedding, lin
 
 
 class EmbeddingWorker:
-    def __init__(self, max_queue=500, poll_interval=2.0, batch_size=64):
+    def __init__(self, max_queue=1000, poll_interval=2.0, batch_size=128, concurrency=1):
         self.queue = asyncio.Queue(maxsize=max_queue)
         self.poll_interval = max(0.01, float(poll_interval))
         self.batch_size = max(1, int(batch_size))
+        self.concurrency = max(1, int(concurrency))
         self.task = None
+        self.tasks = []
         self.pool = None
         self.embedder = None
         self.batch_embedder = None
@@ -20,10 +22,13 @@ class EmbeddingWorker:
         self._start_lock = asyncio.Lock()
         self.stats = {"queued": 0, "processed": 0, "failed": 0, "last_error": None, "last_processed_at": None}
 
-    async def start(self, pool, embedder, batch_embedder=None):
+    async def start(self, pool, embedder, batch_embedder=None, concurrency=None):
         self.pool, self.embedder, self.batch_embedder = pool, embedder, batch_embedder
+        if concurrency is not None:
+            self.concurrency = max(1, int(concurrency))
         async with self._start_lock:
-            if not self.task or self.task.done():
+            self.tasks = [t for t in self.tasks if t and not t.done()]
+            if not self.tasks:
                 await self._recover_interrupted_jobs()
                 try:
                     await self._fill_from_persistence()
@@ -35,13 +40,21 @@ class EmbeddingWorker:
                     logging.getLogger("scalper.embedding").warning(
                         "Başlangıç fill_from_persistence hatası (daha sonra tekrarlacak): %s", exc, exc_info=True
                     )
-                self.task = asyncio.create_task(self._run(), name="embedding-worker")
+                self.tasks = [
+                    asyncio.create_task(self._run(), name=f"embedding-worker-{i}") for i in range(self.concurrency)
+                ]
+                self.task = self.tasks[0]
 
     async def stop(self):
-        if self.task:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
-            self.task = None
+        all_tasks = [t for t in self.tasks if t]
+        if self.task and self.task not in all_tasks:
+            all_tasks.append(self.task)
+        for t in all_tasks:
+            t.cancel()
+        if all_tasks:
+            await asyncio.gather(*all_tasks, return_exceptions=True)
+        self.tasks = []
+        self.task = None
 
     async def enqueue_persistent(self, document):
         """Persist first, then wake the in-process worker; jobs survive deploys."""
@@ -228,6 +241,24 @@ class EmbeddingWorker:
             if job_id is not None:
                 await self._mark_failed(job_id, exc)
 
+    async def _persist_embedding_batch(self, batch, res, vectors):
+        async with self.pool.acquire() as conn, conn.transaction():
+            model_id = res.get("model_id")
+            dims = res.get("dimensions")
+            completed_ids = []
+            for (job_id, doc, _), vec in zip(batch, vectors):
+                doc_id = await upsert_document(conn, doc, model_id)
+                await save_embedding(conn, doc_id, int(model_id or 0), vec, int(dims or len(vec)))
+                await link_contradictions(conn, doc_id, doc)
+                if job_id is not None:
+                    completed_ids.append(int(job_id))
+            if completed_ids:
+                await conn.execute(
+                    """UPDATE embedding_jobs SET status='completed', completed_at=now(), locked_at=NULL
+                       WHERE id = ANY($1::bigint[])""",
+                    completed_ids,
+                )
+
     async def _process_batch(self, batch):
         batch_model_id = batch[0][2]
         texts = [doc["content"] for _, doc, _ in batch]
@@ -242,17 +273,20 @@ class EmbeddingWorker:
                 vectors = res.get("vectors")
                 if not isinstance(vectors, list) or len(vectors) != len(batch):
                     raise RuntimeError("batch embedding vector sayısı uyumsuz")
-                for (job_id, doc, _), vec in zip(batch, vectors):
-                    vector_result = {
-                        "status": "ok",
-                        "model": res.get("model"),
-                        "model_id": res.get("model_id"),
-                        "dimensions": res.get("dimensions") or len(vec),
-                        "vector": vec,
-                    }
-                    await self._persist_embedding(doc, vector_result)
-                    if job_id is not None:
-                        await self._mark_completed(job_id)
+                if self.pool is not None:
+                    await self._persist_embedding_batch(batch, res, vectors)
+                else:
+                    for (job_id, doc, _), vec in zip(batch, vectors):
+                        vector_result = {
+                            "status": "ok",
+                            "model": res.get("model"),
+                            "model_id": res.get("model_id"),
+                            "dimensions": res.get("dimensions") or len(vec),
+                            "vector": vec,
+                        }
+                        await self._persist_embedding(doc, vector_result)
+                        if job_id is not None:
+                            await self._mark_completed(job_id)
                 self.stats["processed"] += len(batch)
                 self.stats["last_processed_at"] = time.time()
                 return
@@ -306,7 +340,8 @@ class EmbeddingWorker:
             **self.stats,
             "pending": self.queue.qsize(),
             "batch_size": self.batch_size,
-            "running": bool(self.task and not self.task.done()),
+            "concurrency": self.concurrency,
+            "running": any(t and not t.done() for t in self.tasks) or bool(self.task and not self.task.done()),
         }
 
 

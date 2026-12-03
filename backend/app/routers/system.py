@@ -482,6 +482,13 @@ async def memory_embeddings_overview(
     items_total = 0
     db_error = None
 
+    compat_ids = None
+    if selected_model_id is not None:
+        try:
+            compat_ids = await database.get_compatible_embedding_model_ids(int(selected_model_id))
+        except Exception:
+            compat_ids = [int(selected_model_id)]
+
     try:
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute("SET LOCAL max_parallel_workers_per_gather = 0")
@@ -495,9 +502,9 @@ async def memory_embeddings_overview(
                          WHERE md.source_type IN ('trade_historical', 'trade_exit')
                            AND md.source_id = t.id::text
                            AND md.embedding_status = 'ready'
-                           AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                           AND ($1::bigint[] IS NULL OR md.embedding_model_id = ANY($1::bigint[]))
                        )""",
-                    selected_model_id,
+                    compat_ids,
                 )
                 or 0
             )
@@ -509,9 +516,9 @@ async def memory_embeddings_overview(
                          WHERE md.source_type = 'signal'
                            AND md.source_id = s.id::text
                            AND md.embedding_status = 'ready'
-                           AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                           AND ($1::bigint[] IS NULL OR md.embedding_model_id = ANY($1::bigint[]))
                        )""",
-                    selected_model_id,
+                    compat_ids,
                 )
                 or 0
             )
@@ -596,7 +603,7 @@ async def memory_embeddings_overview(
                               WHERE md.source_type IN ('trade_historical', 'trade_exit')
                                 AND md.source_id = t.id::text
                                 AND md.embedding_status = 'ready'
-                                AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                                AND ($1::bigint[] IS NULL OR md.embedding_model_id = ANY($1::bigint[]))
                             )"""
                     )
                 if source in ("all", "signal"):
@@ -611,16 +618,14 @@ async def memory_embeddings_overview(
                               WHERE md.source_type = 'signal'
                                 AND md.source_id = s.id::text
                                 AND md.embedding_status = 'ready'
-                                AND ($1::bigint IS NULL OR md.embedding_model_id = $1)
+                                AND ($1::bigint[] IS NULL OR md.embedding_model_id = ANY($1::bigint[]))
                             )"""
                     )
                 union_sql = " UNION ALL ".join(parts)
-                items_total = int(
-                    await conn.fetchval(f"SELECT COUNT(*) FROM ({union_sql}) sub", selected_model_id) or 0
-                )
+                items_total = int(await conn.fetchval(f"SELECT COUNT(*) FROM ({union_sql}) sub", compat_ids) or 0)
                 rows = await conn.fetch(
                     f"SELECT * FROM ({union_sql}) sub ORDER BY ts DESC LIMIT $2 OFFSET $3",
-                    selected_model_id,
+                    compat_ids,
                     limit,
                     offset,
                 )
@@ -718,6 +723,10 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
     async def enqueue_existing():
         try:
             queued = 0
+            try:
+                compat_ids = await database.get_compatible_embedding_model_ids(resolved_model_id)
+            except Exception:
+                compat_ids = [resolved_model_id]
             async with _main_pg_pool().acquire() as conn, conn.transaction():
                 await conn.execute("SET LOCAL max_parallel_workers_per_gather = 0")
                 if only_missing:
@@ -730,7 +739,7 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
                                  WHERE md.source_type IN ('trade_historical', 'trade_exit')
                                    AND md.source_id = t.id::text
                                    AND md.embedding_status = 'ready'
-                                   AND md.embedding_model_id = $1
+                                   AND md.embedding_model_id = ANY($1::bigint[])
                                )
                                AND NOT EXISTS (
                                  SELECT 1 FROM embedding_jobs j
@@ -739,7 +748,7 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
                                    AND j.document->>'source_id' = t.id::text
                                )
                                ORDER BY t.id""",
-                            resolved_model_id,
+                            compat_ids,
                         )
                     ]
                     if scope == "trades_only":
@@ -759,7 +768,7 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
                                      WHERE md.source_type = 'signal'
                                        AND md.source_id = s.id::text
                                        AND md.embedding_status = 'ready'
-                                       AND md.embedding_model_id = $1
+                                       AND md.embedding_model_id = ANY($1::bigint[])
                                    )
                                    AND NOT EXISTS (
                                      SELECT 1 FROM embedding_jobs j
@@ -769,7 +778,7 @@ async def memory_backfill(payload: dict | None = Body(default=None), request: Re
                                    )
                                    {window_clause}
                                    ORDER BY s.id""",
-                                resolved_model_id,
+                                compat_ids,
                             )
                         ]
                 else:
@@ -865,6 +874,18 @@ async def reset_embedding_usage(payload: dict | None = Body(default=None), reque
     req_model_id = int(req_model_id) if req_model_id not in (None, "") else None
     usage = await database.reset_embedding_token_usage(req_model_id)
     return {"ok": True, "usage": usage}
+
+
+@router.post("/api/memory/embeddings/usage/import-csv")
+async def import_embedding_usage_csv(payload: dict | None = Body(default=None), request: Request = None):
+    from app.api_common import require_admin as _require_admin
+
+    _require_admin(request)
+    csv_text = str((payload or {}).get("csv_text") or "")
+    if not csv_text.strip():
+        raise HTTPException(status_code=400, detail="csv_text gerekli")
+    res = await database.import_embedding_token_usage_csv(csv_text)
+    return {"ok": True, **res}
 
 
 @router.post("/api/memory/embeddings/clear-queue")
@@ -1067,6 +1088,7 @@ async def memory_retrieve(payload: dict = None, request: Request = None):
             strategy=body.get("strategy"),
             timeframe=body.get("timeframe"),
             model_id=embedded.get("model_id"),
+            model_ids=embedded.get("compatible_model_ids"),
             query_text=text,
         )
         await conn.execute(

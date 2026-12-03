@@ -184,3 +184,90 @@ export function subscribeAlertDismiss(onDismiss: (keys: string[]) => void): () =
     }
   };
 }
+
+export const IN_APP_ALERTS_ENABLED_KEY = "scalper_in_app_alerts_enabled_v1";
+export const IN_APP_ALERTS_EVENT = "scalper-in-app-alerts-pref";
+
+export function isInAppAlertsEnabled(storage: StorageLike | null = defaultStorage()): boolean {
+  if (!storage) return true;
+  try {
+    const raw = storage.getItem(IN_APP_ALERTS_ENABLED_KEY);
+    if (raw === "0" || raw === "false") return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function setInAppAlertsEnabled(
+  enabled: boolean,
+  storage: StorageLike | null = defaultStorage(),
+): void {
+  if (storage) {
+    try {
+      storage.setItem(IN_APP_ALERTS_ENABLED_KEY, enabled ? "1" : "0");
+    } catch {
+      /* gizli mod veya kota doluysa sessiz geç */
+    }
+  }
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent(IN_APP_ALERTS_EVENT, { detail: { enabled } }));
+    } catch {
+      /* sessiz geç */
+    }
+  }
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const ch = new BroadcastChannel(ALERT_DISMISS_CHANNEL);
+      ch.postMessage({ type: "pref", enabled });
+      ch.close();
+    } catch {
+      /* BroadcastChannel desteklenmiyorsa storage olayı devralır */
+    }
+  }
+}
+
+export function subscribeInAppAlertsEnabled(onChange: (enabled: boolean) => void): () => void {
+  let ch: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      ch = new BroadcastChannel(ALERT_DISMISS_CHANNEL);
+      ch.onmessage = (event: MessageEvent) => {
+        const data = event?.data;
+        if (data?.type === "pref" && typeof data.enabled === "boolean") {
+          onChange(data.enabled);
+        }
+      };
+    } catch {
+      ch = null;
+    }
+  }
+
+  const onCustom = (event: Event) => {
+    const detail = (event as CustomEvent<{ enabled?: boolean }>)?.detail;
+    if (typeof detail?.enabled === "boolean") {
+      onChange(detail.enabled);
+    }
+  };
+
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== IN_APP_ALERTS_ENABLED_KEY) return;
+    onChange(event.newValue !== "0" && event.newValue !== "false");
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener(IN_APP_ALERTS_EVENT, onCustom);
+    window.addEventListener("storage", onStorage);
+  }
+
+  return () => {
+    if (ch) {
+      try { ch.close(); } catch { /* sessiz geç */ }
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener(IN_APP_ALERTS_EVENT, onCustom);
+      window.removeEventListener("storage", onStorage);
+    }
+  };
+}

@@ -4,8 +4,10 @@ import {
   ALERT_DISMISS_TTL_MS,
   buildAlertSyncKeys,
   isAlertDismissed,
+  isInAppAlertsEnabled,
   keysMatch,
   recordAlertDismiss,
+  setInAppAlertsEnabled,
   type StorageLike,
 } from "./alertSync";
 
@@ -80,5 +82,18 @@ describe("recordAlertDismiss & isAlertDismissed", () => {
     const latestNow = base + ALERT_DISMISS_MAX_KEYS + 25;
     expect(isAlertDismissed(["id:radar:0"], latestNow, storage)).toBe(false);
     expect(isAlertDismissed([`id:radar:${ALERT_DISMISS_MAX_KEYS + 24}`], latestNow, storage)).toBe(true);
+  });
+});
+
+describe("in-app alerts preference", () => {
+  it("defaults to true and persists false/true toggles", () => {
+    const storage = createMemoryStorage();
+    expect(isInAppAlertsEnabled(storage)).toBe(true);
+
+    setInAppAlertsEnabled(false, storage);
+    expect(isInAppAlertsEnabled(storage)).toBe(false);
+
+    setInAppAlertsEnabled(true, storage);
+    expect(isInAppAlertsEnabled(storage)).toBe(true);
   });
 });

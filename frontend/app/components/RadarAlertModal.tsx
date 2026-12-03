@@ -10,8 +10,10 @@ import {
   broadcastAlertDismiss,
   buildAlertSyncKeys,
   isAlertDismissed,
+  isInAppAlertsEnabled,
   keysMatch,
   subscribeAlertDismiss,
+  subscribeInAppAlertsEnabled,
 } from "../lib/alertSync";
 import { fmtDateTime, formatPrice } from "../lib/format";
 import { SCORE_LABEL, SCORE_TOOLTIP, hitProbLabel, netTargetText } from "../lib/userUi";
@@ -100,6 +102,7 @@ export default function RadarAlertModal() {
   const dialogRef = useRef<HTMLElement | null>(null);
   const itemRef = useRef<RadarAlertItem | null>(null);
   const kindRef = useRef<AlertKind>("radar");
+  const alertsEnabledRef = useRef(true);
   itemRef.current = item;
   kindRef.current = kind;
 
@@ -136,6 +139,7 @@ export default function RadarAlertModal() {
   }, [showNext]);
 
   const onLiveMessage = useCallback((message: { type: string; data?: unknown }) => {
+    if (!alertsEnabledRef.current) return;
     if (message.type !== "monitoring_alert" && message.type !== "alert"
         && message.type !== "rising_alert" && message.type !== "large_move_alert") return;
     const alertKind: AlertKind =
@@ -192,6 +196,7 @@ export default function RadarAlertModal() {
   // bildirimleri kaçırılırdı. Yeniden bağlanınca son geçmiş REST'ten okunur; kesinti sırasında
   // oluşmuş, bayatlamamış ve daha önce gösterilmemiş olanlar modalda sunulur.
   useLiveReconnect(useCallback(({ since }: { since: number }) => {
+    if (!alertsEnabledRef.current) return;
     void (async () => {
       try {
         const res = await apiRequest(`${API_BASE}/api/monitoring/notifications`, { cache: "no-store" });
@@ -219,6 +224,22 @@ export default function RadarAlertModal() {
       } catch { /* ağ henüz hazır değil: bir sonraki yeniden bağlanmada denenir */ }
     })();
   }, [enqueue]));
+
+  useEffect(() => {
+    const initial = isInAppAlertsEnabled();
+    alertsEnabledRef.current = initial;
+    if (!initial) {
+      setQueue([]);
+      showNext(null);
+    }
+    return subscribeInAppAlertsEnabled((enabled) => {
+      alertsEnabledRef.current = enabled;
+      if (!enabled) {
+        setQueue([]);
+        showNext(null);
+      }
+    });
+  }, [showNext]);
 
   useEffect(() => {
     return subscribeAlertDismiss((dismissedKeys) => {

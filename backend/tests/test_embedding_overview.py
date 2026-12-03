@@ -195,12 +195,19 @@ class EmbeddingOverviewRouterTests(unittest.TestCase):
                     )
                 )
                 stack.enter_context(
+                    mock.patch.object(
+                        database,
+                        "get_compatible_embedding_model_ids",
+                        mock.AsyncMock(return_value=[9]),
+                    )
+                )
+                stack.enter_context(
                     mock.patch.object(system_router.embedding_worker, "enqueue_persistent", fake_enqueue)
                 )
                 stack.enter_context(mock.patch.object(system_router, "_start_background", run_inline))
                 res = await system_router.memory_backfill(payload={"model_id": 9, "only_missing": True}, request=None)
-                await asyncio.sleep(0)
-                await asyncio.sleep(0)
+                for _ in range(5):
+                    await asyncio.sleep(0)
                 return res
 
         res = asyncio.run(scenario())
@@ -433,6 +440,13 @@ class EmbeddingOverviewRouterTests(unittest.TestCase):
                     )
                 )
                 stack.enter_context(
+                    mock.patch.object(
+                        database,
+                        "get_compatible_embedding_model_ids",
+                        mock.AsyncMock(return_value=[9]),
+                    )
+                )
+                stack.enter_context(
                     mock.patch.object(system_router.embedding_worker, "enqueue_persistent", fake_enqueue)
                 )
                 stack.enter_context(mock.patch.object(system_router, "_start_background", run_inline))
@@ -440,8 +454,8 @@ class EmbeddingOverviewRouterTests(unittest.TestCase):
                     payload={"model_id": 9, "only_missing": True, "scope": "trades_only"},
                     request=None,
                 )
-                await asyncio.sleep(0)
-                await asyncio.sleep(0)
+                for _ in range(5):
+                    await asyncio.sleep(0)
                 return res
 
         res = asyncio.run(scenario())
@@ -475,3 +489,98 @@ class EmbeddingOverviewRouterTests(unittest.TestCase):
         q_res, f_res = asyncio.run(scenario())
         assert q_res == {"ok": True, "cleared_ram": 5, "cleared_queue": 120, "cleared_failed": 0}
         assert f_res == {"ok": True, "deleted": 178740}
+
+    def test_import_csv_parses_models_and_reports_unmatched(self):
+        csv_text = (
+            '"date","organization_name","project_id","project_name","api_key_id","api_key_name","event_type","model","text_token_total","pixel_total","files_GiB","num_of_requests"\n'
+            '"2026-11-12","org","p","default","k","A","sync","voyage-3.5",171700,0,,6\n'
+            '"2026-11-12","org","p","default","k","A","sync","voyage-4-lite",172403,0,,36\n'
+            '"2026-11-13","org","p","default","k","A","sync","voyage-4-lite",1000,0,,4\n'
+        )
+        llm_cfg = {
+            "providers": [{"id": 1, "name": "Voyage", "enabled": True}],
+            "models": [{"id": 3, "provider_id": 1, "name": "voyage-4-lite", "model_type": "embedding"}],
+        }
+        stored = {}
+
+        class _FakeSqlConn:
+            def execute(self, sql, params=()):
+                if sql.startswith("SELECT"):
+                    val = stored.get("val")
+                    return mock.Mock(fetchone=lambda: (val,) if val is not None else None)
+                stored["val"] = params[1]
+                return mock.Mock()
+
+            def commit(self):
+                return None
+
+        async def fake_run_db(fn):
+            return fn(_FakeSqlConn())
+
+        async def scenario():
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(database, "get_llm_config", mock.AsyncMock(return_value=llm_cfg)))
+                stack.enter_context(mock.patch.object(database, "_run_db", fake_run_db))
+                return await database.import_embedding_token_usage_csv(csv_text)
+
+        out = asyncio.run(scenario())
+        assert out["rows_parsed"] == 3
+        assert out["matched"]["voyage-4-lite"]["total_tokens"] == 173403
+        assert out["matched"]["voyage-4-lite"]["requests"] == 40
+        assert out["unmatched"]["voyage-3.5"]["total_tokens"] == 171700
+
+    def test_pick_voyage4_quota_model_rotates_when_limit_reached(self):
+        llm_cfg = {
+            "providers": [{"id": 1, "name": "Voyage", "enabled": True}],
+            "models": [
+                {
+                    "id": 3,
+                    "provider_id": 1,
+                    "name": "voyage-4-lite",
+                    "model_type": "embedding",
+                    "dimensions": 2048,
+                    "enabled": True,
+                },
+                {
+                    "id": 4,
+                    "provider_id": 1,
+                    "name": "voyage-4",
+                    "model_type": "embedding",
+                    "dimensions": 2048,
+                    "enabled": True,
+                },
+            ],
+        }
+
+        async def fake_usage(mid):
+            return {"total_tokens": 196_000_000 if int(mid) == 3 else 1000}
+
+        async def scenario():
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(database, "get_llm_config", mock.AsyncMock(return_value=llm_cfg)))
+                stack.enter_context(mock.patch.object(database, "get_embedding_token_usage", fake_usage))
+                return await database.pick_voyage4_quota_model(3)
+
+        picked = asyncio.run(scenario())
+        assert picked == 4
+
+    def test_import_csv_endpoint(self):
+        async def scenario():
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch("app.api_common.require_admin", lambda req: None))
+                stack.enter_context(
+                    mock.patch.object(
+                        database,
+                        "import_embedding_token_usage_csv",
+                        mock.AsyncMock(
+                            return_value={"rows_parsed": 2, "matched": {"voyage-4-lite": {}}, "unmatched": {}}
+                        ),
+                    )
+                )
+                return await system_router.import_embedding_usage_csv(
+                    payload={"csv_text": "model,text_token_total\n"}, request=None
+                )
+
+        out = asyncio.run(scenario())
+        assert out["ok"] is True
+        assert out["rows_parsed"] == 2

@@ -836,8 +836,25 @@ def _is_voyage_provider(base_url: str) -> bool:
     return host == "voyageai.com" or host.endswith(".voyageai.com")
 
 
-async def embedding(text, model_id=None):
+async def _resolve_quota_aware_embedding_cfg(model_id=None):
     cfg = await database.get_embedding_llm_config(model_id)
+    if not cfg:
+        return None
+    m = cfg["model"]
+    if m.get("id") is not None and database.is_voyage4_shared_model(m.get("name")):
+        try:
+            alt_id = await database.pick_voyage4_quota_model(int(m["id"]))
+        except Exception:
+            alt_id = None
+        if alt_id is not None and int(alt_id) != int(m["id"]):
+            alt_cfg = await database.get_embedding_llm_config(int(alt_id))
+            if alt_cfg:
+                return alt_cfg
+    return cfg
+
+
+async def embedding(text, model_id=None):
+    cfg = await _resolve_quota_aware_embedding_cfg(model_id)
     if not cfg:
         return {"status": "disabled", "error": "Aktif LLM yapılandırması yok"}
     model = cfg["model"]
@@ -896,10 +913,17 @@ async def embedding(text, model_id=None):
                 await database.record_embedding_token_usage(model["id"], tokens)
             except Exception:
                 pass
+            try:
+                compat_ids = await database.get_compatible_embedding_model_ids(int(model["id"]))
+            except Exception:
+                compat_ids = [int(model["id"])]
+        else:
+            compat_ids = None
         result = {
             "status": "ok",
             "model": model["name"],
             "model_id": model.get("id"),
+            "compatible_model_ids": compat_ids,
             "dimensions": len(vector),
             "vector": vector,
             "usage_tokens": tokens,
@@ -915,7 +939,7 @@ async def embedding_batch(texts: list[str], model_id=None):
     """Birden fazla metni tek API isteğiyle (batch) vektörleştirir."""
     if not texts:
         return {"status": "error", "error": "Boş metin listesi"}
-    cfg = await database.get_embedding_llm_config(model_id)
+    cfg = await _resolve_quota_aware_embedding_cfg(model_id)
     if not cfg:
         return {"status": "disabled", "error": "Aktif LLM yapılandırması yok"}
     model = cfg["model"]

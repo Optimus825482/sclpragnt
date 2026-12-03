@@ -624,7 +624,7 @@ function SettingsPageInner() {
       )}
 
       {cfg && (
-        <nav className="flex gap-2 overflow-x-auto border-b border-bunker-800 pb-2 no-scrollbar scrollbar-none touch-pan-x" aria-label="Ayar sekmeleri">
+        <nav className="flex flex-wrap gap-2 border-b border-bunker-800 pb-3" aria-label="Ayar sekmeleri">
           {([
             ["symbols", "Semboller", "🪙"],
             ["radar", "Radar", "📡"],
@@ -636,7 +636,13 @@ function SettingsPageInner() {
             ["llm", "LLM / Provider", "🤖"],
             ["chat", "Chat Ayarları", "✦"],
           ] as const).map(([key, label, icon]) => (
-            <button key={key} onClick={() => selectTab(key)} className={`shrink-0 px-4 py-2 rounded-lg border font-mono text-xs transition-colors touch-target ${activeTab === key ? "border-neon-green/60 bg-neon-green/15 text-neon-green font-bold shadow-sm" : "border-bunker-700 bg-bunker-900 text-bunker-muted hover:text-white"}`}>
+            <button
+              key={key}
+              type="button"
+              onClick={() => selectTab(key)}
+              aria-current={activeTab === key ? "page" : undefined}
+              className={`whitespace-nowrap px-3.5 py-2 rounded-lg border font-mono text-xs transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.98] touch-target ${activeTab === key ? "border-neon-green/60 bg-neon-green/15 text-neon-green font-bold shadow-sm" : "border-bunker-700 bg-bunker-900 text-bunker-muted hover:text-white"}`}
+            >
               {icon} {label}
             </button>
           ))}

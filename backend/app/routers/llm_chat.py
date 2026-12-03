@@ -1050,6 +1050,7 @@ async def _chat_memory_context(query: str, *, symbol=None, strategy=None, limit=
                 symbol=symbol,
                 strategy=strategy,
                 model_id=embedded.get("model_id"),
+                model_ids=embedded.get("compatible_model_ids"),
                 query_text=query,
             )
             instincts = await conn.fetch(
@@ -5330,6 +5331,7 @@ async def symbol_analysis_llm_chat(symbol: str, payload: dict = None, request: R
                     limit=max(1, min(int(args.get("limit", 6)), 20)),
                     symbol=symbol.upper(),
                     model_id=embedded.get("model_id"),
+                    model_ids=embedded.get("compatible_model_ids"),
                 )
             return {"count": len(rows), "results": rows}
         return {"error": "Bilinmeyen araç"}
@@ -6749,6 +6751,7 @@ async def strategies_llm_chat(payload: dict = None, request: Request = None):
                         symbol=args.get("symbol"),
                         strategy=args.get("strategy"),
                         model_id=embedded.get("model_id"),
+                        model_ids=embedded.get("compatible_model_ids"),
                     )
                 return {"count": len(rows), "results": rows, "retryable": False}
             except Exception as exc:

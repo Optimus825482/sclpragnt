@@ -13,6 +13,7 @@ import { useAuth } from "../lib/auth";
 import { canViewMacdMonitor } from "../lib/macdAccess";
 import { ML_PROB_CLASS, ML_PROB_TITLE, formatMlProbability } from "../lib/mlProbability";
 import { openAssistant } from "../lib/assistantEvents";
+import { isInAppAlertsEnabled, setInAppAlertsEnabled, subscribeInAppAlertsEnabled } from "../lib/alertSync";
 
 const MENU_ITEMS = [
     { href: "/profile", label: "Profil", icon: "👤", desc: "Hesap ve şifre" },
@@ -46,7 +47,12 @@ export default function Sidebar() {
     const [notifications, setNotifications] = useState<any[]>([]);
     const [unread, setUnread] = useState(0);
     const [notificationsOpen, setNotificationsOpen] = useState(false);
+    const [inAppAlertsEnabled, setInAppAlertsEnabledState] = useState(true);
     const [macroRegime, setMacroRegime] = useState<any>(null);
+    useEffect(() => {
+        setInAppAlertsEnabledState(isInAppAlertsEnabled());
+        return subscribeInAppAlertsEnabled(setInAppAlertsEnabledState);
+    }, []);
     const onLiveMessage = useCallback((message: any) => {
         if (message.type !== "alert" && message.type !== "large_move_alert") return;
         const item = { ...(message.data || {}), id: message.data?.id || `${Date.now()}`, triggered_at: message.data?.triggered_at || Date.now() / 1000 };
@@ -153,8 +159,12 @@ export default function Sidebar() {
                     className="relative mt-3.5 flex w-full items-center justify-between rounded-lg border border-bunker-700 bg-bunker-950/70 px-3 py-2 text-left transition-colors hover:border-neon-green/50"
                     aria-label={`Bildirimleri aç${unread ? `, ${unread} yeni bildirim` : ""}`}
                 >
-                    <span className="flex items-center gap-2 font-mono text-xs text-white"><span className="text-lg">🔔</span> BİLDİRİMLER</span>
-                    {unread > 0 && <span className="min-w-5 rounded-full bg-neon-red px-1.5 py-0.5 text-center font-mono text-[10px] font-bold text-white">{unread > 99 ? "99+" : unread}</span>}
+                    <span className="flex items-center gap-2 font-mono text-xs text-white"><span className="text-lg">{inAppAlertsEnabled ? "🔔" : "🔕"}</span> BİLDİRİMLER</span>
+                    {unread > 0 ? (
+                        <span className="min-w-5 rounded-full bg-neon-red px-1.5 py-0.5 text-center font-mono text-[10px] font-bold text-white">{unread > 99 ? "99+" : unread}</span>
+                    ) : !inAppAlertsEnabled ? (
+                        <span className="rounded border border-bunker-700 bg-bunker-900 px-1.5 py-0.5 font-mono text-[10px] text-bunker-muted">KAPALI</span>
+                    ) : null}
                 </button>
             </div>
 
@@ -239,6 +249,27 @@ export default function Sidebar() {
                 <div className="flex shrink-0 items-center justify-between border-b border-bunker-800 px-5 py-4">
                     <div><p className="eyebrow">CANLI MERKEZ</p><h2 id="notifications-title" className="font-mono text-lg font-bold text-white">Bildirimler</h2></div>
                     <button type="button" onClick={() => setNotificationsOpen(false)} className="text-bunker-muted hover:text-white" aria-label="Bildirimleri kapat">✕</button>
+                </div>
+                <div className="flex shrink-0 items-center justify-between gap-3 border-b border-bunker-800 bg-bunker-900/50 px-5 py-3">
+                    <div className="min-w-0">
+                        <p className="font-mono text-xs font-semibold text-white">Uygulama içi bildirimler</p>
+                        <p className="text-[11px] text-bunker-muted">Açılır pencere ve ses (tüm açık sekmelerde geçerli)</p>
+                    </div>
+                    <button
+                        type="button"
+                        role="switch"
+                        aria-checked={inAppAlertsEnabled}
+                        aria-label="Uygulama içi bildirimler"
+                        onClick={() => setInAppAlertsEnabled(!inAppAlertsEnabled)}
+                        className={`shrink-0 inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 font-mono text-xs font-bold transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.97] ${
+                            inAppAlertsEnabled
+                                ? "border-neon-green/60 bg-neon-green/15 text-neon-green"
+                                : "border-bunker-700 bg-bunker-900 text-bunker-muted hover:text-white"
+                        }`}
+                    >
+                        <span className={`h-2 w-2 rounded-full ${inAppAlertsEnabled ? "bg-neon-green" : "bg-bunker-600"}`} aria-hidden="true" />
+                        {inAppAlertsEnabled ? "AÇIK" : "KAPALI"}
+                    </button>
                 </div>
                 <div className="max-h-[75vh] overflow-y-auto p-4">
                     {notifications.length === 0 ? <p className="py-8 text-center font-mono text-sm text-bunker-muted">Henüz bildirim yok.</p> : (

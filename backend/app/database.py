@@ -1,5 +1,7 @@
 import asyncio
 import bisect
+import csv
+import io
 import json
 import logging
 import math
@@ -1743,6 +1745,128 @@ async def reset_embedding_token_usage(model_id=None):
         return dict(empty)
 
     return await _run_db(op)
+
+
+VOYAGE4_SHARED_MODELS = ("voyage-4-lite", "voyage-4", "voyage-4-large", "voyage-4-nano")
+VOYAGE_QUOTA_SOFT_LIMIT = 195_000_000
+
+
+def is_voyage4_shared_model(name: str | None) -> bool:
+    return str(name or "").strip().lower() in VOYAGE4_SHARED_MODELS
+
+
+async def get_compatible_embedding_model_ids(model_id: int | None) -> list[int] | None:
+    if model_id is None:
+        return None
+    cfg = await get_llm_config()
+    models = [m for m in (cfg.get("models") or []) if str(m.get("model_type") or "").strip().lower() == "embedding"]
+    target = next((m for m in models if int(m["id"]) == int(model_id)), None)
+    if not target or not is_voyage4_shared_model(target.get("name")):
+        return [int(model_id)]
+    dims = target.get("dimensions")
+    compat = [int(m["id"]) for m in models if is_voyage4_shared_model(m.get("name")) and m.get("dimensions") == dims]
+    return compat or [int(model_id)]
+
+
+async def pick_voyage4_quota_model(
+    model_id: int | None,
+    soft_limit: int = VOYAGE_QUOTA_SOFT_LIMIT,
+) -> int | None:
+    if model_id is None:
+        return None
+    cfg = await get_llm_config()
+    providers_by_id = {int(p["id"]): p for p in (cfg.get("providers") or []) if p.get("id") is not None}
+    models = [m for m in (cfg.get("models") or []) if str(m.get("model_type") or "").strip().lower() == "embedding"]
+    target = next((m for m in models if int(m["id"]) == int(model_id)), None)
+    if not target or not is_voyage4_shared_model(target.get("name")):
+        return int(model_id)
+
+    cur_usage = await get_embedding_token_usage(int(model_id))
+    if int(cur_usage.get("total_tokens") or 0) < int(soft_limit):
+        return int(model_id)
+
+    dims = target.get("dimensions")
+    order_index = {name: idx for idx, name in enumerate(VOYAGE4_SHARED_MODELS)}
+    candidates = []
+    for m in models:
+        mid = int(m["id"])
+        if mid == int(model_id):
+            continue
+        m_name = str(m.get("name") or "").strip().lower()
+        if m_name not in order_index or m.get("dimensions") != dims:
+            continue
+        prov = providers_by_id.get(int(m["provider_id"])) or {}
+        if not bool(m.get("enabled", True)) or not bool(prov.get("enabled", True)):
+            continue
+        candidates.append((order_index[m_name], mid))
+
+    candidates.sort()
+    for _, cand_id in candidates:
+        cand_usage = await get_embedding_token_usage(cand_id)
+        if int(cand_usage.get("total_tokens") or 0) < int(soft_limit):
+            return cand_id
+    return int(model_id)
+
+
+async def import_embedding_token_usage_csv(csv_text: str) -> dict:
+    reader = csv.DictReader(io.StringIO(str(csv_text or "").lstrip("\ufeff")))
+    per_model: dict[str, dict[str, int]] = {}
+    rows_parsed = 0
+    for row in reader:
+        if not isinstance(row, dict):
+            continue
+        model_name = str(row.get("model") or "").strip().lower()
+        if not model_name:
+            continue
+        rows_parsed += 1
+        try:
+            tokens = max(0, int(float(row.get("text_token_total") or 0)))
+        except (TypeError, ValueError):
+            tokens = 0
+        try:
+            reqs = max(0, int(float(row.get("num_of_requests") or 0)))
+        except (TypeError, ValueError):
+            reqs = 0
+        bucket = per_model.setdefault(model_name, {"total_tokens": 0, "requests": 0})
+        bucket["total_tokens"] += tokens
+        bucket["requests"] += reqs
+
+    cfg = await get_llm_config()
+    emb_models = [m for m in (cfg.get("models") or []) if str(m.get("model_type") or "").strip().lower() == "embedding"]
+    matched: dict[str, dict] = {}
+    unmatched: dict[str, dict[str, int]] = {}
+    now = time.time()
+
+    for m_name, stats in per_model.items():
+        matching_ids = [int(m["id"]) for m in emb_models if str(m.get("name") or "").strip().lower() == m_name]
+        if not matching_ids:
+            unmatched[m_name] = stats
+            continue
+        matched[m_name] = {
+            "model_ids": matching_ids,
+            "total_tokens": stats["total_tokens"],
+            "requests": stats["requests"],
+        }
+
+    def op(conn):
+        row = conn.execute("SELECT value FROM llm_settings WHERE key=?", (_EMBEDDING_TOKEN_USAGE_KEY,)).fetchone()
+        blob = _parse_usage_blob(row[0] if row else None)
+        for m_name, info in matched.items():
+            for mid in info["model_ids"]:
+                cur = _normalize_usage_entry(blob["by_model"].get(str(mid)))
+                cur["total_tokens"] = info["total_tokens"]
+                cur["requests"] = info["requests"]
+                cur["updated_at"] = now
+                cur["imported_at"] = now
+                blob["by_model"][str(mid)] = cur
+        conn.execute(
+            "INSERT INTO llm_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (_EMBEDDING_TOKEN_USAGE_KEY, json.dumps(blob)),
+        )
+        conn.commit()
+
+    await _run_db(op)
+    return {"rows_parsed": rows_parsed, "matched": matched, "unmatched": unmatched}
 
 
 async def backfill_position_trade_ids():

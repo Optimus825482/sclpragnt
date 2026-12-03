@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, apiRequest } from "../lib/api";
 import { fmtDateTime } from "../lib/format";
 
@@ -78,6 +78,7 @@ type OverviewData = {
     failed?: number;
     pending?: number;
     batch_size?: number;
+    concurrency?: number;
     running?: boolean;
     last_error?: string | null;
   };
@@ -115,6 +116,8 @@ export default function EmbeddingsPage() {
   const [clearingQueue, setClearingQueue] = useState(false);
   const [clearingFailed, setClearingFailed] = useState(false);
   const [resettingUsage, setResettingUsage] = useState(false);
+  const [importingCsv, setImportingCsv] = useState(false);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadOverview = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setError(null);
@@ -265,6 +268,37 @@ export default function EmbeddingsPage() {
       setError(err instanceof Error ? err.message : "Token sayacı sıfırlanamadı");
     } finally {
       setResettingUsage(false);
+    }
+  };
+
+  const onCsvSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setImportingCsv(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const csvText = await file.text();
+      const res = await apiRequest(`${API_BASE}/api/memory/embeddings/usage/import-csv`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ csv_text: csvText }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.detail || "Voyage CSV içe aktarılamadı");
+      const matchedNames = Object.keys(body?.matched || {});
+      const unmatchedNames = Object.keys(body?.unmatched || {});
+      setNotice(
+        `CSV yüklendi (${body?.rows_parsed ?? 0} satır) · Eşleşen: ${matchedNames.join(", ") || "yok"}${
+          unmatchedNames.length ? ` · Sistemde ekli olmayan: ${unmatchedNames.join(", ")}` : ""
+        }`,
+      );
+      await loadOverview({ silent: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Voyage CSV içe aktarılamadı");
+    } finally {
+      setImportingCsv(false);
     }
   };
 
@@ -480,7 +514,8 @@ export default function EmbeddingsPage() {
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-bunker-muted font-mono tabular-nums">
           <span>
             Kuyrukta: {jobs.pending + jobs.queued} · İşleniyor: {jobs.processing} · Batch:{" "}
-            {data?.worker?.batch_size ?? 64} · Worker: {data?.worker?.running ? "aktif" : "durgun"}
+            {data?.worker?.batch_size ?? 128} · Paralel: {data?.worker?.concurrency ?? 1} · Worker:{" "}
+            {data?.worker?.running ? "aktif" : "durgun"}
           </span>
           <span>Sayfa kapatılsa bile arka planda devam eder (PostgreSQL kalıcı kuyruk)</span>
         </div>
@@ -508,6 +543,21 @@ export default function EmbeddingsPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => void onCsvSelected(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => csvInputRef.current?.click()}
+              disabled={importingCsv}
+              className="px-3 py-1.5 rounded-lg border border-purple-400/50 text-purple-200 hover:bg-purple-400/10 font-mono text-xs disabled:opacity-40 active:scale-[0.97] transition-transform"
+            >
+              {importingCsv ? "YÜKLENİYOR..." : "Voyage CSV Yükle"}
+            </button>
             {tokenUsage?.dashboard_url && (
               <a
                 href={tokenUsage.dashboard_url}
