@@ -69,6 +69,26 @@ function fmtCompact(v: number | null): string {
   return v.toFixed(0);
 }
 
+function humanizeReason(raw: string | null, hasBadges: boolean): string {
+  if (!raw) return "";
+  let text = raw.trim();
+  if (hasBadges) {
+    text = text
+      .replace(/\s*·\s*(?:Global Alım %\d+|Vadeli Alıcı [0-9.]+×|Üst Fitil %\d+|GL %\d+|BSR [0-9.]+|Fitil [0-9.]+|Global\/Vadeli veri yok|GL\/BSR —).*$/u, "")
+      .trim();
+  }
+  text = text
+    .replace(/eşik altı \(geri çekilme %([0-9.]+) \/ eşik %([0-9.]+)\)/g, "Tepeden %$1 düştü, çıkış sınırı %$2")
+    .replace(/geri çekilme %([0-9.]+) < eşik %([0-9.]+)/g, "Tepeden %$1 düştü, çıkış sınırı %$2")
+    .replace(/geri çekilme %([0-9.]+) ≥ eşik %([0-9.]+) \(yalnız fiyat\)/g, "Tepeden %$1 düştü, çıkış sınırı (%$2) aşıldı")
+    .replace(/geri çekilme var ama sürücü onayı yok/g, "Fiyat düştü ama satıcı onayı henüz yok")
+    .replace(/eşik fiyatı ([0-9.]+)/g, "Çıkış fiyatı: ₺$1")
+    .replace(/sert çıkış ([0-9.]+)/g, "Sert çıkış fiyatı: ₺$1")
+    .replace(/sürücü sağlam/g, "göstergeler sağlam")
+    .replace(/sürücü bozuk/g, "gösterge bozuldu");
+  return text;
+}
+
 type PipelineStatus = {
   profiles: { symbol: string; n_tops: number | null; window: string | null; retreat_pct: number | null; exit_edge: boolean | null }[];
   queue_counts: Record<string, number>;
@@ -125,6 +145,7 @@ export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string
   const [error, setError] = useState<string | null>(null);
   const [lastAt, setLastAt] = useState<number>(0);
   const seen = useRef<Set<number>>(new Set());
+  const listRef = useRef<HTMLDivElement | null>(null);
   const [pipeline, setPipeline] = useState<PipelineStatus | null>(null);
 
   useEffect(() => {
@@ -179,6 +200,9 @@ export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string
 
   useEffect(() => {
     signals.forEach((s) => seen.current.add(s.id));
+    if (listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
   }, [signals]);
 
   return (
@@ -198,8 +222,8 @@ export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string
       </header>
 
       <div
-        className="flex h-[240px] flex-col justify-end gap-1 overflow-hidden px-2 py-2"
-        style={{ maskImage: "linear-gradient(to bottom, transparent 0, black 28px, black 100%)", WebkitMaskImage: "linear-gradient(to bottom, transparent 0, black 28px, black 100%)" }}
+        ref={listRef}
+        className="max-h-[360px] overflow-y-auto divide-y divide-bunker-800/80 px-2 py-1"
       >
         {signals.length === 0 ? (
           <PipelineHint st={pipeline} />
@@ -207,90 +231,104 @@ export default function ExitSignalFeed({ symbol, limit = 40 }: { symbol?: string
           signals.map((s) => {
             const style = DECISION_STYLE[s.decision] || DECISION_STYLE.TUT;
             const fresh = isNew(s.id);
+            const hasBadges =
+              (s.global_tbr !== null && s.global_tbr !== undefined) ||
+              (s.futures_bsr !== null && s.futures_bsr !== undefined);
+            const explanation = humanizeReason(s.reason, hasBadges);
             return (
               <div
                 key={s.id}
-                className="exit-feed-row flex shrink-0 items-center gap-2 rounded-md border border-transparent px-2 py-1 font-mono text-[11px] hover:border-bunker-700/60 hover:bg-bunker-900/60"
+                className="exit-feed-row flex flex-col gap-1 px-2 py-2 font-mono text-[11px] hover:bg-bunker-900/50 transition-colors"
                 data-fresh={fresh ? "1" : "0"}
               >
-                <span className="w-14 shrink-0 text-bunker-muted">{fmtTime(s.ts)}</span>
-                <span className={`flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${style.chip}`}>
-                  <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
-                  {style.label}
-                </span>
-                <span className="shrink-0 text-bunker-100">{s.price ? s.price.toFixed(4) : "-"}</span>
-                <span
-                  className={`w-12 shrink-0 text-right ${
-                    (s.pnl_pct ?? 0) > 0 ? "text-neon-green" : (s.pnl_pct ?? 0) < 0 ? "text-neon-red" : "text-bunker-muted"
-                  }`}
-                >
-                  {s.pnl_pct === null || s.pnl_pct === undefined ? "" : `${s.pnl_pct > 0 ? "+" : ""}${s.pnl_pct.toFixed(2)}%`}
-                </span>
-                <span className="w-14 shrink-0 text-right text-bunker-muted">
-                  {s.score ?? 0}/{s.need ?? 0}
-                </span>
-                <span className="w-16 shrink-0 text-right text-bunker-muted" title="Net alış-satış hacim farkı (CVD)">
-                  akış {fmtCompact(s.cvd)}
-                </span>
-                <span className="w-14 shrink-0 text-right text-bunker-muted" title="Emir defteri alıcı/satıcı dengesi (-1 satıcı, +1 alıcı)">
-                  {s.depth_imbalance === null || s.depth_imbalance === undefined
-                    ? "-"
-                    : s.depth_imbalance.toFixed(2)}
-                </span>
-                {s.global_tbr !== null && s.global_tbr !== undefined ? (
-                  <span
-                    className={`shrink-0 rounded border px-1 py-0.5 text-[10px] tabular-nums ${
-                      s.global_tbr >= 0.6
-                        ? "border-neon-green/40 bg-neon-green/10 text-neon-green"
-                        : s.global_tbr < 0.38
-                          ? "border-neon-red/40 bg-neon-red/10 text-neon-red"
-                          : "border-bunker-700 bg-bunker-900/60 text-bunker-muted"
-                    }`}
-                    title="Binance Global spot işlemlerinde alıcı payı (%60+ güçlü, %38 altı zayıf)"
-                  >
-                    Global %{(s.global_tbr * 100).toFixed(0)}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="shrink-0 text-bunker-muted tabular-nums">{fmtTime(s.ts)}</span>
+                  <span className={`flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${style.chip}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
+                    {style.label}
                   </span>
-                ) : null}
-                {s.futures_bsr !== null && s.futures_bsr !== undefined ? (
-                  <span
-                    className={`shrink-0 rounded border px-1 py-0.5 text-[10px] tabular-nums ${
-                      s.futures_bsr >= 1.2
-                        ? "border-neon-green/40 bg-neon-green/10 text-neon-green"
-                        : s.futures_bsr < 0.8
-                          ? "border-neon-red/40 bg-neon-red/10 text-neon-red"
-                          : "border-bunker-700 bg-bunker-900/60 text-bunker-muted"
-                    }`}
-                    title="Vadeli piyasada alıcı/satıcı gücü (1.20× üstü alıcı güçlü, 0.80× altı satıcı baskın)"
-                  >
-                    Vadeli {s.futures_bsr.toFixed(2)}×
+                  <span className="shrink-0 text-bunker-100 tabular-nums">
+                    {s.price ? `₺${s.price.toFixed(4)}` : "-"}
                   </span>
-                ) : null}
-                {s.upper_wick_ratio !== null && s.upper_wick_ratio !== undefined && s.upper_wick_ratio >= 0.55 ? (
-                  <span
-                    className="shrink-0 rounded border border-amber-400/40 bg-amber-400/10 px-1 py-0.5 text-[10px] tabular-nums text-amber-300"
-                    title="Mumun tepesinden gelen satış reddi oranı (%55 üstü satış baskısı)"
-                  >
-                    Üst Fitil %{(s.upper_wick_ratio * 100).toFixed(0)}
+                  {s.pnl_pct !== null && s.pnl_pct !== undefined ? (
+                    <span
+                      className={`shrink-0 tabular-nums ${
+                        s.pnl_pct > 0 ? "text-neon-green" : s.pnl_pct < 0 ? "text-neon-red" : "text-bunker-muted"
+                      }`}
+                    >
+                      {`${s.pnl_pct > 0 ? "+" : ""}${s.pnl_pct.toFixed(2)}%`}
+                    </span>
+                  ) : null}
+                  <span className="shrink-0 text-bunker-muted tabular-nums" title="Bozulan gösterge / gereken onay sayısı">
+                    Onay {s.score ?? 0}/{s.need ?? 0}
                   </span>
-                ) : null}
-                <span className="min-w-0 flex-1 truncate text-bunker-muted" title={s.reason || ""}>
-                  {s.reason || ""}
-                </span>
-                {s.outcome && s.outcome !== "-" ? (
-                  <span
-                    className={`shrink-0 text-[10px] ${
-                      s.outcome.startsWith("dogru") || s.outcome.startsWith("tut_dogru")
-                        ? "text-neon-green"
-                        : s.outcome.startsWith("erken") || s.outcome.startsWith("tut_gec")
-                          ? "text-neon-red"
-                          : "text-bunker-muted"
-                    }`}
-                  >
-                    {OUTCOME_LABEL[s.outcome] || s.outcome}
-                    {s.followup_pct !== null && s.followup_pct !== undefined
-                      ? ` ${s.followup_pct > 0 ? "+" : ""}${s.followup_pct.toFixed(1)}%`
-                      : ""}
-                  </span>
+                  {s.cvd !== null && s.cvd !== undefined ? (
+                    <span className="shrink-0 text-bunker-muted tabular-nums" title="Net alış-satış hacim farkı (CVD)">
+                      Akış {fmtCompact(s.cvd)}
+                    </span>
+                  ) : null}
+                  {s.depth_imbalance !== null && s.depth_imbalance !== undefined ? (
+                    <span className="shrink-0 text-bunker-muted tabular-nums" title="Emir defteri alıcı/satıcı dengesi (-1 satıcı, +1 alıcı)">
+                      Defter {s.depth_imbalance.toFixed(2)}
+                    </span>
+                  ) : null}
+                  {s.global_tbr !== null && s.global_tbr !== undefined ? (
+                    <span
+                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] tabular-nums ${
+                        s.global_tbr >= 0.6
+                          ? "border-neon-green/40 bg-neon-green/10 text-neon-green"
+                          : s.global_tbr < 0.38
+                            ? "border-neon-red/40 bg-neon-red/10 text-neon-red"
+                            : "border-bunker-700 bg-bunker-900/60 text-bunker-muted"
+                      }`}
+                      title="Binance Global spot işlemlerinde alıcı payı (%60+ güçlü, %38 altı zayıf)"
+                    >
+                      Global Alım %{(s.global_tbr * 100).toFixed(0)}
+                    </span>
+                  ) : null}
+                  {s.futures_bsr !== null && s.futures_bsr !== undefined ? (
+                    <span
+                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] tabular-nums ${
+                        s.futures_bsr >= 1.2
+                          ? "border-neon-green/40 bg-neon-green/10 text-neon-green"
+                          : s.futures_bsr < 0.8
+                            ? "border-neon-red/40 bg-neon-red/10 text-neon-red"
+                            : "border-bunker-700 bg-bunker-900/60 text-bunker-muted"
+                      }`}
+                      title="Vadeli piyasada alıcı/satıcı gücü (1.20× üstü alıcı güçlü, 0.80× altı satıcı baskın)"
+                    >
+                      Vadeli Alıcı {s.futures_bsr.toFixed(2)}×
+                    </span>
+                  ) : null}
+                  {s.upper_wick_ratio !== null && s.upper_wick_ratio !== undefined && s.upper_wick_ratio >= 0.55 ? (
+                    <span
+                      className="shrink-0 rounded border border-amber-400/40 bg-amber-400/10 px-1.5 py-0.5 text-[10px] tabular-nums text-amber-300"
+                      title="Mumun tepesinden gelen satış reddi oranı (%55 üstü satış baskısı)"
+                    >
+                      Üst Fitil %{(s.upper_wick_ratio * 100).toFixed(0)}
+                    </span>
+                  ) : null}
+                  {s.outcome && s.outcome !== "-" ? (
+                    <span
+                      className={`ml-auto shrink-0 text-[10px] ${
+                        s.outcome.startsWith("dogru") || s.outcome.startsWith("tut_dogru")
+                          ? "text-neon-green"
+                          : s.outcome.startsWith("erken") || s.outcome.startsWith("tut_gec")
+                            ? "text-neon-red"
+                            : "text-bunker-muted"
+                      }`}
+                    >
+                      {OUTCOME_LABEL[s.outcome] || s.outcome}
+                      {s.followup_pct !== null && s.followup_pct !== undefined
+                        ? ` ${s.followup_pct > 0 ? "+" : ""}${s.followup_pct.toFixed(1)}%`
+                        : ""}
+                    </span>
+                  ) : null}
+                </div>
+                {explanation ? (
+                  <p className="whitespace-normal break-words text-[11px] leading-relaxed text-bunker-200">
+                    {explanation}
+                  </p>
                 ) : null}
               </div>
             );
