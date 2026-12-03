@@ -226,15 +226,16 @@ def decide(s: Snapshot, profile: dict, min_retreat_pct: float | None = None) -> 
                 "dd_pct": dd_pct,
                 "thr_pct": thr_pct,
             }
-        if dd_pct >= 0.8:
-            fut_exhaust = s.futures_bsr is not None and s.futures_bsr < 0.80
-            glob_exhaust = s.global_tbr is not None and s.global_tbr < 0.38
-            if fut_exhaust or glob_exhaust:
+        if dd_pct >= max(1.2, thr_pct * 0.9):
+            fut_weak = s.futures_bsr is not None and s.futures_bsr < 0.80
+            glob_weak = s.global_tbr is None or s.global_tbr < 0.45
+            deep_glob_exhaust = s.global_tbr is not None and s.global_tbr < 0.35
+            if (fut_weak and glob_weak) or deep_glob_exhaust:
                 ex_parts = []
-                if fut_exhaust:
+                if fut_weak:
                     ex_parts.append(f"Vadeli Alıcı {s.futures_bsr:.2f}× (<0.80)")
-                if glob_exhaust:
-                    ex_parts.append(f"Global Alım %{s.global_tbr * 100:.0f} (<%38)")
+                if s.global_tbr is not None and (s.global_tbr < 0.45 or deep_glob_exhaust):
+                    ex_parts.append(f"Global Alım %{s.global_tbr * 100:.0f}")
                 return {
                     "decision": "CIK",
                     "score": max(len(broken), 1),
@@ -362,6 +363,17 @@ def apply_persistence(
         if peak > latch:
             st.clear()
             return dict(res, decision="TUT", reason="yeni tepe geldi, kilit açıldı")
+        dd_now = float(res.get("dd_pct") or 0.0)
+        thr_now = float(res.get("thr_pct") or 0.0)
+        if res.get("decision") == "TUT" and thr_now > 0 and dd_now <= thr_now * 0.5:
+            st.setdefault("recover_ts", now)
+            st["recover_hits"] = int(st.get("recover_hits") or 0) + 1
+            if st["recover_hits"] >= 3 and (now - float(st["recover_ts"])) >= 15.0:
+                st.clear()
+                return dict(res, decision="TUT", reason="fiyat tepeye yakın toparladı, kilit açıldı")
+        else:
+            st.pop("recover_ts", None)
+            st.pop("recover_hits", None)
         return dict(res, decision="CIK", reason=f"kilitli: {res.get('reason')}")
     if res.get("decision") == "CIK":
         st["streak"] = int(st.get("streak") or 0) + 1

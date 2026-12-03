@@ -194,13 +194,20 @@ def test_global_alici_gucluyken_tr_geri_cekilmesini_frenler():
 
 
 def test_vadeli_tukenisi_kardayken_cikis_verir():
-    """Tepe +%1.5+ kâr sonrası dd >= %0.8 iken futures_bsr < 0.80 olursa erken CIK vermeli."""
+    """Tepe +%1.5+ kâr sonrası dd >= %1.2 iken futures_bsr < 0.80 ve global zayıfsa CIK vermeli."""
     r = E.decide(
-        snap(price=5.10, entry_price=4.80, peak_price=5.15, depth_imbalance=0.20, futures_bsr=0.65),
+        snap(price=5.08, entry_price=4.80, peak_price=5.15, depth_imbalance=0.20, futures_bsr=0.65, global_tbr=0.40),
         ACETRY,
     )
     assert r["decision"] == "CIK"
     assert "alıcı bitti" in r["reason"]
+
+    # Global alıcı güçlüyken (%58) ve ufak nefes almada (%0.97) erken CIK vermemeli
+    r_hold = E.decide(
+        snap(price=5.10, entry_price=4.80, peak_price=5.15, depth_imbalance=0.20, futures_bsr=0.65, global_tbr=0.58),
+        ACETRY,
+    )
+    assert r_hold["decision"] == "TUT"
 
 
 def test_basabas_kar_korumasi_c2_runner():

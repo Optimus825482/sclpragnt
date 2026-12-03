@@ -60,6 +60,16 @@ def test_kilit_yalniz_yeni_tepede_acilir():
     assert st == {}
 
 
+def test_kilit_toparlanmada_acilir():
+    """Fiyat tepeye yakın (%0.6 içi) toparlanıp 3 tur + 15sn TUT kalırsa kilit açılmalı."""
+    st = {"latch": 100.0}
+    assert es.apply_persistence(TUT, st, 100.0, 10)["decision"] == "CIK"
+    assert es.apply_persistence(TUT, st, 100.0, 18)["decision"] == "CIK"
+    r = es.apply_persistence(TUT, st, 100.0, 26)
+    assert r["decision"] == "TUT" and "kilit açıldı" in r["reason"]
+    assert st == {}
+
+
 def test_olculen_15sn_tur_davranisi_korunur():
     """15 sn'lik turda eski kural: 2 ardışık tetik = CIK; arada kaçırma sıfırlar."""
     assert _kos([(0, CIK), (15, CIK), (30, CIK)])[0][-1] == "CIK"
