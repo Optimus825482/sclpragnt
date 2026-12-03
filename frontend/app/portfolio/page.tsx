@@ -106,6 +106,7 @@ const STRATEGY_LABEL: Record<string, string> = {
   LLM_PAPER: "LLM Paper",
   GAINER_RADAR: "Gainer Radar",
   AUTO_PAPER: "Otonom Paper",
+  M5_SQUEEZE: "🌀 M5 Squeeze",
 };
 
 const REASON_LABEL: Record<string, string> = {
@@ -117,6 +118,10 @@ const REASON_LABEL: Record<string, string> = {
   symbol_deactivated: "Sembol pasife alındı",
   reset: "Portföy sıfırlama",
   manual_close: "Manuel kapatma",
+  m5_squeeze_structural_stop: "M5 Squeeze yapısal stop",
+  m5_squeeze_trailing_stop: "M5 Squeeze takip eden stop",
+  m5_squeeze_take_profit_4pct: "M5 Squeeze kâr al (+%4)",
+  m5_squeeze_time_4h: "M5 Squeeze zaman aşımı (4s)",
 };
 
 function MetricCard({ label, value, toneClass = "", hint }: { label: string; value: React.ReactNode; toneClass?: string; hint?: string }) {
@@ -344,7 +349,7 @@ export default function PortfolioPage() {
     loadAutoPaperDetail();
     loadAutoPaperHistory(apHistoryPageRef.current);
     loadDecisions();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [loadMain, loadAutoPaperOpen, loadAutoPaperDetail, loadAutoPaperHistory, loadDecisions]);
 
   const onLiveMessage = useCallback((message: any) => {
@@ -397,7 +402,7 @@ export default function PortfolioPage() {
       if (!existing || Number(p.entry_time || 0) >= Number(existing.entry_time || 0)) bySymbol.set(p.symbol, p);
     }
     return [...bySymbol.values()].sort((a, b) => Number(b.entry_time || 0) - Number(a.entry_time || 0));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [mainPositions, portfolio]);
 
   // Açık auto-paper PnL (H-01): brüt DEĞİL, kanonik net formül (lib/pnl.ts).

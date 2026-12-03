@@ -126,3 +126,152 @@ class M5SqueezePaperLifecycleTests(unittest.TestCase):
         assert rep["summary"]["wins"] == 1
         assert mon["summary"]["open_count"] == 0
         conn.close()
+
+
+class M5SqueezePortfolioSyncTests(unittest.TestCase):
+    def test_open_position_bypass_gates_and_manage_skip(self):
+        from app.analyzer import ScalpAnalyzer
+
+        market = mock.MagicMock()
+        market.get_ut_kline.return_value = {}
+        market.get_ticker.return_value = {"last_price": 50.0, "timestamp": time.time() * 1000}
+        analyzer = ScalpAnalyzer(market)
+        # Mevcut portföy doluymuş gibi 5 pozisyon koy (gate normalde max_open'a takılırdı)
+        for idx in range(5):
+            analyzer.positions[f"COIN{idx}TRY"] = {"symbol": f"COIN{idx}TRY", "strategy": "CHAT_PREDICTION"}
+
+        committed = {}
+
+        async def fake_load_positions():
+            return dict(analyzer.positions)
+
+        async def fake_wallet_balance(asset):
+            return 10_000.0
+
+        async def fake_commit_open(symbol, asset, cash_amount, asset_amount, pos, sig, *, bypass_max_open=False):
+            committed["symbol"] = symbol
+            committed["bypass_max_open"] = bypass_max_open
+            committed["strategy"] = pos.get("strategy")
+
+        async def run_test():
+            with (
+                mock.patch.object(database, "load_positions", fake_load_positions),
+                mock.patch.object(database, "get_wallet_balance", fake_wallet_balance),
+                mock.patch.object(database, "commit_open_position", fake_commit_open),
+            ):
+                res = await analyzer.open_position_bypass_gates(
+                    "TRUMPTRY",
+                    44.0,
+                    strat_name="M5_SQUEEZE",
+                    order_value=1000.0,
+                    stop_price=43.0,
+                    take_profit=45.8,
+                )
+                manage_res = await analyzer._manage_open_position("TRUMPTRY", 43.5, "M5_SQUEEZE")
+                return res, manage_res
+
+        res, manage_res = asyncio.run(run_test())
+        assert res["action"] == "BUY_SIGNAL"
+        assert committed["symbol"] == "TRUMPTRY"
+        assert committed["bypass_max_open"] is True
+        assert committed["strategy"] == "M5_SQUEEZE"
+        assert "TRUMPTRY" in analyzer.positions
+        assert manage_res is None
+
+    def test_sync_with_analyzer_open_tp_and_manual_close(self):
+        conn = _make_sqlite_conn()
+        conn.execute(
+            """CREATE TABLE positions (
+                symbol TEXT PRIMARY KEY,
+                stop_price DOUBLE PRECISION,
+                breakeven_hit BOOLEAN,
+                peak_price DOUBLE PRECISION,
+                strategy TEXT
+            )"""
+        )
+        now = time.time()
+
+        class FakeAnalyzer:
+            def __init__(self):
+                self.positions = {}
+                self.closed_calls = []
+
+            async def open_position_bypass_gates(self, symbol, entry_price, **kwargs):
+                self.positions[symbol] = {
+                    "symbol": symbol,
+                    "strategy": kwargs.get("strat_name", "M5_SQUEEZE"),
+                    "stop_price": kwargs.get("stop_price"),
+                    "take_profit": kwargs.get("take_profit"),
+                }
+                return {
+                    "action": "BUY_SIGNAL",
+                    "symbol": symbol,
+                    "price": entry_price * 1.0003,
+                    "order_value_try": kwargs.get("order_value", 1000.0),
+                }
+
+            async def close_position(self, symbol, price, reason):
+                self.closed_calls.append((symbol, price, reason))
+                self.positions.pop(symbol, None)
+                return {"symbol": symbol, "reason": reason}
+
+        analyzer = FakeAnalyzer()
+        sig = {
+            "symbol": "NIGHTTRY",
+            "stage": "SIGNAL",
+            "signal_bar_ts": int(now) - 300,
+            "price": 2.60,
+            "sma7": 2.58,
+            "sma20": 2.55,
+            "sma99": 2.40,
+            "bb_upper": 2.65,
+            "bb_lower": 2.52,
+            "bb_width_pct": 2.2,
+            "max_bb_width_pct": 5.0,
+            "vwap": 2.45,
+            "vwap_dist_pct": 6.1,
+            "macd_line": 0.04,
+            "macd_hist": 0.005,
+            "stoch_k": 24.0,
+            "stoch_d": 18.0,
+        }
+
+        async def fake_run_db(fn):
+            return fn(conn)
+
+        async def run_flow():
+            with mock.patch.object(database, "_run_db", fake_run_db):
+                # 1. Açılış
+                await m5_squeeze_paper._sync_with_analyzer(analyzer, None, [sig], {}, now)
+                assert "NIGHTTRY" in analyzer.positions
+                row_open = dict(conn.execute("SELECT * FROM m5_squeeze_paper WHERE symbol='NIGHTTRY'").fetchone())
+                assert row_open["status"] == "open"
+                assert row_open["portfolio_synced"] == 1
+
+                # 2. TP ile kapanış
+                tp_bar = [{"t": int(now), "o": 2.65, "h": 2.75, "l": 2.64, "c": 2.72, "qv": 50_000.0}]
+                await m5_squeeze_paper._sync_with_analyzer(analyzer, None, [], {"NIGHTTRY": tp_bar}, now + 60)
+                assert "NIGHTTRY" not in analyzer.positions
+                assert len(analyzer.closed_calls) == 1
+                assert analyzer.closed_calls[0][2] == "m5_squeeze_take_profit_4pct"
+
+                # 3. İkinci sinyal açılıp UI'dan manuel kapatılırsa senkronlanmalı
+                sig2 = {
+                    **sig,
+                    "symbol": "AVAXTRY",
+                    "signal_bar_ts": int(now) - 600,
+                    "price": 500.0,
+                    "bb_lower": 490.0,
+                    "sma20": 492.0,
+                }
+                await m5_squeeze_paper._sync_with_analyzer(analyzer, None, [sig2], {}, now + 120)
+                assert "AVAXTRY" in analyzer.positions
+                # Kullanıcı UI'dan kapattı -> analyzer.positions'tan silindi
+                analyzer.positions.pop("AVAXTRY", None)
+                await m5_squeeze_paper._sync_with_analyzer(analyzer, None, [], {}, now + 180)
+                row_manual = dict(conn.execute("SELECT * FROM m5_squeeze_paper WHERE symbol='AVAXTRY'").fetchone())
+                assert row_manual["status"] == "closed"
+                assert row_manual["exit_reason"] == "manual_close"
+
+        asyncio.run(run_flow())
+        conn.close()

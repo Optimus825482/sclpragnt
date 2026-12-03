@@ -1311,7 +1311,7 @@ async def startup_services():
     _start_background(lambda: run_a5_multi_factor_paper(market), "a5-multi-factor-paper")
     from app.m5_squeeze_paper import run as run_m5_squeeze_paper
 
-    _start_background(lambda: run_m5_squeeze_paper(market), "m5-squeeze-paper")
+    _start_background(lambda: run_m5_squeeze_paper(market, analyzer), "m5-squeeze-paper")
     await asyncio.sleep(_yield)
     _start_background(macd_monitor_start_loop, "macd-monitor")
     await asyncio.sleep(_yield)

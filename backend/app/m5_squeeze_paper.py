@@ -115,10 +115,15 @@ def ensure_schema(conn=None) -> None:
                 exit_reason TEXT,
                 net_pnl_pct DOUBLE PRECISION,
                 net_pnl_try DOUBLE PRECISION,
+                portfolio_synced INTEGER DEFAULT 0,
                 PRIMARY KEY (symbol, signal_bar_ts)
             )
             """
         )
+        try:
+            conn.execute("ALTER TABLE m5_squeeze_paper ADD COLUMN portfolio_synced INTEGER DEFAULT 0")
+        except Exception:
+            pass
         conn.execute("CREATE INDEX IF NOT EXISTS m5_sq_status_ts_idx ON m5_squeeze_paper (status, signal_bar_ts DESC)")
         conn.commit()
     finally:
@@ -364,8 +369,22 @@ def _net_pct(entry_price: float, exit_price: float) -> float:
     return (gross - (2.0 * FEE_TAKER + SLIP_SELL)) * 100.0
 
 
-def _record_signal(conn, symbol: str, ev: dict, now: float) -> str:
-    """Sinyali idempotent olarak kaydeder; kurallar uygunsa otonom paper pozisyon açar."""
+def _compute_entry_plan(ev: dict) -> tuple[float, float, float]:
+    """Giriş fiyatı (slippage dahil), yapısal başlangıç stopu ve TP fiyatını hesaplar."""
+    entry_price = float(ev["price"]) * (1.0 + SLIP_BUY)
+    struct_sl = min(float(ev["bb_lower"]), float(ev["sma20"]) * 0.992)
+    sl_pct = max(0.012, min(0.025, (entry_price - struct_sl) / entry_price))
+    initial_stop = entry_price * (1.0 - sl_pct)
+    tp_price = entry_price * 1.040
+    return entry_price, initial_stop, tp_price
+
+
+def _check_signal_eligibility(conn, symbol: str, ev: dict, now: float) -> str:
+    """Sinyalin idempotent ve M5 Squeeze kurallarına uygun olup olmadığını kontrol eder.
+
+    Engel varsa `blocked` satırını yazar ve `blocked:<sebep>` döner;
+    zaten işlendiyse `duplicate` döner; açılışa uygunsa `eligible` döner.
+    """
     bar_ts = int(ev["signal_bar_ts"])
     exists = conn.execute(
         "SELECT 1 FROM m5_squeeze_paper WHERE symbol = ? AND signal_bar_ts = ?",
@@ -410,20 +429,29 @@ def _record_signal(conn, symbol: str, ev: dict, now: float) -> str:
         )
         conn.commit()
         return f"blocked:{block_reason}"
+    return "eligible"
 
-    entry_price = float(ev["price"]) * (1.0 + SLIP_BUY)
-    struct_sl = min(float(ev["bb_lower"]), float(ev["sma20"]) * 0.992)
-    sl_pct = max(0.012, min(0.025, (entry_price - struct_sl) / entry_price))
-    initial_stop = entry_price * (1.0 - sl_pct)
-    tp_price = entry_price * 1.040
 
+def _persist_open_signal(
+    conn,
+    symbol: str,
+    ev: dict,
+    now: float,
+    *,
+    entry_price: float,
+    notional_try: float,
+    initial_stop: float,
+    tp_price: float,
+    portfolio_synced: int,
+) -> None:
+    bar_ts = int(ev["signal_bar_ts"])
     conn.execute(
         """INSERT INTO m5_squeeze_paper (
             symbol, signal_bar_ts, bb_width_pct, max_bb_width_pct, stoch_k, stoch_d,
             macd_line, vwap_dist_pct, status, opened_at, entry_price, notional_try,
             initial_stop_price, tp_price, peak_price, peak_net_pct, trailing_stop_price,
-            be_armed, mark_price, mark_net_pct, marked_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)""",
+            be_armed, mark_price, mark_net_pct, marked_at, portfolio_synced
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)""",
         (
             symbol,
             bar_ts,
@@ -435,7 +463,7 @@ def _record_signal(conn, symbol: str, ev: dict, now: float) -> str:
             ev["vwap_dist_pct"],
             now,
             entry_price,
-            NOTIONAL,
+            notional_try,
             initial_stop,
             tp_price,
             entry_price,
@@ -444,99 +472,198 @@ def _record_signal(conn, symbol: str, ev: dict, now: float) -> str:
             entry_price,
             _net_pct(entry_price, entry_price),
             now,
+            portfolio_synced,
         ),
     )
     conn.commit()
+
+
+def _persist_blocked_signal(conn, symbol: str, ev: dict, block_reason: str) -> None:
+    conn.execute(
+        """INSERT INTO m5_squeeze_paper (
+            symbol, signal_bar_ts, bb_width_pct, max_bb_width_pct, stoch_k, stoch_d,
+            macd_line, vwap_dist_pct, status, block_reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'blocked', ?)""",
+        (
+            symbol,
+            int(ev["signal_bar_ts"]),
+            ev["bb_width_pct"],
+            ev["max_bb_width_pct"],
+            ev["stoch_k"],
+            ev["stoch_d"],
+            ev["macd_line"],
+            ev["vwap_dist_pct"],
+            block_reason,
+        ),
+    )
+    conn.commit()
+
+
+def _record_signal(conn, symbol: str, ev: dict, now: float) -> str:
+    """Sinyali idempotent olarak kaydeder; kurallar uygunsa izole paper pozisyon açar."""
+    status = _check_signal_eligibility(conn, symbol, ev, now)
+    if status != "eligible":
+        return status
+
+    entry_price, initial_stop, tp_price = _compute_entry_plan(ev)
+    _persist_open_signal(
+        conn,
+        symbol,
+        ev,
+        now,
+        entry_price=entry_price,
+        notional_try=NOTIONAL,
+        initial_stop=initial_stop,
+        tp_price=tp_price,
+        portfolio_synced=0,
+    )
     return "opened"
+
+
+def _evaluate_open_row_step(
+    row: dict,
+    market,
+    latest_bars_by_sym: dict[str, list[dict]],
+    now: float,
+    *,
+    manually_closed: bool = False,
+) -> dict:
+    """Tek bir açık pozisyon satırı için E2_STRUCTURAL_TRAIL adımını hesaplar."""
+    sym = row["symbol"]
+    entry = float(row["entry_price"])
+    notional = float(row.get("notional_try") or NOTIONAL)
+    opened_at = float(row["opened_at"] or now)
+    stop_price = float(row["trailing_stop_price"] or row["initial_stop_price"])
+    tp_price = float(row["tp_price"] or (entry * 1.04))
+    peak = float(row.get("peak_price") or entry)
+    be_armed = int(row.get("be_armed") or 0)
+
+    live_price = None
+    if market is not None:
+        ticker = (getattr(market, "tickers", {}) or {}).get(sym) or {}
+        p = ticker.get("price") or ticker.get("last") or ticker.get("last_price")
+        if p and float(p) > 0:
+            live_price = float(p)
+    bars = latest_bars_by_sym.get(sym) or []
+    last_bar = bars[-1] if bars else None
+    mark_price = live_price or (float(last_bar["c"]) if last_bar else entry)
+    bar_hi = max(mark_price, float(last_bar["h"]) if last_bar else mark_price)
+    bar_lo = min(mark_price, float(last_bar["l"]) if last_bar else mark_price)
+
+    if bar_hi > peak:
+        peak = bar_hi
+    peak_net_pct = ((peak - entry) / entry) * 100.0
+
+    exit_price = None
+    exit_reason = None
+    if manually_closed:
+        exit_price = mark_price
+        exit_reason = "manual_close"
+    elif bar_lo <= stop_price:
+        exit_price = stop_price
+        exit_reason = "trailing_stop" if be_armed else "structural_stop"
+    elif bar_hi >= tp_price:
+        exit_price = tp_price
+        exit_reason = "take_profit_4pct"
+    elif (now - opened_at) >= MAX_HOLD_SEC:
+        exit_price = mark_price
+        exit_reason = "time_4h"
+
+    if exit_price is not None and exit_reason is not None:
+        net_pct = _net_pct(entry, exit_price)
+        net_try = notional * (net_pct / 100.0)
+        return {
+            "action": "close",
+            "symbol": sym,
+            "signal_bar_ts": int(row["signal_bar_ts"]),
+            "exit_price": exit_price,
+            "exit_reason": exit_reason,
+            "net_pct": round(net_pct, 4),
+            "net_try": round(net_try, 2),
+            "peak": peak,
+            "peak_net_pct": round(peak_net_pct, 4),
+            "manually_closed": manually_closed,
+        }
+
+    prev_stop = stop_price
+    if peak_net_pct >= 1.5:
+        be_armed = 1
+        stop_price = max(stop_price, entry * 1.001, peak * 0.990)
+    mark_net = _net_pct(entry, mark_price)
+    return {
+        "action": "hold",
+        "symbol": sym,
+        "signal_bar_ts": int(row["signal_bar_ts"]),
+        "peak": peak,
+        "peak_net_pct": round(peak_net_pct, 4),
+        "stop_price": stop_price,
+        "stop_raised": stop_price > prev_stop + 1e-12,
+        "be_armed": be_armed,
+        "mark_price": mark_price,
+        "mark_net": round(mark_net, 4),
+    }
+
+
+def _apply_open_step_sync(conn, step: dict, now: float, *, sync_positions_table: bool = False) -> None:
+    if step["action"] == "close":
+        conn.execute(
+            """UPDATE m5_squeeze_paper
+               SET status = 'closed', closed_at = ?, exit_price = ?, exit_reason = ?,
+                   net_pnl_pct = ?, net_pnl_try = ?, peak_price = ?, peak_net_pct = ?,
+                   mark_price = ?, mark_net_pct = ?, marked_at = ?
+               WHERE symbol = ? AND signal_bar_ts = ?""",
+            (
+                now,
+                step["exit_price"],
+                step["exit_reason"],
+                step["net_pct"],
+                step["net_try"],
+                step["peak"],
+                step["peak_net_pct"],
+                step["exit_price"],
+                step["net_pct"],
+                now,
+                step["symbol"],
+                step["signal_bar_ts"],
+            ),
+        )
+    else:
+        conn.execute(
+            """UPDATE m5_squeeze_paper
+               SET peak_price = ?, peak_net_pct = ?, trailing_stop_price = ?, be_armed = ?,
+                   mark_price = ?, mark_net_pct = ?, marked_at = ?
+               WHERE symbol = ? AND signal_bar_ts = ?""",
+            (
+                step["peak"],
+                step["peak_net_pct"],
+                step["stop_price"],
+                step["be_armed"],
+                step["mark_price"],
+                step["mark_net"],
+                now,
+                step["symbol"],
+                step["signal_bar_ts"],
+            ),
+        )
+        if sync_positions_table:
+            conn.execute(
+                """UPDATE positions
+                   SET stop_price = ?, breakeven_hit = ?, peak_price = ?
+                   WHERE symbol = ? AND strategy = 'M5_SQUEEZE'""",
+                (
+                    step["stop_price"],
+                    bool(step["be_armed"]),
+                    step["peak"],
+                    step["symbol"],
+                ),
+            )
 
 
 def _update_open_positions(conn, market, latest_bars_by_sym: dict[str, list[dict]], now: float) -> None:
     rows = conn.execute("SELECT * FROM m5_squeeze_paper WHERE status = 'open' ORDER BY opened_at ASC").fetchall()
     for r in rows:
-        row = dict(r)
-        sym = row["symbol"]
-        entry = float(row["entry_price"])
-        notional = float(row.get("notional_try") or NOTIONAL)
-        opened_at = float(row["opened_at"] or now)
-        stop_price = float(row["trailing_stop_price"] or row["initial_stop_price"])
-        tp_price = float(row["tp_price"] or (entry * 1.04))
-        peak = float(row.get("peak_price") or entry)
-        be_armed = int(row.get("be_armed") or 0)
-
-        live_price = None
-        if market is not None:
-            ticker = (getattr(market, "tickers", {}) or {}).get(sym) or {}
-            p = ticker.get("price") or ticker.get("last")
-            if p and float(p) > 0:
-                live_price = float(p)
-        bars = latest_bars_by_sym.get(sym) or []
-        last_bar = bars[-1] if bars else None
-        mark_price = live_price or (float(last_bar["c"]) if last_bar else entry)
-        bar_hi = max(mark_price, float(last_bar["h"]) if last_bar else mark_price)
-        bar_lo = min(mark_price, float(last_bar["l"]) if last_bar else mark_price)
-
-        if bar_hi > peak:
-            peak = bar_hi
-        peak_net_pct = ((peak - entry) / entry) * 100.0
-
-        exit_price = None
-        exit_reason = None
-        if bar_lo <= stop_price:
-            exit_price = stop_price
-            exit_reason = "trailing_stop" if be_armed else "structural_stop"
-        elif bar_hi >= tp_price:
-            exit_price = tp_price
-            exit_reason = "take_profit_4pct"
-        elif (now - opened_at) >= MAX_HOLD_SEC:
-            exit_price = mark_price
-            exit_reason = "time_4h"
-
-        if exit_price is not None and exit_reason is not None:
-            net_pct = _net_pct(entry, exit_price)
-            net_try = notional * (net_pct / 100.0)
-            conn.execute(
-                """UPDATE m5_squeeze_paper
-                   SET status = 'closed', closed_at = ?, exit_price = ?, exit_reason = ?,
-                       net_pnl_pct = ?, net_pnl_try = ?, peak_price = ?, peak_net_pct = ?,
-                       mark_price = ?, mark_net_pct = ?, marked_at = ?
-                   WHERE symbol = ? AND signal_bar_ts = ?""",
-                (
-                    now,
-                    exit_price,
-                    exit_reason,
-                    round(net_pct, 4),
-                    round(net_try, 2),
-                    peak,
-                    round(peak_net_pct, 4),
-                    exit_price,
-                    round(net_pct, 4),
-                    now,
-                    sym,
-                    int(row["signal_bar_ts"]),
-                ),
-            )
-        else:
-            if peak_net_pct >= 1.5:
-                be_armed = 1
-                stop_price = max(stop_price, entry * 1.001, peak * 0.990)
-            mark_net = _net_pct(entry, mark_price)
-            conn.execute(
-                """UPDATE m5_squeeze_paper
-                   SET peak_price = ?, peak_net_pct = ?, trailing_stop_price = ?, be_armed = ?,
-                       mark_price = ?, mark_net_pct = ?, marked_at = ?
-                   WHERE symbol = ? AND signal_bar_ts = ?""",
-                (
-                    peak,
-                    round(peak_net_pct, 4),
-                    stop_price,
-                    be_armed,
-                    mark_price,
-                    round(mark_net, 4),
-                    now,
-                    sym,
-                    int(row["signal_bar_ts"]),
-                ),
-            )
+        step = _evaluate_open_row_step(dict(r), market, latest_bars_by_sym, now)
+        _apply_open_step_sync(conn, step, now, sync_positions_table=False)
     conn.commit()
 
 
@@ -565,7 +692,7 @@ async def _pick_universe(market) -> list[str]:
     return [s for s in DEFAULT_UNIVERSE if s != "BTCTRY"]
 
 
-async def scan_once(market) -> dict:
+async def scan_once(market, analyzer=None) -> dict:
     """Evreni bir kez tarar, M5 Squeeze sinyallerini işler ve açık pozisyonları günceller."""
     symbols = await _pick_universe(market)
     sem = asyncio.Semaphore(6)
@@ -602,13 +729,17 @@ async def scan_once(market) -> dict:
 
     now = time.time()
 
-    def db_step(conn):
-        ensure_schema(conn)
-        for sig in signals:
-            _record_signal(conn, sig["symbol"], sig, now)
-        _update_open_positions(conn, market, bars_by_sym, now)
+    if analyzer is None:
 
-    await database._run_db(db_step)
+        def db_step(conn):
+            ensure_schema(conn)
+            for sig in signals:
+                _record_signal(conn, sig["symbol"], sig, now)
+            _update_open_positions(conn, market, bars_by_sym, now)
+
+        await database._run_db(db_step)
+    else:
+        await _sync_with_analyzer(analyzer, market, signals, bars_by_sym, now)
 
     _scan_state.update(
         {
@@ -622,12 +753,110 @@ async def scan_once(market) -> dict:
     return dict(_scan_state)
 
 
-async def run(market) -> None:
+async def _sync_with_analyzer(
+    analyzer,
+    market,
+    signals: list[dict],
+    bars_by_sym: dict[str, list[dict]],
+    now: float,
+) -> None:
+    """Sinyalleri ve açık pozisyonları Sanal Portföy (`analyzer`) ile senkronize eder."""
+    # 1. Yeni sinyalleri kontrol et ve uygunsa gate-bypass ile Sanal Portföy'de aç
+    for sig in signals:
+        sym = sig["symbol"]
+        eligibility = await database._run_db(
+            lambda conn, _s=sym, _ev=sig: (ensure_schema(conn), _check_signal_eligibility(conn, _s, _ev, now))[1]
+        )
+        if eligibility != "eligible":
+            continue
+        _entry_est, initial_stop, tp_price = _compute_entry_plan(sig)
+        res = await analyzer.open_position_bypass_gates(
+            sym,
+            float(sig["price"]),
+            strat_name="M5_SQUEEZE",
+            order_value=NOTIONAL,
+            stop_price=initial_stop,
+            take_profit=tp_price,
+            entry_context={
+                "source": "m5_squeeze_paper",
+                "signal_bar_ts": int(sig["signal_bar_ts"]),
+                "bb_width_pct": sig["bb_width_pct"],
+                "max_bb_width_pct": sig["max_bb_width_pct"],
+                "stoch_k": sig["stoch_k"],
+                "stoch_d": sig["stoch_d"],
+                "macd_line": sig["macd_line"],
+                "vwap_dist_pct": sig["vwap_dist_pct"],
+            },
+        )
+        if res.get("action") == "BUY_SIGNAL":
+            fill = float(res["price"])
+            notional_try = float(res.get("order_value_try") or NOTIONAL)
+            await database._run_db(
+                lambda conn, _s=sym, _ev=sig, _f=fill, _n=notional_try: _persist_open_signal(
+                    conn,
+                    _s,
+                    _ev,
+                    now,
+                    entry_price=_f,
+                    notional_try=_n,
+                    initial_stop=initial_stop,
+                    tp_price=tp_price,
+                    portfolio_synced=1,
+                )
+            )
+        else:
+            reason = f"portfolio:{res.get('reason') or 'open_failed'}"
+            await database._run_db(lambda conn, _s=sym, _ev=sig, _r=reason: _persist_blocked_signal(conn, _s, _ev, _r))
+
+    # 2. Açık pozisyonları değerlendir, çıkışları ve trailing stop'ları portföyle senkronla
+    def fetch_open_sync(conn):
+        ensure_schema(conn)
+        return [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM m5_squeeze_paper WHERE status = 'open' ORDER BY opened_at ASC"
+            ).fetchall()
+        ]
+
+    open_rows = await database._run_db(fetch_open_sync)
+    for row in open_rows:
+        sym = row["symbol"]
+        synced = int(row.get("portfolio_synced") or 0) == 1
+        pos = analyzer.positions.get(sym)
+        in_portfolio = pos is not None and pos.get("strategy") == "M5_SQUEEZE"
+        manually_closed = synced and not in_portfolio
+
+        step = _evaluate_open_row_step(row, market, bars_by_sym, now, manually_closed=manually_closed)
+        if step["action"] == "close":
+            if in_portfolio and not manually_closed:
+                await analyzer.close_position(sym, float(step["exit_price"]), f"m5_squeeze_{step['exit_reason']}")
+            await database._run_db(
+                lambda conn, _st=step: (
+                    _apply_open_step_sync(conn, _st, now, sync_positions_table=False),
+                    conn.commit(),
+                )
+            )
+        else:
+            if in_portfolio:
+                pos["max_price"] = max(float(pos.get("max_price") or 0), float(step["peak"]))
+                if step["be_armed"] or step["stop_raised"]:
+                    pos["stop_price"] = step["stop_price"]
+                    pos["system_stop_price"] = step["stop_price"]
+                    pos["breakeven_hit"] = bool(step["be_armed"])
+            await database._run_db(
+                lambda conn, _st=step, _ip=in_portfolio: (
+                    _apply_open_step_sync(conn, _st, now, sync_positions_table=_ip),
+                    conn.commit(),
+                )
+            )
+
+
+async def run(market, analyzer=None) -> None:
     await database._run_db(ensure_schema)
     while True:
         try:
             if is_enabled():
-                await scan_once(market)
+                await scan_once(market, analyzer)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

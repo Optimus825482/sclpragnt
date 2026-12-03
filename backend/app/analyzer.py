@@ -491,6 +491,7 @@ class ScalpAnalyzer:
             "LLM_PAPER": "5m",
             "CHAT_PREDICTION": "1m",
             "GLOBAL_LEAD_LAG": "1m",
+            "M5_SQUEEZE": "5m",
         }.get(strat_name, "5m")
 
     def _entry_volume_ratio(self, symbol: str, details: dict | None = None) -> float | None:
@@ -819,6 +820,11 @@ class ScalpAnalyzer:
         if pos.get("strategy") == "LLM_PAPER":
             return await self._check_llm_paper_exit(symbol, price, pos)
 
+        # M5_SQUEEZE çıkışları m5_squeeze_paper (E2_STRUCTURAL_TRAIL) tarafından yönetilir;
+        # klasik / otonom scalper çıkış kuralları uygulanmaz (manuel kapatma hariç).
+        if pos.get("strategy") == "M5_SQUEEZE":
+            return None
+
         is_autonomous = pos.get("strategy") in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
 
         # Otonom: acil stop + kâr kilidi arming (system stop'tan ÖNCE — orijinal sıra).
@@ -1045,36 +1051,37 @@ class ScalpAnalyzer:
                     "timestamp": time.time(),
                 }
             )
-        tf = self._strategy_tf(pos.get("strategy", "CHAT_PREDICTION"))
-        current_bar = self._current_bar(symbol, tf)
-        if current_bar is not None:
-            cooldown_bars = (
-                config.VELOCITY_REENTRY_COOLDOWN_BARS
-                if closed_strategy in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
-                else config.COOLDOWN_BARS
-            )
-            self._cooldown_until[symbol] = current_bar + cooldown_bars
-        if reason.startswith("max_hold_") or reason in {
-            "early_failure_no_progress",
-            "stale_position_no_progress",
-            "pump_fast_fail_no_progress",
-        }:
-            self._timeout_block_until[symbol] = time.time() + config.TIMEOUT_REENTRY_BLOCK_SEC
-        elif reason in {"hard_stop_loss", "system_stop_loss", "llm_stop_loss", "pump_break_even_stop"}:
-            hard_stop_block_sec = (
-                config.VELOCITY_HARD_STOP_REENTRY_BLOCK_SEC
-                if closed_strategy in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
-                else config.HARD_STOP_REENTRY_BLOCK_SEC
-            )
-            self._hard_stop_block_until[symbol] = time.time() + hard_stop_block_sec
-        # A restart must not erase a documented 24h/2h re-entry block.
-        await self._persist_reentry_blocks(symbol)
-        # Strategy-level circuit breaker: judge the rolling expectancy after
-        # every closed trade; a breached floor pauses new entries.
-        try:
-            await strategy_breaker.evaluate_after_close(closed_strategy)
-        except Exception as exc:
-            print(f"[CircuitBreaker] değerlendirme hatası: {exc}", flush=True)
+        if closed_strategy != "M5_SQUEEZE":
+            tf = self._strategy_tf(pos.get("strategy", "CHAT_PREDICTION"))
+            current_bar = self._current_bar(symbol, tf)
+            if current_bar is not None:
+                cooldown_bars = (
+                    config.VELOCITY_REENTRY_COOLDOWN_BARS
+                    if closed_strategy in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
+                    else config.COOLDOWN_BARS
+                )
+                self._cooldown_until[symbol] = current_bar + cooldown_bars
+            if reason.startswith("max_hold_") or reason in {
+                "early_failure_no_progress",
+                "stale_position_no_progress",
+                "pump_fast_fail_no_progress",
+            }:
+                self._timeout_block_until[symbol] = time.time() + config.TIMEOUT_REENTRY_BLOCK_SEC
+            elif reason in {"hard_stop_loss", "system_stop_loss", "llm_stop_loss", "pump_break_even_stop"}:
+                hard_stop_block_sec = (
+                    config.VELOCITY_HARD_STOP_REENTRY_BLOCK_SEC
+                    if closed_strategy in ("CHAT_PREDICTION", "GLOBAL_LEAD_LAG")
+                    else config.HARD_STOP_REENTRY_BLOCK_SEC
+                )
+                self._hard_stop_block_until[symbol] = time.time() + hard_stop_block_sec
+            # A restart must not erase a documented 24h/2h re-entry block.
+            await self._persist_reentry_blocks(symbol)
+            # Strategy-level circuit breaker: judge the rolling expectancy after
+            # every closed trade; a breached floor pauses new entries.
+            try:
+                await strategy_breaker.evaluate_after_close(closed_strategy)
+            except Exception as exc:
+                print(f"[CircuitBreaker] değerlendirme hatası: {exc}", flush=True)
         return sig
 
     async def _record_trade(self, symbol, pos, exit_price, reason, commission=0.0):
@@ -2204,3 +2211,96 @@ class ScalpAnalyzer:
         self.positions[symbol] = pos
         sig = self._build_open_signal(symbol, fill, strat_name, pos, order_value, quantity)
         return await self._commit_position(symbol, fill, strat_name, pos, sig, next_cash, quantity)
+
+    async def open_position_bypass_gates(
+        self,
+        symbol: str,
+        entry_price: float,
+        *,
+        strat_name: str = "M5_SQUEEZE",
+        order_value: float = 1000.0,
+        stop_price: float | None = None,
+        take_profit: float | None = None,
+        entry_context: dict | None = None,
+    ) -> dict:
+        """Sanal Portföy giriş gate'lerini atlayarak doğrudan paper pozisyon açar.
+
+        Sadece fiziksel DB/cüzdan bütünlüğü (aynı sembolde açık pozisyon olmaması
+        ve yeterli nakit bulunması) kontrol edilir; max_open_positions, circuit
+        breaker, likidite/spread/hacim, auto_paper çakışma ve re-entry gate'leri
+        bypass edilir.
+        """
+        symbol = str(symbol).replace("_", "").upper()
+        async with self._open_position_lock:
+            db_positions = await database.load_positions()
+            if symbol not in self.positions and symbol in db_positions:
+                self.positions[symbol] = db_positions[symbol]
+            if symbol in self.positions or symbol in db_positions:
+                return {
+                    "action": "BUY_BLOCKED",
+                    "reason": "position_already_open",
+                    "symbol": symbol,
+                    "strategy": strat_name,
+                }
+
+            try_balance = float(await database.get_wallet_balance("TRY") or 0.0)
+            commission_rate = paper_ledger.commission_pct()
+            eff_order_value = float(order_value or 1000.0)
+            if try_balance < eff_order_value * (1 + commission_rate):
+                eff_order_value = (try_balance / (1 + commission_rate)) - 0.01
+            if eff_order_value < 100.0:
+                return {
+                    "action": "BUY_BLOCKED",
+                    "reason": "insufficient_paper_balance",
+                    "symbol": symbol,
+                    "strategy": strat_name,
+                }
+
+            fill, quantity, _commission, next_cash = self._build_position_fill(
+                float(entry_price), eff_order_value, try_balance
+            )
+            pos = self._build_position_dict(symbol, fill, quantity, strat_name, None, entry_context or {})
+            pos["stop_price"] = stop_price
+            pos["system_stop_price"] = stop_price
+            pos["take_profit"] = take_profit
+            pos["system_take_profit_price"] = take_profit
+            pos["system_exit_model"] = "m5_squeeze_structural_trail"
+            sig = self._build_open_signal(symbol, fill, strat_name, pos, eff_order_value, quantity)
+
+            self.positions[symbol] = pos
+            try:
+                await database.commit_open_position(
+                    symbol,
+                    symbol.replace("TRY", ""),
+                    next_cash,
+                    quantity,
+                    pos,
+                    sig,
+                    bypass_max_open=True,
+                )
+            except Exception as exc:
+                self.positions.pop(symbol, None)
+                error_text = str(exc).lower()
+                if any(
+                    token in error_text
+                    for token in ("duplicate key", "unique constraint", "already_open", "insufficient_paper_balance")
+                ):
+                    self.positions = await database.load_positions()
+                    reason = "insufficient_paper_balance" if "insufficient" in error_text else "position_already_open"
+                    return {
+                        "action": "BUY_BLOCKED",
+                        "reason": reason,
+                        "symbol": symbol,
+                        "strategy": strat_name,
+                    }
+                raise
+
+            return {
+                "action": "BUY_SIGNAL",
+                "symbol": symbol,
+                "price": fill,
+                "quantity": quantity,
+                "order_value_try": eff_order_value,
+                "trade_id": pos["trade_id"],
+                "strategy": strat_name,
+            }

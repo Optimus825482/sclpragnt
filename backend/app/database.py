@@ -5070,7 +5070,7 @@ async def backfill_replay_parity_observations(limit: int = 20_000, apply: bool =
     return await _run_db(op)
 
 
-async def commit_open_position(symbol, asset, cash_amount, asset_amount, pos, sig):
+async def commit_open_position(symbol, asset, cash_amount, asset_amount, pos, sig, *, bypass_max_open: bool = False):
     """Atomically persist wallet balances, position and opening decision."""
 
     def op(conn):
@@ -5079,7 +5079,7 @@ async def commit_open_position(symbol, asset, cash_amount, asset_amount, pos, si
         if existing:
             raise RuntimeError("already_open")
         open_count = int(conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0] or 0)
-        if int(config.MAX_OPEN_POSITIONS) > 0 and open_count >= int(config.MAX_OPEN_POSITIONS):
+        if not bypass_max_open and int(config.MAX_OPEN_POSITIONS) > 0 and open_count >= int(config.MAX_OPEN_POSITIONS):
             raise RuntimeError("max_open_positions_reached")
         cash_row = conn.execute(
             "SELECT amount FROM virtual_wallet WHERE asset=?" + " FOR UPDATE", (config.CASH_ASSET,)

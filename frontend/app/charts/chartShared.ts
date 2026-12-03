@@ -173,6 +173,7 @@ export const STRATEGY_LABEL_TR: Record<string, string> = {
     LLM_PAPER: "LLM Paper",
     GAINER_RADAR: "Gainer Radar",
     AUTO_PAPER: "🤖 Otonom Paper",
+    M5_SQUEEZE: "🌀 M5 Squeeze",
 };
 
 export function strategyLabelFor(p: { strategy?: string; entry_context?: any }) {
