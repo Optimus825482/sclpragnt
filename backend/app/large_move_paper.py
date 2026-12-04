@@ -115,6 +115,14 @@ def early_push_enabled() -> bool:
     return True if raw is None else str(raw).strip().lower() not in {"0", "false", "no", "off", ""}
 
 
+def paper_trade_enabled() -> bool:
+    """`LARGE_MOVE_PAPER_TRADE_ENABLED` (varsayılan KAPALI) — N=129 -92.8 bps zarar nedeniyle sadece izleme."""
+    raw = os.getenv("LARGE_MOVE_PAPER_TRADE_ENABLED")
+    if raw is None:
+        return False
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def should_push_early(symbol: str, now: float) -> bool:
     """Erken izleme push'u gönderilmeli mi? (spam koruması, saf fonksiyon)."""
     if not early_push_enabled():
@@ -1067,7 +1075,7 @@ async def run(market):
                 event = watch_notification(symbol, alert.seed, alert.stamp)
                 tasks.create_task(deliver_watch_push(event, alert))
                 await ws_manager.broadcast({"type": "large_move_alert", "data": event})
-            if alert.level == 15:
+            if alert.level == 15 and paper_trade_enabled():
                 book = None
                 max_age = RADAR_SIGNAL_AGE if from_radar else MAX_SIGNAL_AGE
                 if time.time() - alert.stamp / 1000 <= max_age:
@@ -1135,6 +1143,7 @@ async def run(market):
                     close_ms = int(time.time() // 60) * MINUTE
                     try:
                         from app import rest_budget as _rb
+
                         if not _rb.background_allowed(cost=5):
                             await asyncio.sleep(1)
                             continue
@@ -1146,8 +1155,7 @@ async def run(market):
                     # 6 sn aşılıyor ve HER turda traceback basılıyordu.
                     # Sembol listesi zaten önbellekli; süre env ile ayarlanır.
                     try:
-                        symbols = await asyncio.wait_for(
-                            trading_symbols(), timeout=_RADAR_SYMBOL_TIMEOUT_SEC)
+                        symbols = await asyncio.wait_for(trading_symbols(), timeout=_RADAR_SYMBOL_TIMEOUT_SEC)
                         await scan_missing_bars(symbols, trackers, accept, close_ms)
                     except asyncio.TimeoutError:
                         # Sembol listesi gecikince tarama atlanır — bu beklenen
@@ -1158,7 +1166,8 @@ async def run(market):
                             logger.warning(
                                 "Large-move radar: sembol listesi %.0f sn içinde "
                                 "gelmedi — bu tur atlandı (önbellek doluysa etkisiz)",
-                                _RADAR_SYMBOL_TIMEOUT_SEC)
+                                _RADAR_SYMBOL_TIMEOUT_SEC,
+                            )
                     except Exception:
                         _now = time.time()
                         if _now - _RADAR_LAST_ERR.get("t", 0.0) > 60:

@@ -139,6 +139,7 @@ async def test_worker_records_early_watch_silently_then_broadcasts_watch_and_sig
     market.add_bar_listener = add_listener
     market.remove_bar_listener = lambda listener: None
     clock = [31 * 60]
+    monkeypatch.setenv("LARGE_MOVE_PAPER_TRADE_ENABLED", "1")
     monkeypatch.setattr(large_move_paper, "time", SimpleNamespace(time=lambda: clock[0]))
     monkeypatch.setattr(large_move_paper, "open_trades", AsyncMock(return_value=[]))
     monkeypatch.setattr(large_move_paper, "refresh_followup_paths", AsyncMock())
@@ -537,6 +538,7 @@ async def test_worker_pushes_early_watch_at_plus_5_when_enabled(monkeypatch):
     market.add_bar_listener = add_listener
     market.remove_bar_listener = lambda listener: None
     clock = [31 * 60]
+    monkeypatch.setenv("LARGE_MOVE_PAPER_TRADE_ENABLED", "1")
     monkeypatch.setattr(large_move_paper, "time", SimpleNamespace(time=lambda: clock[0]))
     monkeypatch.setattr(large_move_paper, "open_trades", AsyncMock(return_value=[]))
     monkeypatch.setattr(large_move_paper, "refresh_followup_paths", AsyncMock())
@@ -735,3 +737,10 @@ async def test_update_peaks_tracks_high_and_reports_each_milestone_once(monkeypa
 
         events = await large_move_paper.update_peaks({"AAA": 1.14}, now=now + 60)
         assert len(events) == 1 and events[0]["milestone_pct"] == 8.0
+
+
+def test_large_move_paper_trade_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("LARGE_MOVE_PAPER_TRADE_ENABLED", raising=False)
+    assert large_move_paper.paper_trade_enabled() is False
+    monkeypatch.setenv("LARGE_MOVE_PAPER_TRADE_ENABLED", "1")
+    assert large_move_paper.paper_trade_enabled() is True
