@@ -62,3 +62,31 @@ def test_short_squeeze_without_macd_or_momentum_blocked(monkeypatch):
             )
         )
         assert block2 is None
+
+
+def test_super_scan_blocks_overextended_ret3():
+    from app import super_scan_notify
+    from app.routers import monitoring
+
+    fake_payload = {
+        "items": [
+            {
+                "symbol": "OPGTRY",
+                "score": 85.0,
+                "super_score": 90.0,
+                "price": 7.4,
+                "target_pct": 3.0,
+                "horizon_minutes": 60,
+                "atr_pct_15m": 1.5,
+                "ret3_pct": 3.1,
+                "sources": ["macd_mtf", "velocity"],
+            }
+        ]
+    }
+    with (
+        patch.object(monitoring, "super_scan_for_paper", AsyncMock(return_value=fake_payload)),
+        patch.object(super_scan_notify, "_recently_pushed", AsyncMock(return_value=False)),
+    ):
+        res = _run(super_scan_notify.run_once())
+    assert res["opened"] == 0
+    assert res["blocked"].get("overextended_ret3") == 1

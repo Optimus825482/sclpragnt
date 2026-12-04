@@ -13,6 +13,7 @@ taramadan beslenir. Bu döngü her `SUPER_SCAN_INTERVAL_SEC` saniyede:
 
 Salt okunur tarama + mevcut bildirim/işlem yollarının yeniden kullanımı.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -84,11 +85,23 @@ def _envelope(item: dict) -> dict:
         "score": score,
         "super_score": rank_score,
         "scan_evidence": {
-            key: item.get(key) for key in (
-                "sources", "source_families", "source_bonus", "cmc_bonus",
-                "cmc_flags", "score", "super_score", "detected_at",
-                "price", "target_pct", "horizon_minutes", "atr_pct_15m",
-                "oi_change_pct", "volume_24h_try", "confluence",
+            key: item.get(key)
+            for key in (
+                "sources",
+                "source_families",
+                "source_bonus",
+                "cmc_bonus",
+                "cmc_flags",
+                "score",
+                "super_score",
+                "detected_at",
+                "price",
+                "target_pct",
+                "horizon_minutes",
+                "atr_pct_15m",
+                "oi_change_pct",
+                "volume_24h_try",
+                "confluence",
             )
         },
         "target_pct": target,
@@ -123,8 +136,11 @@ async def run_once() -> dict:
     push_enabled = bool(getattr(config, "SUPER_SCAN_PUSH_ENABLED", False))
 
     items_all = payload.get("items") or []
-    candidates = sorted((item.get("paper_candidate") or item for item in items_all),
-                        key=lambda item: float(item.get("super_score") or 0), reverse=True)
+    candidates = sorted(
+        (item.get("paper_candidate") or item for item in items_all),
+        key=lambda item: float(item.get("super_score") or 0),
+        reverse=True,
+    )
     pushed = opened = attempted = 0
     blocked = Counter()
     for rank, item in enumerate(candidates, start=1):
@@ -135,6 +151,16 @@ async def run_once() -> dict:
         if item.get("paper_block_reason"):
             blocked[item["paper_block_reason"]] += 1
             continue
+        _ret3 = item.get("ret3_pct")
+        if _ret3 is None:
+            _cached = monitoring.get_cached_radar_candidate(str(item.get("symbol") or ""))
+            _ret3 = (_cached or {}).get("ret3_pct")
+        try:
+            if _ret3 is not None and float(_ret3) >= 2.5:
+                blocked["overextended_ret3"] += 1
+                continue
+        except (TypeError, ValueError):
+            pass
         symbol = str(item.get("symbol") or "")
         notif = _envelope(item)
         notif["scan_evidence"].update({"rank": rank, "minimum_rank_score": min_score, "top_n": top_n})
@@ -195,10 +221,16 @@ async def run_once() -> dict:
             blocked["paper_error"] += 1
             logger.debug("süper tarama paper açılışı hatası (%s): %s", symbol, exc)
     top_score = float(items_all[0].get("super_score") or 0) if items_all else 0.0
-    return {"scanned": payload.get("scanned") or 0, "eligible": payload.get("eligible") or 0,
-            "pushed": pushed, "attempted": attempted, "opened": opened, "blocked": dict(blocked),
-            "top_score": round(top_score, 1),
-            "push_enabled": push_enabled}
+    return {
+        "scanned": payload.get("scanned") or 0,
+        "eligible": payload.get("eligible") or 0,
+        "pushed": pushed,
+        "attempted": attempted,
+        "opened": opened,
+        "blocked": dict(blocked),
+        "top_score": round(top_score, 1),
+        "push_enabled": push_enabled,
+    }
 
 
 async def super_scan_loop() -> None:
