@@ -734,6 +734,26 @@ async def _entry_context(notification: dict) -> tuple[dict | None, dict | None, 
         return settings, None, None, False
 
     _source = str(notification.get("source") or "")
+    # Veri madenciliği kapısı (2026-12-04): llm_forecasts OOS `up` isabeti %24.0
+    # ölçüldüğü için LLM kendi başına asla otonom alım açamaz (yalnız veto kalır).
+    if _source == "llm_second_eye" or str(notification.get("mode") or "") == "llm_ikinci_goz":
+        return settings, _blocked(symbol, "llm_entry_disabled", source=_source or "llm_ikinci_goz"), symbol, False
+
+    # Veri madenciliği kapısı (2026-12-04): unified_candidate_outcomes (20k)
+    # OOS Hit=%0.0 çıkan saf `short_squeeze` sinyallerini macd_mtf/daily_momentum
+    # teyidi yoksa otonom girişte engelle.
+    _ev = notification.get("scan_evidence") if isinstance(notification.get("scan_evidence"), dict) else {}
+    _ev_sources = {
+        str(x).strip().lower() for x in ([*(_ev.get("sources") or []), *(_ev.get("source_families") or [])]) if x
+    }
+    if "short_squeeze" in _ev_sources and not (_ev_sources & {"macd_mtf", "daily_momentum"}):
+        return (
+            settings,
+            _blocked(symbol, "unprofitable_source_short_squeeze", sources=sorted(_ev_sources)),
+            symbol,
+            False,
+        )
+
     # 2026-11-25 (kullanıcı): TEK KANAL → SÜPER TARAMA. Otonom paper yalnız
     # süper taramanın ürettiği zarfları kabul eder; diğer radar/LLM yolları
     # işlem açamaz (SUPER_SCAN_ONLY=0 ile eski davranışa dönülür).
