@@ -9759,7 +9759,12 @@ async def open_auto_paper_trade(trade: dict, signal: dict) -> tuple[dict | None,
         ).fetchone()
         current_cash = float(cash_row[0] if cash_row else 0.0)
         order_value = float(trade.get("order_value_try") or 0)
-        commission_pct = paper_ledger.commission_pct()
+        # R4 (2026-12-05): maker (post-only) paper girişi kendi giriş oranını taşır.
+        commission_pct = (
+            float(trade["entry_commission_pct"])
+            if trade.get("entry_commission_pct") is not None
+            else paper_ledger.commission_pct()
+        )
         debit = order_value * (1 + commission_pct)
         if order_value <= 0 or current_cash + 1e-9 < debit:
             return (None, "insufficient_balance")
@@ -9853,6 +9858,22 @@ async def open_auto_paper_trade(trade: dict, signal: dict) -> tuple[dict | None,
     except Exception as exc:
         logger.exception("open_auto_paper_trade %s: %s", symbol, exc)
         return (None, "error")
+
+
+async def merge_auto_paper_entry_evidence(trade_id: int, patch: dict) -> None:
+    """R4: açılıştan SONRA gelen giriş kanıtını (ör. maker shadow sonucu) `entry_evidence`'a birleştirir."""
+
+    def op(conn):
+        conn.execute(
+            """INSERT INTO auto_paper_trade_diagnostics(trade_id, entry_evidence)
+               VALUES (?, ?::jsonb) ON CONFLICT (trade_id)
+               DO UPDATE SET entry_evidence = COALESCE(auto_paper_trade_diagnostics.entry_evidence, '{}'::jsonb)
+                                              || excluded.entry_evidence""",
+            (int(trade_id), _json_safe_dumps(patch)),
+        )
+        conn.commit()
+
+    await _run_db(op)
 
 
 async def get_open_auto_paper_trade(symbol: str) -> dict | None:

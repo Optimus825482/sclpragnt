@@ -1373,6 +1373,8 @@ async def _max_open_gate(symbol: str, settings: dict, current_price: float) -> d
     if max_open <= 0:
         return None
     open_count = len(await database.list_auto_paper_trades(status="open", apply_reports_baseline=False))
+    # R4: bekleyen maker girişleri de pozisyon yuvası tutar (dolunca açılacaklar).
+    open_count += len(_PENDING_MAKER)
     if open_count >= max_open:
         logger.warning("auto_paper %s: max acik pozisyon (%d/%d) - acilmadi (R3-06)", symbol, open_count, max_open)
         return _blocked(symbol, "max_open", price=current_price, open_count=open_count, max_open=max_open)
@@ -1392,6 +1394,378 @@ async def _sizing_gate(
         logger.warning("auto_paper %s giris engellendi: %s (R3-06)", symbol, gate.get("reason"))
         return balance, order_value, gate
     return balance, order_value, None
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-05 (R4, kullanıcı onaylı): MAKER (post-only) GİRİŞ SİMÜLASYONU — YALNIZ PAPER.
+# Gerçek borsa emri YOKTUR; sanal alış emri en iyi bid'e "konur" ve dolum
+# `paper_ledger.simulate_maker_entry` kuralıyla değerlendirilir: bekleme
+# penceresinde bid'in KESİN ALTINDA bir işlem/fiyat basılırsa bid'den dolar
+# (maker komisyonu, kayma 0). Dolmazsa geri dönüş (taker | cancel).
+#
+# Env (config.py'ye eklenmedi → DENEY_KAYDI churn'ü yok; os.getenv ile okunur):
+#   AUTO_PAPER_MAKER_ENTRY_MODE   off | shadow | live (vars. live). live = paper
+#                                 işlem maker dolumunu GERÇEKTEN kullanır.
+#   AUTO_PAPER_MAKER_WAIT_SEC     bekleme penceresi (vars. 30 sn, [1..300]).
+#   AUTO_PAPER_MAKER_FALLBACK     taker | cancel (vars. taker).
+#   AUTO_PAPER_MAKER_FALLBACK_MAX_DRIFT_PCT
+#                                 taker geri dönüşünde karar fiyatından en fazla
+#                                 bu kadar (%, vars. 0,5) YUKARI kayma kabul edilir;
+#                                 aşarsa sinyal bayat sayılır → iptal (maker_unfilled).
+#                                 Giriş yolunda ayrı bir "max entry drift" ayarı
+#                                 bulunmadığı için bu eşik burada tanımlandı.
+#   AUTO_PAPER_MAKER_POLL_SEC     fiyat yoklama aralığı (vars. 1 sn).
+#   AUTO_PAPER_MAKER_BOOK_MAX_AGE_SEC
+#                                 bid kaydı en fazla bu kadar eski olabilir (vars. 10 sn).
+#
+# YAKLAŞIM (bilinçli, muhafazakâr): basılan fiyatlar = WS aggTrade şeridi
+# (`market.trade_flow[sym]["_tape"]`) + ticker son fiyatı, ~1 sn yoklamayla.
+# Şerit yoksa yalnız son fiyat yoklanır → aradaki kısa dipler KAÇABİLİR, yani
+# dolum olduğundan AZ sayılır (maker avantajı abartılmaz). Kuyruk önceliği
+# modellenmez: "bid'e dokunmak" dolum sayılmaz, bid'in altında işlem gerekir.
+# Bekleyen giriş sembolü MEŞGUL sayar (dedup + max açık pozisyon).
+# Çıkış taker kalır.
+# ---------------------------------------------------------------------------
+_MAKER_MODES = ("off", "shadow", "live")
+#: sembol -> bekleyen maker girişinin durumu ({"task", "started_at", "bid", "notification_key", ...})
+_PENDING_MAKER: dict[str, dict] = {}
+#: shadow gözlem görevleri (iptal edilebilsin diye tutulur)
+_MAKER_SHADOW_TASKS: set = set()
+#: giriş dolumu geçersiz kılma (maker dolumu): {"slippage": 0.0, "commission_pct": maker}
+_entry_fill_override: ContextVar[dict | None] = ContextVar("auto_paper_entry_fill_override", default=None)
+
+
+def _env_float(name: str, default: float, lo: float, hi: float) -> float:
+    try:
+        val = float(os.getenv(name, "") or default)
+    except (TypeError, ValueError):
+        val = default
+    if not math.isfinite(val):
+        val = default
+    return max(lo, min(hi, val))
+
+
+def _maker_entry_mode() -> str:
+    """Geçersiz değer → "off" (güvenli: bugünkü taker davranışı)."""
+    mode = (os.getenv("AUTO_PAPER_MAKER_ENTRY_MODE", "live") or "live").strip().lower()
+    return mode if mode in _MAKER_MODES else "off"
+
+
+def _maker_wait_sec() -> float:
+    return _env_float("AUTO_PAPER_MAKER_WAIT_SEC", 30.0, 1.0, 300.0)
+
+
+def _maker_fallback() -> str:
+    fb = (os.getenv("AUTO_PAPER_MAKER_FALLBACK", "taker") or "taker").strip().lower()
+    return fb if fb in ("taker", "cancel") else "taker"
+
+
+def _maker_fallback_max_drift_pct() -> float:
+    return _env_float("AUTO_PAPER_MAKER_FALLBACK_MAX_DRIFT_PCT", 0.5, 0.0, 10.0)
+
+
+def _maker_poll_sec() -> float:
+    return _env_float("AUTO_PAPER_MAKER_POLL_SEC", 1.0, 0.05, 5.0)
+
+
+def _maker_best_bid(symbol: str, ref_price: float) -> tuple[float | None, str | None]:
+    """Likidite ön-kapısının da beslendiği orderbook önbelleğinden (`market.orderflow`) en iyi bid.
+
+    Dönüş: (bid, None) ya da (None, atlama_nedeni). Bayat/eksik/tutarsız bid → maker denenmez.
+    """
+    try:
+        flow = market.get_orderflow(symbol)
+    except Exception:  # noqa: BLE001
+        flow = None
+    if not isinstance(flow, dict):
+        return None, "no_orderbook"
+    bid, ask, upd = flow.get("bid_price"), flow.get("ask_price"), flow.get("updated_at")
+    if not isinstance(bid, (int, float)) or isinstance(bid, bool) or not math.isfinite(bid) or bid <= 0:
+        return None, "no_bid"
+    max_age = _env_float("AUTO_PAPER_MAKER_BOOK_MAX_AGE_SEC", 10.0, 0.5, 120.0)
+    if not isinstance(upd, (int, float)) or (time.time() - float(upd)) > max_age:
+        return None, "stale_orderbook"
+    if isinstance(ask, (int, float)) and ask > 0 and bid >= ask:
+        return None, "crossed_book"
+    # Bid karar fiyatının belirgin ÜSTÜNDEYSE (bayat son fiyat / bozuk kayıt) maker denenmez.
+    if ref_price > 0 and bid > ref_price * 1.005:
+        return None, "bid_above_last"
+    return float(bid), None
+
+
+def _maker_prints(symbol: str, since_ts: float) -> list[tuple[float, float]]:
+    """`since_ts` sonrası basılan (ts_sn, fiyat) listesi: aggTrade şeridi + ticker son fiyatı."""
+    out: list[tuple[float, float]] = []
+    try:
+        flows = getattr(market, "trade_flow", None)
+        bucket = flows.get(symbol) if isinstance(flows, dict) else None  # .get: defaultdict'e kayıt açmaz
+        tape = bucket.get("_tape") if isinstance(bucket, dict) else None
+        for row in list(tape or []):
+            ts = float(row.get("t") or 0) / 1000.0
+            px = float(row.get("p") or 0)
+            if ts >= since_ts and px > 0:
+                out.append((ts, px))
+    except Exception:  # noqa: BLE001 — şerit okunamazsa yalnız son fiyat
+        logger.debug("auto_paper %s maker: aggTrade şeridi okunamadı", symbol, exc_info=True)
+    try:
+        tk = market.get_ticker(symbol)
+        if isinstance(tk, dict) and not _candle_price(tk):
+            px = float(tk.get("last_price") or 0)
+            raw_ts = tk.get("exchange_event_time_ms") or tk.get("timestamp")
+            ts = float(raw_ts) / 1000.0 if raw_ts else 0.0
+            if px > 0 and ts >= since_ts:
+                out.append((ts, px))
+    except Exception:  # noqa: BLE001
+        logger.debug("auto_paper %s maker: ticker okunamadı", symbol, exc_info=True)
+    return out
+
+
+async def _maker_fresh_last_price(symbol: str) -> float | None:
+    """Taker geri dönüşü için taze son fiyat (WS ticker, bayatsa REST yedeği)."""
+    try:
+        tk = market.get_ticker(symbol)
+        if isinstance(tk, dict) and not _candle_price(tk):
+            px = float(tk.get("last_price") or 0)
+            ts = tk.get("exchange_event_time_ms") or tk.get("timestamp")
+            if px > 0 and math.isfinite(px) and ts and paper_ledger.is_fresh(ts, max_age_sec=60):
+                return px
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        px, _info = await _fresh_public_price(symbol, execution_only=True)
+        return float(px) if px and float(px) > 0 else None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("auto_paper %s maker: geri dönüş fiyatı alınamadı: %s", symbol, exc)
+        return None
+
+
+def _maker_saved_bps(decision_price: float, entry_price: float, entry_commission: float) -> float | None:
+    """Taker karşı-olgusuna (karar fiyatı + taker kayma + taker komisyon) göre birim maliyet tasarrufu (bps)."""
+    try:
+        taker_cost = decision_price * (1 + paper_ledger.slippage_pct()) * (1 + paper_ledger.commission_pct())
+        actual = float(entry_price) * (1 + float(entry_commission))
+        return round((taker_cost - actual) / taker_cost * 1e4, 2) if taker_cost > 0 else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+async def _maker_observe(symbol: str, decision_price: float, bid: float, t0: float, wait_sec: float) -> dict:
+    """Pencere boyunca (bloklamadan) yokla; dolum ya da süre dolumunda simülasyon sonucunu döndürür."""
+    poll = _maker_poll_sec()
+    seen: dict[tuple[float, float], None] = {}
+    deadline = t0 + wait_sec
+    while True:
+        for p in _maker_prints(symbol, t0):
+            seen[p] = None
+        sim = paper_ledger.simulate_maker_entry(decision_price, bid, list(seen), wait_sec, signal_ts=t0)
+        now = time.time()
+        if sim.get("filled") or now >= deadline:
+            sim["observed_prints"] = len(seen)
+            sim["waited_sec"] = round(min(now, deadline) - t0, 3)
+            return sim
+        await asyncio.sleep(max(0.0, min(poll, deadline - now)))
+
+
+def _maker_notification(notification: dict, evidence: dict) -> dict:
+    """Bildirimin kopyası + teşhis sözlüğüne `maker_entry` kanıtı (kayıt `entry_evidence`'a düşer)."""
+    diag = dict(notification.get("_paper_diagnostics") or {"schema_version": 1})
+    diag["maker_entry"] = evidence
+    return {**notification, "_paper_diagnostics": diag}
+
+
+async def _open_with_maker_fill(symbol, notification, bid, settings, order_value, balance):
+    """Maker dolumu: giriş = bid, kayma 0, maker komisyonu (ContextVar ile `_calc_exit_plan`'a geçer)."""
+    token = _entry_fill_override.set({"slippage": 0.0, "commission_pct": paper_ledger.maker_commission_pct()})
+    try:
+        return await _open_new_trade(symbol, notification, bid, settings, order_value=order_value, balance=balance)
+    finally:
+        _entry_fill_override.reset(token)
+
+
+async def _maker_entry_task(
+    symbol: str,
+    notification: dict,
+    decision_price: float,
+    bid: float,
+    settings: dict,
+    order_value: float | None,
+    balance: float | None,
+    t0: float,
+    wait_sec: float,
+    fallback: str,
+) -> dict | None:
+    """Bekleyen maker girişinin yaşam döngüsü (arka plan görevi). Sonunda sembol meşguliyeti kalkar."""
+    try:
+        sim = await _maker_observe(symbol, decision_price, bid, t0, wait_sec)
+        maker_c = paper_ledger.maker_commission_pct()
+        evidence = {
+            "mode": "live",
+            "bid": bid,
+            "decision_price": decision_price,
+            "wait_sec": wait_sec,
+            "waited_sec": sim.get("waited_sec"),
+            "observed_prints": sim.get("observed_prints"),
+            "filled": bool(sim.get("filled")),
+            "fill_time": sim.get("fill_time"),
+            "fallback": fallback,
+            "price_source": "ws_aggtrade_tape+ticker_last_poll",
+        }
+        if sim.get("filled"):
+            evidence.update(
+                entry_mode="maker",
+                fill_price=bid,
+                entry_commission_pct=maker_c,
+                saved_cost_bps=_maker_saved_bps(decision_price, bid, maker_c),
+            )
+            res = await _open_with_maker_fill(
+                symbol, _maker_notification(notification, evidence), bid, settings, order_value, balance
+            )
+            logger.info("auto_paper %s: MAKER dolumu bid=%.8f bekleme=%.1fs → %s", symbol, bid,
+                        sim.get("waited_sec") or 0.0, (res or {}).get("status"))
+            return res
+        last = await _maker_fresh_last_price(symbol)
+        drift_pct = ((last - decision_price) / decision_price * 100.0) if (last and decision_price > 0) else None
+        max_drift = _maker_fallback_max_drift_pct()
+        evidence.update(last_price_at_timeout=last, drift_pct=(round(drift_pct, 4) if drift_pct is not None else None),
+                        max_drift_pct=max_drift)
+        if fallback == "taker" and drift_pct is not None and drift_pct <= max_drift:
+            taker_c = paper_ledger.commission_pct()
+            evidence.update(
+                entry_mode="taker_fallback",
+                entry_commission_pct=taker_c,
+                saved_cost_bps=_maker_saved_bps(decision_price, last * (1 + paper_ledger.slippage_pct()), taker_c),
+            )
+            res = await _open_new_trade(
+                symbol, _maker_notification(notification, evidence), last, settings,
+                order_value=order_value, balance=balance,
+            )
+            logger.info("auto_paper %s: maker dolmadı → taker geri dönüşü (kayma %+.3f%%) → %s", symbol,
+                        drift_pct, (res or {}).get("status"))
+            return res
+        detail = "fallback_cancel" if fallback == "cancel" else ("no_fresh_price" if last is None else "drift_exceeded")
+        return _blocked(symbol, "maker_unfilled", price=last or decision_price, detail=detail, maker_entry=evidence)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — paper görevi sessiz ölmesin
+        logger.exception("auto_paper %s maker giriş görevi hatası: %s", symbol, exc)
+        return None
+    finally:
+        cur = _PENDING_MAKER.get(symbol)
+        if cur is not None and cur.get("task") is asyncio.current_task():
+            _PENDING_MAKER.pop(symbol, None)
+
+
+async def _maker_shadow_task(trade_id, symbol: str, decision_price: float, bid: float, t0: float,
+                             wait_sec: float, taker_entry: float | None) -> dict:
+    """Shadow: işlem taker açıldı; maker ne yapardı → `entry_evidence.maker_shadow`'a birleştirilir."""
+    try:
+        sim = await _maker_observe(symbol, decision_price, bid, t0, wait_sec)
+        maker_c = paper_ledger.maker_commission_pct()
+        result = {
+            "mode": "shadow",
+            "status": "done",
+            "bid": bid,
+            "decision_price": decision_price,
+            "wait_sec": wait_sec,
+            "would_fill": bool(sim.get("filled")),
+            "fill_price": sim.get("fill_price"),
+            "fill_time": sim.get("fill_time"),
+            "time_to_fill_sec": (round(sim["fill_time"] - t0, 3) if sim.get("fill_time") else None),
+            "observed_prints": sim.get("observed_prints"),
+            "taker_entry_price": taker_entry,
+            "would_save_bps": (_maker_saved_bps(decision_price, bid, maker_c) if sim.get("filled") else None),
+        }
+        logger.info("%s", json.dumps({"event": "auto_paper_maker_shadow", "trade_id": trade_id,
+                                      "symbol": symbol, **result}, default=str))
+        merge = getattr(database, "merge_auto_paper_entry_evidence", None)
+        if trade_id is not None and callable(merge):
+            try:
+                await merge(int(trade_id), {"maker_shadow": result})
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("auto_paper %s maker shadow kaydı yazılamadı: %s", symbol, exc)
+        return result
+    finally:
+        _MAKER_SHADOW_TASKS.discard(asyncio.current_task())
+
+
+def _maker_pending_gate(symbol: str, notification: dict) -> dict | None:
+    """Bekleyen maker girişi sembolü (ve aynı notification_key'i) MEŞGUL sayar."""
+    pending = _PENDING_MAKER.get(symbol)
+    if pending is not None:
+        return _blocked(symbol, "maker_pending", started_at=pending.get("started_at"), bid=pending.get("bid"))
+    key = notification.get("notification_key")
+    if key is not None and any(p.get("notification_key") == key for p in _PENDING_MAKER.values()):
+        return _blocked(symbol, "maker_pending", key=str(key))
+    return None
+
+
+async def _dispatch_entry(
+    symbol: str,
+    notification: dict,
+    current_price: float,
+    settings: dict,
+    order_value: float | None,
+    balance: float | None,
+) -> dict | None:
+    """Aşama 8 — giriş modu: off → taker; live → bekleyen maker (görev); shadow → taker + gözlem."""
+    mode = _maker_entry_mode()
+    if mode == "off":
+        return await _open_new_trade(symbol, notification, current_price, settings,
+                                     order_value=order_value, balance=balance)
+    bid, skip = _maker_best_bid(symbol, current_price)
+    wait_sec = _maker_wait_sec()
+    t0 = time.time()
+    if bid is None:
+        evidence = {"mode": mode, "entry_mode": "taker", "maker_skipped": skip}
+        return await _open_new_trade(symbol, _maker_notification(notification, evidence), current_price, settings,
+                                     order_value=order_value, balance=balance)
+    if mode == "shadow":
+        evidence = {"mode": "shadow", "entry_mode": "taker", "status": "observing", "bid": bid,
+                    "decision_price": current_price, "wait_sec": wait_sec, "started_at": t0}
+        notif = _maker_notification(notification, {"mode": "shadow", "entry_mode": "taker"})
+        notif["_paper_diagnostics"]["maker_shadow"] = evidence
+        res = await _open_new_trade(symbol, notif, current_price, settings, order_value=order_value, balance=balance)
+        if isinstance(res, dict) and res.get("status") == "opened":
+            taker_entry = None
+            try:
+                taker_entry = paper_ledger.entry_fill(current_price, paper_ledger.slippage_pct())
+            except Exception:  # noqa: BLE001
+                pass
+            task = asyncio.create_task(
+                _maker_shadow_task(res.get("trade_id"), symbol, current_price, bid, t0, wait_sec, taker_entry)
+            )
+            _MAKER_SHADOW_TASKS.add(task)
+        return res
+    # live: sanal post-only emir bid'e konur; sembol pencere boyunca meşgul.
+    fallback = _maker_fallback()
+    entry = {"started_at": t0, "bid": bid, "notification_key": notification.get("notification_key"),
+             "decision_price": current_price, "wait_sec": wait_sec, "fallback": fallback}
+    _PENDING_MAKER[symbol] = entry
+    try:
+        entry["task"] = asyncio.create_task(
+            _maker_entry_task(symbol, notification, current_price, bid, settings, order_value, balance,
+                              t0, wait_sec, fallback)
+        )
+    except Exception:
+        _PENDING_MAKER.pop(symbol, None)
+        raise
+    logger.info("auto_paper %s: maker girişi BEKLİYOR bid=%.8f (son %.8f) pencere=%.0fs geri dönüş=%s",
+                symbol, bid, current_price, wait_sec, fallback)
+    return {"status": "pending_maker", "reason": "maker_pending", "symbol": symbol, "bid": bid,
+            "wait_sec": wait_sec, "fallback": fallback}
+
+
+def _cancel_maker_tasks() -> None:
+    """Bekleyen maker/shadow görevlerini iptal et (reset/durdurma)."""
+    for p in list(_PENDING_MAKER.values()):
+        task = p.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+    _PENDING_MAKER.clear()
+    for task in list(_MAKER_SHADOW_TASKS):
+        if not task.done():
+            task.cancel()
+    _MAKER_SHADOW_TASKS.clear()
 
 
 async def _try_open_impl(notification: dict) -> dict | None:
@@ -1419,6 +1793,11 @@ async def _try_open_impl(notification: dict) -> dict | None:
             return block
         if not symbol:
             return None
+
+        # Bekleyen maker girişi (R4) sembolü meşgul sayar — dedup.
+        block = _maker_pending_gate(symbol, notification)
+        if block is not None:
+            return block
 
         # Açık pozisyon tek okuma: dedup + TP-güncelleme kararı paylaşır
         open_trade = await database.get_open_auto_paper_trade(symbol)
@@ -1469,10 +1848,10 @@ async def _try_open_impl(notification: dict) -> dict | None:
                 "position_limit",
                 "sizing",
             ]
-        # 8) Yeni pozisyon aç (atomik; DB tarafında çift-açılış kontrolü de var)
-        return await _open_new_trade(
-            symbol, notification, current_price, settings, order_value=order_value, balance=balance
-        )
+        # 8) Yeni pozisyon aç (atomik; DB tarafında çift-açılış kontrolü de var).
+        # R4: giriş modu (maker live/shadow/off) `_dispatch_entry` içinde; live'da
+        # sanal post-only emir bekler ve `pending_maker` döner (görev sonra açar).
+        return await _dispatch_entry(symbol, notification, current_price, settings, order_value, balance)
     except Exception as exc:
         logger.exception("auto_paper try_open: %s", exc)
         return _blocked(
@@ -1912,8 +2291,13 @@ def _exit_fill_and_quantity(current_price: float, order_value: float) -> tuple[f
     hesaplanır — aksi halde bakiye komisyon kadar aşılırdı.
     """
     commission_pct = paper_ledger.commission_pct()
-    max_cost = order_value / (1 + commission_pct)
     entry_slip = paper_ledger.slippage_pct()
+    # R4: maker dolumu → giriş kayması 0, maker komisyonu (yalnız giriş bacağı).
+    override = _entry_fill_override.get()
+    if override is not None:
+        commission_pct = float(override.get("commission_pct", commission_pct))
+        entry_slip = float(override.get("slippage", entry_slip))
+    max_cost = order_value / (1 + commission_pct)
     fill_entry = paper_ledger.entry_fill(current_price, entry_slip)
     quantity = max_cost / fill_entry if fill_entry > 0 else 0
     return fill_entry, quantity, fill_entry * quantity
@@ -2030,6 +2414,11 @@ async def _calc_exit_plan(
 
     commission_pct = paper_ledger.commission_pct()
     cost_markup = paper_ledger.round_trip_markup(commission_pct, paper_ledger.slippage_pct(), exit_kind="take_profit")
+    _fill_override = _entry_fill_override.get()
+    if _fill_override is not None and "commission_pct" in _fill_override:
+        # R4: giriş bacağı maker → markup'taki giriş komisyonu maker oranıyla değişir
+        # (çıkış bacağı taker/TP-maker kuralı aynen kalır).
+        cost_markup = cost_markup - commission_pct + float(_fill_override["commission_pct"])
     if plan_exit is not None:
         # Plan brüt hedefi ücret+kaymayı ZATEN içerir → mark-up ikinci kez eklenmez.
         cost_markup = 0.0
@@ -2257,6 +2646,10 @@ def _build_trade_record(symbol: str, notification: dict, plan: dict, settings: d
         "created_at": now,
         "updated_at": now,
     }
+    # R4: maker girişinde giriş komisyonu maker oranıdır → cüzdan düşümü ve PnL bu oranla.
+    _fill_override = _entry_fill_override.get()
+    if _fill_override is not None and "commission_pct" in _fill_override:
+        trade_data["entry_commission_pct"] = float(_fill_override["commission_pct"])
     diagnostics = notification.get("_paper_diagnostics")
     if diagnostics is not None:
         trade_data["diagnostics"] = {
@@ -3726,10 +4119,16 @@ def _final_close_totals(trade: dict, exit_price: float, reason: str, fills: list
     entry_price = float(trade["entry_price"])
     quantity = float(trade.get("initial_quantity") or trade["quantity"])
     rem = trade.get("remaining_qty")
+    # R4: giriş bacağı satırdaki oranla (maker girişte maker); yoksa efektif taker.
+    _ec_row = trade.get("entry_commission_pct")
     if rem is None:
-        return paper_ledger.settle_close(entry_price, exit_price, quantity, exit_kind=reason)
+        return paper_ledger.settle_close(
+            entry_price, exit_price, quantity, exit_kind=reason, entry_commission=_ec_row
+        )
     remaining = float(rem)
-    settled = dict(paper_ledger.settle_close(entry_price, exit_price, remaining, exit_kind=reason))
+    settled = dict(
+        paper_ledger.settle_close(entry_price, exit_price, remaining, exit_kind=reason, entry_commission=_ec_row)
+    )
     realized = float(trade.get("realized_pnl_try") or 0.0)
     partial_fees = 0.0
     ec = trade.get("entry_commission_pct")
@@ -4580,6 +4979,7 @@ def reset_state():
     )
     _stop_loss_cooldowns.clear()
     _post_win_cooldowns.clear()
+    _cancel_maker_tasks()
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -4670,6 +5070,7 @@ def start_auto_paper_loop() -> bool:
 def stop_auto_paper_loop():
     """Döngüyü durdur (arka plan task havuzundan çıkar)."""
     global _loop_task
+    _cancel_maker_tasks()
     if _loop_task is not None:
         _loop_task.cancel()
         _background_tasks.discard(_loop_task)

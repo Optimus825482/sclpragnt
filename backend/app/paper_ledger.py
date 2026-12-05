@@ -232,8 +232,11 @@ def round_trip_markup(commission: float | None = None, slippage: float | None = 
 
 def settle_close(entry_price: float, exit_price: float, quantity: float,
                  commission: float | None = None, slippage: float | None = None,
-                 exit_kind: str | None = None) -> dict:
+                 exit_kind: str | None = None, entry_commission: float | None = None) -> dict:
     """Kapanış muhasebesi: satış dolumu, iki bacak komisyonu, net PnL.
+
+    ``entry_commission`` (R4): giriş bacağı oranı ayrıysa (maker giriş) verilir;
+    yoksa ``commission`` (ya da efektif oran) iki bacakta da kullanılır.
 
     ``exit_price`` kayma ÖNCESİ çıkış fiyatıdır (bkz. `exit_fill`). Dönen
     ``pnl`` round-trip NET değerdir; ``pnl_pct`` aynı tabandan (giriş notional)
@@ -247,7 +250,8 @@ def settle_close(entry_price: float, exit_price: float, quantity: float,
     else:
         c_exit = c
         fill = sell_fill(exit_price, slippage)
-    entry_commission = float(entry_price) * float(quantity) * c
+    c_entry = c if entry_commission is None else float(entry_commission)
+    entry_commission = float(entry_price) * float(quantity) * c_entry
     exit_commission = fill * float(quantity) * c_exit
     total_commission = entry_commission + exit_commission
     gross_pnl = (fill - float(entry_price)) * float(quantity)
