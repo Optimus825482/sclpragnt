@@ -120,6 +120,34 @@ def _envelope(item: dict) -> dict:
     }
 
 
+def _meta_label_skip(item: dict, notif: dict, stats: Counter) -> bool:
+    """Meta-label olasılığını zarfa ekler; yalnız filter modunda True (atla) döner. Asla raise etmez."""
+    try:
+        from app import meta_label
+        from app.routers import monitoring
+
+        if meta_label.mode() == "off":
+            return False
+        cand = dict(monitoring.get_cached_radar_candidate(str(item.get("symbol") or "")) or {})
+        cand.update({k: v for k, v in item.items() if v is not None})
+        cand["scan_evidence"] = notif.get("scan_evidence") or {}
+        prob, allow = meta_label.decide(cand)
+        if prob is None:
+            return False
+        notif["meta_prob"] = round(prob, 4)
+        notif["scan_evidence"]["meta_prob"] = round(prob, 4)  # diagnostics.scan içinde saklanır
+        stats["scored"] += 1
+        if prob < meta_label.min_prob():
+            stats["would_block"] += 1
+        if not allow:
+            logger.info("meta_label_low %s p=%.3f", item.get("symbol"), prob)
+            return True
+        logger.debug("meta_label %s p=%.3f mod=%s", item.get("symbol"), prob, meta_label.mode())
+    except Exception as exc:
+        logger.debug("meta_label hata: %s", exc)
+    return False
+
+
 async def run_once() -> dict:
     """Tek tur: tara → en iyi N adayı bildir/işle. Hata fırlatmaz."""
     from app.routers import monitoring, auto_paper
@@ -144,6 +172,7 @@ async def run_once() -> dict:
     )
     pushed = opened = attempted = 0
     blocked = Counter()
+    meta_stats: Counter = Counter()
     for rank, item in enumerate(candidates, start=1):
         if attempted >= top_n:
             break
@@ -186,6 +215,9 @@ async def run_once() -> dict:
         symbol = str(item.get("symbol") or "")
         notif = _envelope(item)
         notif["scan_evidence"].update({"rank": rank, "minimum_rank_score": min_score, "top_n": top_n})
+        if _meta_label_skip(item, notif, meta_stats):
+            blocked["meta_label_low"] += 1
+            continue
         in_cooldown = await _recently_pushed(symbol, cooldown)
         if in_cooldown and (
             getattr(config, "AUTO_PAPER_ONLY_ON_PUSH", False)
@@ -250,6 +282,7 @@ async def run_once() -> dict:
         "attempted": attempted,
         "opened": opened,
         "blocked": dict(blocked),
+        "meta_label": dict(meta_stats),
         "top_score": round(top_score, 1),
         "push_enabled": push_enabled,
     }

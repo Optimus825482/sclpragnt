@@ -1251,6 +1251,9 @@ async def startup_services():
     await asyncio.sleep(_yield)
     _start_background(retention_loop, "retention")
     await asyncio.sleep(_yield)
+    from app.drift_monitor import drift_monitor_loop
+    _start_background(drift_monitor_loop, "drift-monitor")
+    await asyncio.sleep(_yield)
     _start_background(ml_training_loop, "ml_training")
     await asyncio.sleep(_yield)
     # 2026-10-18: MA şerit BUY sinyal izleyici (yalnız yönetici sayfası; emir/bildirim yok). MA_BUY_TRACKER_ENABLED=0 → döngü boşta.

@@ -612,6 +612,22 @@ async def init_db():
         conn.execute("ALTER TABLE auto_paper_trades ADD COLUMN IF NOT EXISTS max_hold_minutes DOUBLE PRECISION")
         # 2026-10-27 (işlem planı): plan işleminin exit_at / grace_minutes / plan_key'i (JSON metin). NULL = plansız.
         conn.execute("ALTER TABLE auto_paper_trades ADD COLUMN IF NOT EXISTS plan_context TEXT")
+        # 2026-12-05 (R1, gerçek kısmi kâr al): kısmi satış bacakları. `quantity`
+        # DAİMA giriş miktarıdır; `remaining_qty` açık kalan miktar (NULL = hiç
+        # kısmi satış yok → quantity). `realized_pnl_try` kısmi bacakların net
+        # PnL'i (giriş komisyonu payı dahil). Kapanışta toplam PnL `pnl`'e yazılır.
+        # `entry_atr15_pct` (R2): MFE/MAE'yi ATR birimine çevirmek için giriş ATR15 %.
+        conn.execute("ALTER TABLE auto_paper_trades ADD COLUMN IF NOT EXISTS remaining_qty DOUBLE PRECISION")
+        conn.execute("ALTER TABLE auto_paper_trades ADD COLUMN IF NOT EXISTS realized_pnl_try DOUBLE PRECISION")
+        conn.execute("ALTER TABLE auto_paper_trades ADD COLUMN IF NOT EXISTS entry_atr15_pct DOUBLE PRECISION")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS auto_paper_fills ("
+            "id BIGSERIAL PRIMARY KEY, trade_id BIGINT NOT NULL, leg_no INTEGER NOT NULL, "
+            "side TEXT NOT NULL, qty DOUBLE PRECISION NOT NULL, price DOUBLE PRECISION NOT NULL, "
+            "fee_try DOUBLE PRECISION NOT NULL DEFAULT 0, reason TEXT, ts DOUBLE PRECISION NOT NULL, "
+            "UNIQUE (trade_id, leg_no))"
+        )
+        _mark_auto_paper_fills_schema_ready()
         conn.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS entry_commission_pct DOUBLE PRECISION")
         conn.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_commission_pct DOUBLE PRECISION")
         conn.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS exit_commission_pct DOUBLE PRECISION")
@@ -974,6 +990,24 @@ def _row_leg_pct(row, idx: int) -> float:
         return _legacy_wallet_commission_pct()
 
 
+# 2026-12-05 (R1): `auto_paper_fills` + `remaining_qty`/`realized_pnl_try` şeması
+# hazır mı? `init_db` göç adımında True yapılır. Kapalıyken mutabakat/kapanış
+# SQL'i ESKİ (tek bacaklı) metniyle çalışır — eski şemalı sahte/sqlite test
+# bağlantıları ve göç öncesi süreç bozulmaz. Postgres'te başarısız bir sorgu
+# transaction'ı iptal ettiği için try/except yerine bu bayrak kullanılır.
+_AUTO_PAPER_FILLS_READY = False
+
+
+def _mark_auto_paper_fills_schema_ready(ready: bool = True) -> None:
+    global _AUTO_PAPER_FILLS_READY
+    _AUTO_PAPER_FILLS_READY = bool(ready)
+
+
+def auto_paper_fills_ready() -> bool:
+    """Kısmi satış defteri (R1) kullanılabilir mi?"""
+    return bool(_AUTO_PAPER_FILLS_READY)
+
+
 def _scalar_or_none(conn, sql, params=()):
     """Tek değerli toplam sorgusu; satır/değer yoksa None (çağıran yedeğe düşer)."""
     row = conn.execute(sql, params).fetchone()
@@ -1014,8 +1048,11 @@ def _chronological_overallocation_candidates(conn):
     # otonom pozisyonların borcu aşırı-tahsis modeline hiç girmiyor, model nakdi
     # gerçekte olandan yüksek gösteriyordu — oysa `reconcile_portfolio` aynı
     # maliyeti `open_cost`'a katıyor (çelişkili çıktı).
+    # R1: kısmi satış bacakları ayrı kredi olayıdır; son bacak `remaining_qty`
+    # (NULL → quantity: eski tek bacaklı satır) üzerinden kurulur.
+    _qty_col = "COALESCE(remaining_qty,quantity)" if _AUTO_PAPER_FILLS_READY else "quantity"
     ap_trades = conn.execute(
-        "SELECT entry_time,exit_time,order_value_try,quantity,status,exit_price,"
+        "SELECT entry_time,exit_time,order_value_try," + _qty_col + ",status,exit_price,"
         "entry_commission_pct,exit_commission_pct FROM auto_paper_trades"
         + (" WHERE status='open' OR exit_time>?" if cutoff else ""),
         (cutoff,) if cutoff else (),
@@ -1030,6 +1067,16 @@ def _chronological_overallocation_candidates(conn):
             events.append((float(row[0] or 0), 0, "debit", None, debit))
             exit_notional = (float(row[5] or 0) * qty) if row[5] is not None else 0.0
             events.append((float(row[1] or 0), 1, "credit", None, exit_notional * (1 - _row_leg_pct(row, 7))))
+    if _AUTO_PAPER_FILLS_READY:
+        fill_rows = conn.execute(
+            "SELECT f.ts, f.qty*f.price - f.fee_try FROM auto_paper_fills f "
+            "JOIN auto_paper_trades t ON t.id=f.trade_id "
+            "WHERE f.side='SELL' AND COALESCE(f.reason,'') <> 'final'"
+            + (" AND (t.status='open' OR t.exit_time>?)" if cutoff else ""),
+            (cutoff,) if cutoff else (),
+        ).fetchall()
+        for row in fill_rows:
+            events.append((float(row[0] or 0), 1, "credit", None, float(row[1] or 0)))
     positions = conn.execute(
         "SELECT symbol,entry_time,entry_price,quantity,entry_commission_pct FROM positions"
     ).fetchall()
@@ -1128,7 +1175,17 @@ def _combined_realized_pnl_sync(conn, cutoff: float) -> float:
                      WHERE status = 'closed' AND (? = 0 OR exit_time > ?)), 0)""",
         (cutoff, cutoff, cutoff, cutoff),
     ).fetchone()
-    return float(row[0] or 0) if row is not None else 0.0
+    total = float(row[0] or 0) if row is not None else 0.0
+    if _AUTO_PAPER_FILLS_READY:
+        # R1: AÇIK işlemlerin kısmi satış bacakları da realize edilmiştir (nakit
+        # cüzdana girdi). Kapanışta bu tutar `pnl` toplamına katılır → çift sayım yok.
+        total += float(
+            _scalar_or_none(
+                conn, "SELECT COALESCE(SUM(realized_pnl_try),0) FROM auto_paper_trades WHERE status='open'"
+            )
+            or 0.0
+        )
+    return total
 
 
 def _portfolio_reconcile_figures(conn, cutoff: float) -> _ReconcileFigures:
@@ -1151,16 +1208,27 @@ def _portfolio_reconcile_figures(conn, cutoff: float) -> _ReconcileFigures:
     main_open_cost = float(
         conn.execute("SELECT COALESCE(SUM(entry_price*quantity),0) FROM positions").fetchone()[0] or 0
     )
-    auto_open_cost = float(
-        conn.execute("SELECT COALESCE(SUM(order_value_try),0) FROM auto_paper_trades WHERE status='open'").fetchone()[0]
-        or 0
+    # R1: kısmi satılmış açık işlemde maliyet yalnız KALAN pay kadardır
+    # (order_value × remaining/quantity); satılan payın maliyeti realize PnL'e
+    # (`realized_pnl_try`) gömülüdür. Şema hazır değilse eski SQL (bacaksız).
+    _ap_share = (
+        "order_value_try*(CASE WHEN remaining_qty IS NOT NULL AND quantity > 0 "
+        "THEN remaining_qty/quantity ELSE 1 END)"
+        if _AUTO_PAPER_FILLS_READY
+        else "order_value_try"
     )
+    _ap_cost_sql = (
+        f"SELECT COALESCE(SUM({_ap_share}),0) FROM auto_paper_trades WHERE status='open'"
+        if _AUTO_PAPER_FILLS_READY
+        else "SELECT COALESCE(SUM(order_value_try),0) FROM auto_paper_trades WHERE status='open'"
+    )
+    auto_open_cost = float(conn.execute(_ap_cost_sql).fetchone()[0] or 0)
     main_open_commission = _scalar_or_none(
         conn, "SELECT COALESCE(SUM(entry_price*quantity*COALESCE(entry_commission_pct,?)),0) FROM positions", (legacy,)
     )
     auto_open_commission = _scalar_or_none(
         conn,
-        "SELECT COALESCE(SUM(order_value_try*COALESCE(entry_commission_pct,?)),0) "
+        f"SELECT COALESCE(SUM({_ap_share}*COALESCE(entry_commission_pct,?)),0) "
         "FROM auto_paper_trades WHERE status='open'",
         (legacy,),
     )
@@ -4761,7 +4829,11 @@ async def get_dashboard_summary() -> dict:
         pos_rows = conn.execute("SELECT entry_price, quantity FROM positions").fetchall()
         open_count = len(pos_rows)
         pos_value = sum(float(r[0] or 0) * float(r[1] or 0) for r in pos_rows)
-        ap_rows = conn.execute("SELECT entry_price, quantity FROM auto_paper_trades WHERE status='open'").fetchall()
+        # R1: kısmi satılmış işlemde yalnız KALAN miktar portföyde.
+        _ap_qty = "COALESCE(remaining_qty, quantity)" if _AUTO_PAPER_FILLS_READY else "quantity"
+        ap_rows = conn.execute(
+            f"SELECT entry_price, {_ap_qty} FROM auto_paper_trades WHERE status='open'"
+        ).fetchall()
         ap_value = sum(float(r[0] or 0) * float(r[1] or 0) for r in ap_rows)
         total_value = balance + pos_value + ap_value
         portfolio = {
@@ -9696,14 +9768,20 @@ async def open_auto_paper_trade(trade: dict, signal: dict) -> tuple[dict | None,
             "INSERT INTO virtual_wallet(asset,amount) VALUES(?,?) ON CONFLICT(asset) DO UPDATE SET amount=excluded.amount",
             (config.CASH_ASSET, next_cash),
         )
+        # R2: giriş ATR15 % yalnız şema hazırsa yazılır (eski şemalı test/DB bozulmaz).
+        _atr_on = _AUTO_PAPER_FILLS_READY
         row = conn.execute(
             """INSERT INTO auto_paper_trades
                (symbol, side, status, notification_id, notification_key, entry_price, quantity, order_value_try,
                 stop_loss, take_profit, peak_price, entry_time,
                 notification_score, notification_target_pct, notification_expected_price,
                 created_at, updated_at, entry_commission_pct, exit_profile, max_hold_minutes, plan_context,
-                entry_volume_ratio, oi_change_pct)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *""",
+                entry_volume_ratio, oi_change_pct"""
+            + (", entry_atr15_pct" if _atr_on else "")
+            + """)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"""
+            + (",?" if _atr_on else "")
+            + ") RETURNING *",
             (
                 symbol,
                 trade.get("side", "LONG"),
@@ -9728,7 +9806,8 @@ async def open_auto_paper_trade(trade: dict, signal: dict) -> tuple[dict | None,
                 trade.get("plan_context"),
                 trade.get("entry_volume_ratio"),
                 trade.get("oi_change_pct"),
-            ),
+            )
+            + ((trade.get("entry_atr15_pct"),) if _atr_on else ()),
         ).fetchone()
         if row is not None and trade.get("diagnostics") is not None:
             conn.execute(
@@ -9982,6 +10061,30 @@ async def get_closed_auto_paper_trades_for_calibration(limit: int = 3000) -> lis
     return await _run_db(op)
 
 
+async def get_closed_auto_paper_trades_for_exit_calibration(limit: int = 5000) -> list[dict]:
+    """R2: MFE/MAE çıkış kalibrasyonu için kapanmış işlemler (SALT OKUMA).
+
+    `scripts/calibrate_exit_mfe_mae.py` kullanır. `entry_atr15_pct` yalnız şema
+    hazırsa okunur (yoksa None; betik ATR'siz satırları atlar ya da varsayılan
+    ATR ile doldurur).
+    """
+    atr_col = "entry_atr15_pct" if _AUTO_PAPER_FILLS_READY else "NULL AS entry_atr15_pct"
+
+    def op(conn):
+        rows = conn.execute(
+            f"""SELECT id, symbol, entry_price, exit_price, order_value_try, pnl, pnl_pct,
+                       entry_time, exit_time, exit_reason, max_favorable_pct, max_adverse_pct,
+                       {atr_col}
+                  FROM auto_paper_trades
+                 WHERE status='closed' AND pnl IS NOT NULL AND COALESCE(exit_reason,'') <> 'reset'
+                 ORDER BY entry_time ASC LIMIT ?""",
+            (max(1, min(50000, int(limit))),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    return await _run_db(op)
+
+
 async def list_auto_paper_trades(
     status: str | None = None,
     limit: int = 100,
@@ -10055,7 +10158,130 @@ async def list_auto_paper_trades(
         sql = f"SELECT * FROM auto_paper_trades {where_sql} ORDER BY entry_time DESC LIMIT ? OFFSET ?"
         params.extend([max(1, min(int(limit), 10000)), max(0, int(offset))])
         rows = conn.execute(sql, params).fetchall()
+        return [_auto_paper_open_view(dict(r)) for r in rows]
+
+    return await _run_db(op)
+
+
+def _auto_paper_open_view(row: dict) -> dict:
+    """R1 (2026-12-05): kısmi satılmış AÇIK işlemde `quantity` = KALAN miktar.
+
+    Açık pozisyon tüketicileri (WS portföy, /api/positions, panel PnL) değeri
+    ve gerçekleşmemiş PnL'i `quantity` ile hesaplar; satılmış pay artık
+    portföyde değildir. Giriş miktarı `initial_quantity` alanında korunur.
+    Kapanmış satırlar ve kısmi satışı olmayan satırlar DEĞİŞMEZ.
+    """
+    rem = row.get("remaining_qty")
+    if row.get("status") == "open" and rem is not None:
+        try:
+            row["initial_quantity"] = float(row.get("quantity") or 0.0)
+            row["quantity"] = float(rem)
+        except (TypeError, ValueError):
+            pass
+    return row
+
+
+async def get_auto_paper_fills(trade_id: int) -> list[dict]:
+    """R1: işlemin kısmi/son satış bacakları (leg_no sırasıyla). Şema yoksa boş."""
+    if not _AUTO_PAPER_FILLS_READY:
+        return []
+
+    def op(conn):
+        rows = conn.execute(
+            "SELECT * FROM auto_paper_fills WHERE trade_id=? ORDER BY leg_no", (int(trade_id),)
+        ).fetchall()
         return [dict(r) for r in rows]
+
+    return await _run_db(op)
+
+
+async def record_auto_paper_partial_fill(
+    trade_id: int,
+    qty: float,
+    fill_price: float,
+    fee_try: float,
+    realized_pnl_try: float,
+    reason: str,
+    ts: float,
+    breakeven_stop: float | None = None,
+) -> dict | None:
+    """R1: KISMİ SATIŞ bacağını atomik işler (açık işlem, tek transaction).
+
+    * `auto_paper_fills`'e SELL bacağı (leg_no = mevcut bacak sayısı + 1),
+    * `remaining_qty` −= qty, `realized_pnl_try` += bacak net PnL'i,
+    * cüzdana `qty × fill − fee` (satış komisyonu düşülmüş hasılat) kredisi,
+    * istenirse breakeven stop YALNIZ YUKARI (mevcut bekçiyle aynı kural).
+    Kalan ≤ 0 olacaksa (tam kapanış `close_auto_paper_trade`'in işidir) veya
+    işlem açık değilse None döner. Dönen: güncel satır (görünüm uygulanmış).
+    """
+    if not _AUTO_PAPER_FILLS_READY:
+        return None
+    qty = float(qty)
+    fill_price = float(fill_price)
+    if qty <= 0 or fill_price <= 0:
+        return None
+
+    def op(conn):
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("paper_portfolio_open",))
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"auto_paper_close_{trade_id}",))
+        row = conn.execute(
+            "SELECT * FROM auto_paper_trades WHERE id=? AND status='open' FOR UPDATE", (trade_id,)
+        ).fetchone()
+        if not row:
+            return None
+        trade = dict(row)
+        quantity = float(trade.get("quantity") or 0.0)
+        remaining = float(trade["remaining_qty"]) if trade.get("remaining_qty") is not None else quantity
+        new_remaining = remaining - qty
+        if new_remaining <= quantity * 1e-9:
+            return None
+        leg_row = conn.execute(
+            "SELECT COALESCE(MAX(leg_no),0) FROM auto_paper_fills WHERE trade_id=?", (trade_id,)
+        ).fetchone()
+        leg_no = int((leg_row[0] if leg_row else 0) or 0) + 1
+        conn.execute(
+            "INSERT INTO auto_paper_fills(trade_id,leg_no,side,qty,price,fee_try,reason,ts) VALUES(?,?,?,?,?,?,?,?)",
+            (trade_id, leg_no, "SELL", qty, fill_price, float(fee_try), reason, float(ts)),
+        )
+        realized = float(trade.get("realized_pnl_try") or 0.0) + float(realized_pnl_try)
+        conn.execute(
+            "UPDATE auto_paper_trades SET remaining_qty=?, realized_pnl_try=?, updated_at=? WHERE id=? AND status='open'",
+            (new_remaining, realized, time.time(), trade_id),
+        )
+        if breakeven_stop is not None:
+            conn.execute(
+                "UPDATE auto_paper_trades SET breakeven_activated=?, breakeven_stop=?, updated_at=? "
+                "WHERE id=? AND status='open' AND (breakeven_stop IS NULL OR breakeven_stop <= ?)",
+                (True, float(breakeven_stop), time.time(), trade_id, float(breakeven_stop)),
+            )
+        proceed = qty * fill_price - float(fee_try)
+        cash_row = conn.execute(
+            "SELECT amount FROM virtual_wallet WHERE asset=? FOR UPDATE", (config.CASH_ASSET,)
+        ).fetchone()
+        current_cash = float(cash_row[0] if cash_row else 0.0)
+        conn.execute(
+            "INSERT INTO virtual_wallet(asset,amount) VALUES(?,?) ON CONFLICT(asset) DO UPDATE SET amount=excluded.amount",
+            (config.CASH_ASSET, current_cash + proceed),
+        )
+        symbol = str(trade.get("symbol") or "").upper()
+        conn.execute(
+            "INSERT INTO signals(timestamp,symbol,action,price,reason,strategy,trade_id) VALUES(?,?,?,?,?,?,?)",
+            (
+                float(ts),
+                symbol,
+                "PARTIAL_CLOSE_LONG",
+                fill_price,
+                f"AUTO_PAPER_{str(reason).upper()} | qty={qty:.8f} PnL={float(realized_pnl_try):.2f}TRY",
+                "AUTO_PAPER",
+                f"auto_paper-{trade_id}",
+            ),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM auto_paper_trades WHERE id=?", (trade_id,)).fetchone()
+        out = _auto_paper_open_view(dict(updated)) if updated else None
+        if out is not None:
+            out["leg_no"] = leg_no
+        return out
 
     return await _run_db(op)
 
@@ -10371,7 +10597,9 @@ async def close_auto_paper_trade(
             return False
         trade = dict(row)
         symbol = str(trade["symbol"]).upper()
-        quantity = float(trade["quantity"])
+        # R1: kısmi satış yapılmışsa son bacak yalnız KALAN miktardır
+        # (`remaining_qty`; NULL → eski tek bacaklı satır → quantity).
+        quantity = float(trade["remaining_qty"]) if trade.get("remaining_qty") is not None else float(trade["quantity"])
         commission_pct = (
             paper_ledger.exit_commission_pct(reason) if exit_commission_pct is None else float(exit_commission_pct)
         )
@@ -10406,6 +10634,25 @@ async def close_auto_paper_trade(
             "INSERT INTO virtual_wallet(asset,amount) VALUES(?,?) ON CONFLICT(asset) DO UPDATE SET amount=excluded.amount",
             (config.CASH_ASSET, current_cash + proceed),
         )
+        if _AUTO_PAPER_FILLS_READY and trade.get("remaining_qty") is not None:
+            # R1: kısmi bacaklı işlemde son bacak da denetim izi için yazılır
+            # (reason='final'; mutabakat son krediyi satırdan kurar, bunu saymaz).
+            leg_row = conn.execute(
+                "SELECT COALESCE(MAX(leg_no),0) FROM auto_paper_fills WHERE trade_id=?", (trade_id,)
+            ).fetchone()
+            conn.execute(
+                "INSERT INTO auto_paper_fills(trade_id,leg_no,side,qty,price,fee_try,reason,ts) VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    trade_id,
+                    int((leg_row[0] if leg_row else 0) or 0) + 1,
+                    "SELL",
+                    quantity,
+                    exit_price,
+                    exit_notional * commission_pct,
+                    "final",
+                    float(exit_time or time.time()),
+                ),
+            )
         now = exit_time or time.time()
         conn.execute(
             "INSERT INTO signals(timestamp,symbol,action,price,reason,strategy,trade_id) VALUES(?,?,?,?,?,?,?)",

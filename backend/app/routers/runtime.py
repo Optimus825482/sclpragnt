@@ -549,19 +549,10 @@ async def refresh_top_gainer_symbols():
     open_symbols = (set(analyzer.positions) | set((await database.load_positions()).keys())
                     | await _open_auto_paper_symbols())
     async with _top_gainers_lock:
-        ranked = []
-        for item in all_tickers or []:
-            symbol = str(item.get("symbol", "")).replace("_", "").upper()
-            if symbol not in known_try:
-                continue
-            try:
-                change = float(item.get("priceChangePercent", 0) or 0)
-                volume = float(item.get("quoteVolume", 0) or 0)
-            except (TypeError, ValueError):
-                continue
-            ranked.append({"symbol": symbol, "change_pct": change, "quote_volume": volume})
-        ranked.sort(key=lambda row: (row["change_pct"], row["quote_volume"]), reverse=True)
-        selected = [row["symbol"] for row in ranked[:config.TOP_GAINERS_LIMIT]]
+        # R5: evren seçimi likidite bazlı (UNIVERSE_MODE); 24s değişim özellik olarak kalır.
+        from app import liquidity_universe
+        ranked = liquidity_universe.build_rows(all_tickers, known_try)
+        selected = liquidity_universe.select_universe(ranked, config.TOP_GAINERS_LIMIT)
         active = list(dict.fromkeys(selected + sorted(open_symbols)))
         previous_active = set(str(symbol).upper() for symbol in market.symbols)
     if not active:

@@ -948,7 +948,8 @@ def get_all_valid_symbols(api_key: str = "", api_secret: str = "") -> set[str]:
         return set(_symbols_cache.get("filters", {}).keys())
 
 
-_ORDER_TYPE_CODES = {"LIMIT": 1, "MARKET": 2, "STOP_LOSS_LIMIT": 4}
+# LIMIT_MAKER=7, timeInForce GTX=4 (docs/BINANCE_TR_DOKUMAN_DENETIMI_2026-10-18.md)
+_ORDER_TYPE_CODES = {"LIMIT": 1, "MARKET": 2, "STOP_LOSS_LIMIT": 4, "LIMIT_MAKER": 7}
 
 
 def place_spot_order(api_key: str, api_secret: str, symbol: str, side: str, order_type: str,
@@ -975,12 +976,12 @@ def place_spot_order(api_key: str, api_secret: str, symbol: str, side: str, orde
     if side_u not in ("BUY", "SELL"):
         raise ValueError("side BUY veya SELL olmalı")
     if kind not in _ORDER_TYPE_CODES:
-        raise ValueError("type LIMIT, MARKET veya STOP_LOSS_LIMIT olmalı")
+        raise ValueError("type LIMIT, MARKET, STOP_LOSS_LIMIT veya LIMIT_MAKER olmalı")
     filters = get_symbol_filters(api_key, api_secret, symbol_u)
     if not filters or filters.get("status") != "TRADING":
         raise ValueError("Sembol bulunamadı veya işlemlere kapalı")
     declared = {str(x).upper() for x in (filters.get("order_types") or [])}
-    declared_names = {"1": "LIMIT", "2": "MARKET", "4": "STOP_LOSS_LIMIT"}
+    declared_names = {"1": "LIMIT", "2": "MARKET", "4": "STOP_LOSS_LIMIT", "7": "LIMIT_MAKER"}
     declared = {declared_names.get(x, x) for x in declared}
     if declared and kind not in declared:
         raise ValueError(f"{symbol_u} için {kind} emri Binance TR tarafından desteklenmiyor")
@@ -1018,7 +1019,12 @@ def place_spot_order(api_key: str, api_secret: str, symbol: str, side: str, orde
             raise ValueError(f"Miktar minimum lotun altında (min {qty_min})")
         params["quantity"] = qty_s
 
-    if kind == "LIMIT":
+    if kind == "LIMIT_MAKER":
+        # Post-only: GTX(4); stop alanları yok. Canlı yola BAĞLI DEĞİL (yalnız yardımcı).
+        if price is None or stop_price is not None or stop_limit_price is not None:
+            raise ValueError("LIMIT_MAKER için price zorunlu; stop alanları kullanılmaz")
+        params.update({"price": _fmt_price(positive(price, "price"), tick), "timeInForce": 4})
+    elif kind == "LIMIT":
         if price is None or stop_price is not None or stop_limit_price is not None:
             raise ValueError("LIMIT için price zorunlu; stop alanları kullanılmaz")
         params.update({"price": _fmt_price(positive(price, "price"), tick), "timeInForce": 1})
@@ -1057,6 +1063,13 @@ def place_spot_order(api_key: str, api_secret: str, symbol: str, side: str, orde
     if client_order_id:
         _recent_order_remember(api_key, client_order_id, result)
     return result
+
+
+def place_limit_maker_entry(api_key: str, api_secret: str, symbol: str, quantity: float,
+                            price: float, client_order_id: str | None = None) -> dict:
+    """Post-only (LIMIT_MAKER, GTX) BUY girişi. HİÇBİR canlı yola bağlı değil (R4)."""
+    return place_spot_order(api_key, api_secret, symbol, "BUY", "LIMIT_MAKER",
+                            quantity=quantity, price=price, client_order_id=client_order_id)
 
 
 def get_order_detail(api_key: str, api_secret: str, symbol: str, *,

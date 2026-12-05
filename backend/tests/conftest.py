@@ -61,3 +61,13 @@ def _reset_binance_client_id_memory():
     binance_tr_private._CLIENT_ID_DISABLED_KEYS.clear()
     yield
     binance_tr_private._CLIENT_ID_DISABLED_KEYS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _auto_paper_fills_schema_flag_reset():
+    """2026-12-05 (R1): `init_db` çalıştıran testler kısmi-satış şema bayrağını
+    süreç genelinde açar; eski şemalı sahte/sqlite bağlantı testlerine sızmasın."""
+    from app import database
+    database._mark_auto_paper_fills_schema_ready(False)
+    yield
+    database._mark_auto_paper_fills_schema_ready(False)

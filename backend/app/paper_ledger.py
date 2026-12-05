@@ -20,6 +20,8 @@ uygulanmaz.
 from __future__ import annotations
 
 import logging
+import math
+import os
 import time
 
 from app.config import config
@@ -33,9 +35,52 @@ MARKET_EXITS = frozenset({"max_duration", "no_profit_timeout", "symbol_deactivat
                           "stale_force_close", "time_stop", "plan_sure_doldu"})
 
 
-def slippage_pct() -> float:
-    """Tek kaynak: `config.ESTIMATED_SLIPPAGE_PCT` (kesir, ör. 0.00025)."""
-    return float(getattr(config, "ESTIMATED_SLIPPAGE_PCT", 0.0) or 0.0)
+def slippage_pct(order_value_try: float | None = None, depth_try: float | None = None,
+                 spread_pct: float | None = None) -> float:
+    """Kayma (kesir). Argümansız: eski sabit `config.ESTIMATED_SLIPPAGE_PCT`.
+
+    R4: order_value_try + depth_try verilirse ve PAPER_SLIPPAGE_MODEL=sqrt (varsayılan):
+    kayma = spread/2 + c*sqrt(emir/derinlik), c = PAPER_SLIPPAGE_SQRT_C (YÜZDE, vars. 0.1),
+    sabit değerin altına düşmez. spread_pct kesir (ör. 0.001 = %0,1).
+    Çağıran taraf (auto_paper) ileride orderbook_snapshots'tan derinliği (±%0,5, TL) geçirmeli.
+    """
+    base = float(getattr(config, "ESTIMATED_SLIPPAGE_PCT", 0.0) or 0.0)
+    if order_value_try is None or depth_try is None:
+        return base
+    if (os.getenv("PAPER_SLIPPAGE_MODEL", "sqrt") or "sqrt").strip().lower() != "sqrt":
+        return base
+    try:
+        order, depth = float(order_value_try), float(depth_try)
+        c = float(os.getenv("PAPER_SLIPPAGE_SQRT_C", "") or 0.1) / 100.0
+    except (TypeError, ValueError):
+        return base
+    if order <= 0 or depth <= 0:
+        return base
+    half = max(float(spread_pct or 0.0), 0.0) / 2.0
+    return max(base, half + c * math.sqrt(order / depth))
+
+
+def simulate_maker_entry(signal_price: float, best_bid: float, trades_after, wait_sec: float,
+                        signal_ts: float | None = None) -> dict:
+    """R4: post-only bid girişi simülasyonu (saf fonksiyon).
+
+    trades_after: [(ts_sn, fiyat)]. Dolum kuralı: wait_sec içinde fiyat bid'in
+    KESİN ALTINDA işlem görürse dolar (yalnız dokunmak yetmez); dolum fiyatı bid.
+    Pencere başlangıcı signal_ts (yoksa ilk işlemin ts'i).
+    """
+    res = {"filled": False, "fill_price": None, "fill_time": None,
+           "signal_price": signal_price, "bid": best_bid}
+    trades = sorted((float(t), float(p)) for t, p in (trades_after or []))
+    if not trades or best_bid is None or best_bid <= 0 or wait_sec <= 0:
+        return res
+    t0 = float(signal_ts) if signal_ts is not None else trades[0][0]
+    for ts, px in trades:
+        if ts - t0 > wait_sec:
+            break
+        if px < best_bid:
+            res.update(filled=True, fill_price=float(best_bid), fill_time=ts)
+            break
+    return res
 
 
 def commission_pct() -> float:

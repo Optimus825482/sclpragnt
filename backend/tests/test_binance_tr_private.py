@@ -571,7 +571,7 @@ def test_signed_request_matches_documented_signature_scheme():
 
 def test_documented_order_codes():
     # apidocs: side 0=BUY 1=SELL; type 1 LIMIT 2 MARKET 4 STOP_LOSS_LIMIT; timeInForce 1 GTC (INT)
-    assert btp._ORDER_TYPE_CODES == {"LIMIT": 1, "MARKET": 2, "STOP_LOSS_LIMIT": 4}
+    assert btp._ORDER_TYPE_CODES == {"LIMIT": 1, "MARKET": 2, "STOP_LOSS_LIMIT": 4, "LIMIT_MAKER": 7}
 
 
 def test_place_stop_loss_sell_sends_correct_payload():

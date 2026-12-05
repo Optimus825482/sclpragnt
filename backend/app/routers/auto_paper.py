@@ -2156,6 +2156,8 @@ async def _calc_exit_plan(
         "trade_exit_profile": trade_exit_profile,
         "trade_max_hold": trade_max_hold,
         "plan_context": plan_context,
+        # R2 (2026-12-05): giriş ATR15 % — MFE/MAE kalibrasyonu ATR birimine çevirir.
+        "atr15_pct": atr15_pct,
     }, None
 
 
@@ -2251,6 +2253,7 @@ def _build_trade_record(symbol: str, notification: dict, plan: dict, settings: d
         # (`analyzer._entry_volume_ratio`); alınamazsa NULL kalır (kova "unknown").
         "entry_volume_ratio": volume_ratio_val,
         "oi_change_pct": oi_change_val,
+        "entry_atr15_pct": plan.get("atr15_pct"),
         "created_at": now,
         "updated_at": now,
     }
@@ -2974,7 +2977,57 @@ def _partial_tp1_price(trade: dict, settings: dict | None, max_pct: float) -> fl
     if entry_price <= 0 or target_pct <= 0:
         return None
     tp1_pct = min(target_pct, max_pct) if max_pct > 0 else target_pct
+    # R2 (2026-12-05): MFE/MAE kalibrasyon JSON'u TP1'i ATR katı olarak veriyorsa
+    # ve giriş ATR15 kayıtlıysa TP1 = max(tp1_atr × ATR15, %0,6) (yine tavanla
+    # sınırlı). JSON/ATR yoksa davranış DEĞİŞMEZ.
+    try:
+        from app import exit_calibration_mfe as _mfe
+
+        tp1_atr = _mfe.tp1_atr_for(trade.get("symbol"))
+        atr15 = float(trade.get("entry_atr15_pct") or 0.0)
+    except Exception:  # noqa: BLE001 — kalibrasyon okunamazsa eski kural
+        tp1_atr, atr15 = None, 0.0
+    if tp1_atr and atr15 > 0:
+        cal_pct = max(tp1_atr * atr15, 0.6)
+        tp1_pct = min(cal_pct, max_pct) if max_pct > 0 else cal_pct
     return entry_price * (1 + tp1_pct / 100 + markup)
+
+
+def _partial_real_sale_enabled() -> bool:
+    """R1: TP1'de GERÇEK kısmi satış (env `AUTO_PAPER_PARTIAL_TP_REAL_SALE`, vars. 1).
+
+    Kapalıysa ya da defter şeması (auto_paper_fills) hazır değilse eski kâr
+    kilidi davranışı sürer."""
+    return os.getenv("AUTO_PAPER_PARTIAL_TP_REAL_SALE", "1").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _partial_leg_accounting(
+    entry_price: float,
+    sell_qty: float,
+    trigger_price: float,
+    entry_commission_pct: float | None,
+    kind: str = "partial_take_profit",
+) -> dict:
+    """Kısmi satış bacağının muhasebesi (saf; `paper_ledger.settle_close` ile aynı model).
+
+    fill = satış dolumu (kâr al = maker, kaymasız), fee = fill × qty × çıkış oranı.
+    realized = (fill − giriş) × qty − giriş komisyonu payı − fee.
+    Cüzdan kredisi = fill × qty − fee; giriş bacağı açılışta zaten debit edildi →
+    `realized = kredi − satılan payın giriş maliyeti (komisyon dahil)`.
+    """
+    fill = paper_ledger.sell_fill(trigger_price, paper_ledger.exit_slippage_pct(kind))
+    xc = paper_ledger.exit_commission_pct(kind)
+    ec = paper_ledger.commission_pct() if entry_commission_pct is None else float(entry_commission_pct)
+    fee = fill * sell_qty * xc
+    entry_fee_share = float(entry_price) * sell_qty * ec
+    realized = (fill - float(entry_price)) * sell_qty - entry_fee_share - fee
+    return {
+        "fill_price": fill,
+        "fee_try": fee,
+        "entry_fee_share": entry_fee_share,
+        "realized_pnl": realized,
+        "exit_commission_pct": xc,
+    }
 
 
 async def _apply_partial_tp(
@@ -3008,10 +3061,17 @@ async def _apply_partial_tp(
     enabled, fraction, max_pct = _partial_tp_params(settings)
     if not enabled or fraction <= 0 or profile_locked:
         return False
+    # R1: TP1 kısmi satışı işlem başına BİR kez (kalan < giriş miktarı → yapılmış).
+    if _partial_already_sold(trade):
+        return False
     tp1_price = _partial_tp1_price(trade, settings, max_pct)
     if tp1_price is None or current_price < tp1_price:
         return False
     entry_price = float(trade["entry_price"])
+    if 0 < fraction < 1.0 and _partial_real_sale_enabled() and database.auto_paper_fills_ready():
+        if await _execute_partial_sale(trade, symbol, trade_id, now, tp1_price, fraction, settings):
+            return False
+        # Satış yazılamadıysa (yarış/kalan yetersiz) aşağıdaki kâr kilidi yedeği çalışır.
     if fraction >= 1.0:
         logger.info(
             "auto_paper %s: TP1 (%.6f) ulaşıldı — kademeli kâr al TAM kapanış (oran %.2f)", symbol, tp1_price, fraction
@@ -3044,6 +3104,146 @@ async def _apply_partial_tp(
             fraction,
         )
     return False
+
+
+def _partial_already_sold(trade: dict) -> bool:
+    """Kısmi satış yapılmış mı? (`initial_quantity` görünüm alanı ya da remaining < quantity)."""
+    rem = trade.get("remaining_qty")
+    if rem is None:
+        return False
+    try:
+        initial = float(trade.get("initial_quantity") or trade.get("quantity") or 0.0)
+        return float(rem) < initial * (1 - 1e-9)
+    except (TypeError, ValueError):
+        return False
+
+
+def _initial_quantity(trade: dict) -> float:
+    """Giriş miktarı: liste görünümü `quantity`'yi KALAN'a çevirdiğinde `initial_quantity`."""
+    return float(trade.get("initial_quantity") or trade.get("quantity") or 0.0)
+
+
+def _net_breakeven_floor(entry_price: float, settings: dict | None) -> float:
+    """Başabaş + gidiş-dönüş maliyet + tampon (kalan bacağın stop tabanı)."""
+    buffer_pct = float(
+        (settings or {}).get("breakeven_buffer_pct", getattr(config, "AUTO_PAPER_BREAKEVEN_BUFFER_PCT", 0.02)) or 0.0
+    )
+    return entry_price * (
+        1
+        + paper_ledger.round_trip_markup(paper_ledger.commission_pct(), paper_ledger.slippage_pct())
+        + buffer_pct / 100
+    )
+
+
+async def _execute_partial_sale(
+    trade: dict,
+    symbol: str,
+    trade_id: int,
+    now: float,
+    tp1_price: float,
+    fraction: float,
+    settings: dict | None,
+) -> bool:
+    """R1: TP1'de giriş miktarının `fraction` kadarını GERÇEKTEN sat. Döner: yazıldı mı.
+
+    Bacak `auto_paper_fills`'e, kalan/realize PnL işleme, hasılat cüzdana tek
+    transaction'da işlenir (`database.record_auto_paper_partial_fill`). Kalanın
+    stopu başabaş+maliyete çekilir; kalan trailing + chandelier ile yönetilir.
+    """
+    entry_price = float(trade["entry_price"])
+    sell_qty = _initial_quantity(trade) * float(fraction)
+    if sell_qty <= 0:
+        return False
+    leg = _partial_leg_accounting(entry_price, sell_qty, tp1_price, trade.get("entry_commission_pct"))
+    be_stop = _net_breakeven_floor(entry_price, settings)
+    updated = await database.record_auto_paper_partial_fill(
+        trade_id,
+        sell_qty,
+        leg["fill_price"],
+        leg["fee_try"],
+        leg["realized_pnl"],
+        "tp1",
+        now,
+        breakeven_stop=be_stop,
+    )
+    if not updated:
+        return False
+    trade["initial_quantity"] = float(updated.get("initial_quantity") or _initial_quantity(trade))
+    trade["remaining_qty"] = updated.get("remaining_qty")
+    trade["quantity"] = updated.get("quantity")
+    trade["realized_pnl_try"] = updated.get("realized_pnl_try")
+    trade["breakeven_activated"] = True
+    trade["breakeven_stop"] = max(float(trade.get("breakeven_stop") or 0.0), be_stop)
+    logger.info(
+        "auto_paper %s: TP1 KISMİ SATIŞ qty=%.8f @%.6f (oran %.2f) realize=%.2f %s; kalan=%.8f stop=%.6f",
+        symbol,
+        sell_qty,
+        leg["fill_price"],
+        fraction,
+        leg["realized_pnl"],
+        config.QUOTE_ASSET,
+        float(updated.get("remaining_qty") or 0.0),
+        be_stop,
+    )
+    try:
+        await _broadcast_trade(
+            {
+                "action": "PARTIAL_CLOSED",
+                "symbol": symbol,
+                "exit": leg["fill_price"],
+                "qty": sell_qty,
+                "pnl": round(leg["realized_pnl"], 2),
+                "reason": "tp1",
+                "trade_id": trade_id,
+            }
+        )
+    except Exception as exc:  # noqa: BLE001 — yayın hatası muhasebeyi etkilemez
+        logger.debug("auto_paper %s kısmi satış yayını atlandı: %s", symbol, exc)
+    return True
+
+
+async def _apply_chandelier(
+    trade: dict,
+    symbol: str,
+    trade_id: int,
+    current_price: float,
+    peak_price: float,
+    profile_locked: bool,
+) -> None:
+    """R2: CHANDELIER trailing — stop = tepe − k × ATR15 (fiyat), yalnız yukarı.
+
+    Etkin olduğu durumlar: TP1 kısmi satışı yapılmış (koşucu) ya da trailing
+    zaten aktif (ek taban; daha sıkı mevcut stop asla gevşetilmez). Plan/profil
+    işlemleri muaf. Aktivasyonda anında kapanış üretmez: aday stop güncel fiyatın
+    altında değilse yazılmaz. Kapanışı mevcut trailing stop kontrolü yapar.
+    """
+    from app import exit_calibration_mfe as _mfe
+
+    if profile_locked or not _mfe.chandelier_enabled():
+        return
+    if not (_partial_already_sold(trade) or bool(trade.get("trailing_activated"))):
+        return
+    atr_pct = _atr_pct_15m_cached(symbol, current_price) or float(trade.get("entry_atr15_pct") or 0.0)
+    if not atr_pct or atr_pct <= 0:
+        return
+    atr_price = current_price * atr_pct / 100.0
+    cand = _mfe.chandelier_stop(peak_price, atr_price, _mfe.k_for(symbol))
+    current_stop = float(trade.get("trailing_stop") or 0.0)
+    if cand is None or cand >= current_price or cand <= current_stop:
+        return
+    # Kalan bacakta stop başabaş+maliyetin altına inmez (zaten breakeven_stop taşır);
+    # burada yalnız trailing_stop yükseltilir (DB bekçisi: yalnız yukarı).
+    if await database.update_auto_paper_trailing(trade_id, True, cand):
+        trade["trailing_activated"] = True
+        trade["trailing_stop"] = cand
+        logger.info(
+            "auto_paper %s: chandelier stop=%.6f (tepe %.6f, ATR15 %.2f%%, k=%.2f)",
+            symbol,
+            cand,
+            peak_price,
+            atr_pct,
+            _mfe.k_for(symbol),
+        )
 
 
 async def _apply_breakeven(
@@ -3479,8 +3679,16 @@ async def _manage_trade_step(trade: dict, now: float, breakeven_trigger_pct: flo
     if closed:
         return
 
+    # 5b) R2 (2026-12-05): chandelier trailing (TP1 sonrası koşucu / ek taban).
+    try:
+        await _apply_chandelier(
+            trade, symbol, trade_id, current_price, peak_price, is_plan_trade or _profile_manage is not None
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("auto_paper %s: chandelier atlandı: %s", symbol, exc)
+
     # 6) Trailing ratchet (+ TP ratchet/iptal)
-    await _apply_trailing(
+    closed = await _apply_trailing(
         trade,
         symbol,
         trade_id,
@@ -3497,6 +3705,45 @@ async def _manage_trade_step(trade: dict, now: float, breakeven_trigger_pct: flo
         tp_cancelled,
         take_profit,
     )
+    # 6b) R2: trailing ayarı KAPALIYKEN de chandelier'in yazdığı stop uygulanır
+    # (trailing açıksa `_apply_trailing` zaten kontrol etti).
+    if not closed and not (is_plan_trade or _profile_manage is not None):
+        _ts = float(trade.get("trailing_stop") or 0.0)
+        if bool(trade.get("trailing_activated")) and _ts > 0 and current_price <= _ts:
+            await _close_trade(
+                trade_id, symbol, _settlement_input("trailing_stop", current_price, _ts), now, "trailing_stop"
+            )
+
+
+def _final_close_totals(trade: dict, exit_price: float, reason: str, fills: list[dict] | None = None) -> dict:
+    """Kapanış toplamları (saf). Kısmi bacak yoksa `settle_close` çıktısı AYNEN döner.
+
+    Kısmi bacaklı işlemde: son bacak `remaining_qty` ile `settle_close`'tan,
+    toplam PnL = `realized_pnl_try` (kısmi bacaklar) + son bacak PnL'i;
+    komisyon = son bacak + kısmi bacakların satış ücreti + giriş komisyonu payı;
+    pnl_pct giriş notional'ına (entry × giriş miktarı) göre.
+    """
+    entry_price = float(trade["entry_price"])
+    quantity = float(trade.get("initial_quantity") or trade["quantity"])
+    rem = trade.get("remaining_qty")
+    if rem is None:
+        return paper_ledger.settle_close(entry_price, exit_price, quantity, exit_kind=reason)
+    remaining = float(rem)
+    settled = dict(paper_ledger.settle_close(entry_price, exit_price, remaining, exit_kind=reason))
+    realized = float(trade.get("realized_pnl_try") or 0.0)
+    partial_fees = 0.0
+    ec = trade.get("entry_commission_pct")
+    ec = paper_ledger.commission_pct() if ec is None else float(ec)
+    for f in fills or []:
+        if str(f.get("reason") or "") == "final":
+            continue
+        partial_fees += float(f.get("fee_try") or 0.0) + entry_price * float(f.get("qty") or 0.0) * ec
+    settled["final_leg_pnl"] = settled["pnl"]
+    settled["pnl"] = settled["pnl"] + realized
+    settled["commission"] = settled["commission"] + partial_fees
+    invested = entry_price * quantity
+    settled["pnl_pct"] = (settled["pnl"] / invested * 100.0) if invested else 0.0
+    return settled
 
 
 async def _close_trade(trade_id: int, symbol: str, exit_price: float, now: float, reason: str):
@@ -3507,12 +3754,14 @@ async def _close_trade(trade_id: int, symbol: str, exit_price: float, now: float
             return
 
         entry_price = float(trade["entry_price"])
-        quantity = float(trade["quantity"])
         # D-08 (2026-09-12): fiilî SATIŞ dolumuna kayma (slippage) uygulanır.
         # `exit_price` kayma ÖNCESİ tetik/piyasa fiyatıdır (bkz.
         # paper_ledger.exit_fill); satış kayması + iki bacak komisyonu + net PnL
         # tek kaynak `paper_ledger.settle_close` içinde.
-        settled = paper_ledger.settle_close(entry_price, exit_price, quantity, exit_kind=reason)
+        # R1 (2026-12-05): kısmi satış yapılmışsa son bacak KALAN miktardır ve
+        # toplam PnL = kısmi bacaklar + son bacak (`_final_close_totals`).
+        _fills = await database.get_auto_paper_fills(trade_id) if trade.get("remaining_qty") is not None else None
+        settled = _final_close_totals(trade, exit_price, reason, _fills)
         fill_price = settled["fill_price"]
         total_commission = settled["commission"]
         pnl = settled["pnl"]

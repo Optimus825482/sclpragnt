@@ -14,6 +14,7 @@ State persists in llm_settings KV; every transition is appended to an audit
 trail so the pipeline itself stays auditable.
 """
 import json
+import os
 import time
 
 from app import database
@@ -22,6 +23,31 @@ _KEY = "strategy_promotion_pipeline"
 VALID_STAGES = ("shadow", "walk_forward", "paper_candidate", "active")
 MIN_SHADOW_OBSERVATIONS = 120      # ~10 days of 5m candles per symbol set
 MIN_PAPER_TRADES = 20
+
+
+def _envf(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def stats_gate(stats: dict | None) -> dict:
+    """R8 isteğe bağlı kapı. stats: {dsr, oos_net_pnl, pbo}. DSR yoksa mevcut davranış korunur
+    ("dsr_unavailable" kaydedilir); sağlanan her değer eşiği geçmek zorundadır."""
+    if not stats or stats.get("dsr") is None:
+        return {"ok": True, "note": "dsr_unavailable"}
+    min_dsr = _envf("PROMOTION_MIN_DSR", 0.95)
+    max_pbo = _envf("PROMOTION_MAX_PBO", 0.5)
+    if float(stats["dsr"]) < min_dsr:
+        return {"ok": False, "reason": f"DSR {float(stats['dsr']):.3f} < {min_dsr}"}
+    oos = stats.get("oos_net_pnl")
+    if oos is not None and float(oos) <= 0:
+        return {"ok": False, "reason": f"OOS net PnL <= 0 ({oos})"}
+    pbo = stats.get("pbo")
+    if pbo is not None and float(pbo) > max_pbo:
+        return {"ok": False, "reason": f"PBO {float(pbo):.3f} > {max_pbo}"}
+    return {"ok": True, "note": "stats_pass"}
 
 
 class PromotionPipeline:
@@ -87,7 +113,8 @@ class PromotionPipeline:
                       walk_forward_pass: bool | None = None,
                       paper_trades: int | None = None,
                       paper_expectancy: float | None = None,
-                      human_approved: bool = False) -> dict:
+                      human_approved: bool = False,
+                      stats: dict | None = None) -> dict:
         """Attempt one gate advance; refuses without objective evidence."""
         await self._ensure()
         if name not in self._state:
@@ -105,7 +132,12 @@ class PromotionPipeline:
             if not walk_forward_pass:
                 return {"advanced": False,
                         "reason": "walk-forward OOS kapısı PASS olmadan terfi yok"}
-            await self._advance(name, "paper_candidate", {"walk_forward_pass": True})
+            gate = stats_gate(stats)
+            if not gate["ok"]:
+                return {"advanced": False, "reason": "istatistik kapısı: " + gate["reason"]}
+            await self._advance(name, "paper_candidate", {
+                "walk_forward_pass": True, "stats_gate": gate["note"],
+                **({"stats": stats} if stats else {})})
             return {"advanced": True, "to": "paper_candidate"}
         if stage == "paper_candidate":
             if (paper_trades or 0) < MIN_PAPER_TRADES or paper_expectancy is None:
