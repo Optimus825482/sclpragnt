@@ -38,8 +38,11 @@ def load_csv(path: str) -> list[dict]:
     return rows
 
 
-def load_db() -> list[dict]:
-    import asyncio
+async def load_db_rows() -> list[dict]:
+    """Kapanmış auto_paper işlemleri + giriş kanıtı (diagnostics.scan) → eğitim satırları.
+
+    Uygulama içinden (Kalibrasyon sekmesi) await edilir; komut satırı `load_db` sarmalayıcısını kullanır.
+    """
     from app import database
 
     def op(conn):
@@ -50,7 +53,7 @@ def load_db() -> list[dict]:
                 ORDER BY t.entry_time""").fetchall()
 
     rows = []
-    for r in asyncio.run(database._run_db(op)):
+    for r in await database._run_db(op):
         r = dict(r) if hasattr(r, "keys") else dict(zip(("pnl", "entry_time", "exit_time", "entry_evidence"), r))
         ev = r["entry_evidence"]
         ev = json.loads(ev) if isinstance(ev, str) else (ev or {})
@@ -62,6 +65,12 @@ def load_db() -> list[dict]:
         rows.append({"ts": et, "pnl": float(r["pnl"]), "raw": raw, "label": int(float(r["pnl"]) > 0),
                      "horizon": max(60.0, (xt - et) if xt else 1800.0)})
     return rows
+
+
+def load_db() -> list[dict]:
+    import asyncio
+
+    return asyncio.run(load_db_rows())
 
 
 def _ts(v) -> float:
@@ -105,6 +114,54 @@ def build_matrix(rows, mean=None, scale=None):
     return (X - mean) / scale, mean, scale
 
 
+def train(rows: list[dict], *, min_n: int = 300, threshold: float | None = None, folds: int = 5) -> dict:
+    """Eğitim + purged OOS doğrulama. Diske YAZMAZ.
+
+    Dönüş: {"status": "ok"|"rejected", "reason", "n", "oos": {...}, "model": dict|None}.
+    `model` yalnız status=ok iken doludur (yazmak/uygulamak çağıranın işi).
+    """
+    from sklearn.linear_model import LogisticRegression
+
+    n = len(rows)
+    out: dict = {"status": "rejected", "n": n, "min_n": int(min_n), "oos": None, "model": None, "reason": None}
+    if n < min_n:
+        out["reason"] = f"n={n} < {min_n}; model yazılmadı (önce shadow modda veri topla)."
+        return out
+    thr = threshold if threshold is not None else ml.min_prob()
+    ts = np.array([r["ts"] for r in rows]); hz = np.array([r["horizon"] for r in rows])
+    y = np.array([r["label"] for r in rows]); pnl = np.array([r["pnl"] for r in rows])
+    if len(set(y)) < 2:
+        out["reason"] = "tek sınıf; model yazılmadı."
+        return out
+    oof = np.full(n, np.nan)
+    for tr, te in purged_splits(ts, hz, folds):
+        if len(tr) < 20 or len(set(y[tr])) < 2:
+            continue
+        Xtr, mu, sd = build_matrix([rows[i] for i in tr])
+        Xte, _, _ = build_matrix([rows[i] for i in te], mu, sd)
+        oof[te] = LogisticRegression(C=0.5, max_iter=1000).fit(Xtr, y[tr]).predict_proba(Xte)[:, 1]
+    ok = ~np.isnan(oof)
+    sel = ok & (oof >= thr)
+    all_net, sel_net = float(pnl[ok].sum()), float(pnl[sel].sum())
+    prec = float(y[sel].mean()) if sel.any() else None
+    out["oos"] = {"n": int(ok.sum()), "selected": int(sel.sum()), "threshold": thr, "precision": prec,
+                  "base_rate": float(y[ok].mean()) if ok.any() else None,
+                  "net_all": all_net, "net_selected": sel_net}
+    if not sel.any() or sel_net <= all_net:
+        out["reason"] = "OOS seçilen net PnL <= tüm net PnL; model yazılmadı."
+        return out
+    X, mu, sd = build_matrix(rows)
+    clf = LogisticRegression(C=0.5, max_iter=1000).fit(X, y)
+    out["model"] = {
+        "version": 1, "feature_names": list(ml.FEATURE_NAMES), "mean": mu.tolist(), "scale": sd.tolist(),
+        "coef": clf.coef_[0].tolist(), "intercept": float(clf.intercept_[0]),
+        "trained_at": datetime.now(timezone.utc).isoformat(), "n": n,
+        "oos": {"threshold": thr, "precision": prec, "net_all": all_net, "net_selected": sel_net},
+    }
+    out["status"] = "ok"
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv")
@@ -116,45 +173,20 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if not a.csv and not a.db:
         ap.error("--csv veya --db gerekli")
-    from sklearn.linear_model import LogisticRegression
 
     rows = load_csv(a.csv) if a.csv else load_db()
-    n = len(rows)
-    print(f"örnek sayısı: {n}")
-    if n < a.min_n:
-        print(f"RED: n={n} < {a.min_n}; model yazılmadı (önce shadow modda veri topla).")
-        return 2
-    thr = a.threshold if a.threshold is not None else ml.min_prob()
-    ts = np.array([r["ts"] for r in rows]); hz = np.array([r["horizon"] for r in rows])
-    y = np.array([r["label"] for r in rows]); pnl = np.array([r["pnl"] for r in rows])
-    if len(set(y)) < 2:
-        print("RED: tek sınıf; model yazılmadı.")
-        return 2
-    oof = np.full(n, np.nan)
-    for tr, te in purged_splits(ts, hz, a.folds):
-        if len(tr) < 20 or len(set(y[tr])) < 2:
-            continue
-        Xtr, mu, sd = build_matrix([rows[i] for i in tr])
-        Xte, _, _ = build_matrix([rows[i] for i in te], mu, sd)
-        oof[te] = LogisticRegression(C=0.5, max_iter=1000).fit(Xtr, y[tr]).predict_proba(Xte)[:, 1]
-    ok = ~np.isnan(oof)
-    sel = ok & (oof >= thr)
-    all_net, sel_net = float(pnl[ok].sum()), float(pnl[sel].sum())
-    prec = float(y[sel].mean()) if sel.any() else float("nan")
-    print(f"OOS n={int(ok.sum())} seçilen={int(sel.sum())} eşik={thr}")
-    print(f"precision(seçilen)={prec:.3f} taban isabet={float(y[ok].mean()):.3f}")
-    print(f"net PnL tüm={all_net:.4f} seçilen={sel_net:.4f}")
-    if not sel.any() or sel_net <= all_net:
-        print("RED: OOS seçilen net PnL <= tüm net PnL; model yazılmadı.")
-        return 3
-    X, mu, sd = build_matrix(rows)
-    clf = LogisticRegression(C=0.5, max_iter=1000).fit(X, y)
-    ml.save_model({
-        "version": 1, "feature_names": list(ml.FEATURE_NAMES), "mean": mu.tolist(), "scale": sd.tolist(),
-        "coef": clf.coef_[0].tolist(), "intercept": float(clf.intercept_[0]),
-        "trained_at": datetime.now(timezone.utc).isoformat(), "n": n,
-        "oos": {"threshold": thr, "precision": prec, "net_all": all_net, "net_selected": sel_net},
-    }, a.out)
+    print(f"örnek sayısı: {len(rows)}")
+    res = train(rows, min_n=a.min_n, threshold=a.threshold, folds=a.folds)
+    o = res.get("oos")
+    if o:
+        prec = o["precision"] if o["precision"] is not None else float("nan")
+        print(f"OOS n={o['n']} seçilen={o['selected']} eşik={o['threshold']}")
+        print(f"precision(seçilen)={prec:.3f} taban isabet={(o['base_rate'] or 0.0):.3f}")
+        print(f"net PnL tüm={o['net_all']:.4f} seçilen={o['net_selected']:.4f}")
+    if res["status"] != "ok":
+        print(f"RED: {res['reason']}")
+        return 2 if o is None else 3
+    ml.save_model(res["model"], a.out)
     print(f"model yazıldı: {a.out}")
     return 0
 

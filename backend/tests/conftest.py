@@ -71,3 +71,15 @@ def _auto_paper_fills_schema_flag_reset():
     database._mark_auto_paper_fills_schema_ready(False)
     yield
     database._mark_auto_paper_fills_schema_ready(False)
+
+
+@pytest.fixture(autouse=True)
+def _calibration_override_reset():
+    """2026-12-05: Kalibrasyon sekmesi etkin artefaktı bellek içi override ile kurar;
+    testler arasında sızmasın (dosya yedeği davranışı varsayılan)."""
+    from app import exit_calibration_mfe, meta_label
+    exit_calibration_mfe.set_active_override(None, clear=True)
+    meta_label.set_active_override(None, clear=True)
+    yield
+    exit_calibration_mfe.set_active_override(None, clear=True)
+    meta_label.set_active_override(None, clear=True)

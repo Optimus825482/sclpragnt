@@ -120,12 +120,11 @@ def _meta_min_train() -> int:
 
 
 def _exit_calibration_status() -> dict:
-    """`app/data/exit_mfe_calibration.json` özeti (çıkış kalibrasyonu, R2)."""
+    """Etkin çıkış kalibrasyonu özeti (R2): DB'de uygulanmış koşu → `app/data` dosyası."""
     from app import exit_calibration_mfe as ecm
 
-    path = ecm.CALIBRATION_PATH
-    present = path.exists()
-    data = ecm.load_calibration() if present else {}
+    data = ecm.load_calibration()
+    present = bool(data)
     glob = data.get("global") if isinstance(data.get("global"), dict) else {}
     return {
         "present": bool(present),
@@ -139,6 +138,7 @@ def _exit_calibration_status() -> dict:
         "generated_at": data.get("generated_at"),
         "n_trades": data.get("n_trades"),
         "note": data.get("note"),
+        "source": ecm.active_source(),
     }
 
 

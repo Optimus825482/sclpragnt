@@ -45,7 +45,6 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("SCALPER_ENV", "development")
 
 K_GRID = (1.5, 2.0, 2.5, 3.0)
 TP1_GRID = (1.0, 1.5, 2.0)
@@ -229,6 +228,9 @@ async def read_db(limit: int) -> list[dict]:
 
 
 def main(argv=None) -> int:
+    # Yalnız komut satırı: uygulama içinden (Kalibrasyon sekmesi) içe aktarılınca
+    # süreç ortamını DEĞİŞTİRMEZ.
+    os.environ.setdefault("SCALPER_ENV", "development")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--csv", help="Çevrimdışı girdi CSV")
     ap.add_argument("--out", default=DEFAULT_OUT)

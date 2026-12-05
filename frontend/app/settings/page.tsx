@@ -45,7 +45,8 @@ const SettingsPanelLoading = () => <p role="status" className="text-sm text-bunk
 const ChatSettingsPanel = dynamic(() => import("./ChatSettingsPanel"), { loading: SettingsPanelLoading });
 const CmcSettings = dynamic(() => import("../components/CmcSettings"), { loading: SettingsPanelLoading });
 const DbStatsCard = dynamic(() => import("../components/DbStatsCard"), { loading: SettingsPanelLoading });
-const SETTINGS_TABS = ["symbols", "radar", "app", "notifications", "strategies", "auto-paper", "macd", "llm", "chat"] as const;
+const CalibrationPanel = dynamic(() => import("./CalibrationPanel"), { loading: SettingsPanelLoading });
+const SETTINGS_TABS = ["symbols", "radar", "app", "notifications", "strategies", "auto-paper", "macd", "calibration", "llm", "chat"] as const;
 type SettingsTab = typeof SETTINGS_TABS[number];
 
 function AdminSettingsPage() {
@@ -633,6 +634,7 @@ function SettingsPageInner() {
             ["strategies", "Strateji Ayarları", "📈"],
             ["auto-paper", "Otonom Paper", "🤖"],
             ["macd", "MACD / Sıçrama", "🚀"],
+            ["calibration", "Kalibrasyon", "🎯"],
             ["llm", "LLM / Provider", "🤖"],
             ["chat", "Chat Ayarları", "✦"],
           ] as const).map(([key, label, icon]) => (
@@ -669,6 +671,9 @@ function SettingsPageInner() {
           </div>}
           {visitedTabs.has("macd") && <div hidden={activeTab !== "macd"}>
             <MacdJumpSettingsPanel />
+          </div>}
+          {visitedTabs.has("calibration") && <div hidden={activeTab !== "calibration"}>
+            <CalibrationPanel />
           </div>}
           <div className={`card bg-bunker-950 ${activeTab !== "symbols" ? "hidden" : ""}`}>
             <div className="flex justify-between items-center mb-4">

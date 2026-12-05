@@ -26,7 +26,7 @@ main.py (app kurulumu + lifecycle + WS) ──► WebSocket /ws üzerinden front
 
 ### Modüler API yapısı
 
-Eski monolitik `app/main.py` FastAPI `APIRouter` modüllerine bölünmüştür. `app/routers/` altında **27** modül dosyası vardır ve bunların **24**'ü `APIRouter` tanımlar ve `main.py` içinde **25** adet `include_router` kaydı yapılır. `ai_trading_suite_routes.py` iki router tanımlar ve iki kez kaydedilir. Tablo `backend/tests/test_readme_router_table.py` ile CI'da doğrulanır. `runtime.py` arka plan döngülerini ve yardımcıları, `global_radar.py` Binance Global tarama döngüsünü, `llm_position_tools.py` LLM araç şemalarını içerir.
+Eski monolitik `app/main.py` FastAPI `APIRouter` modüllerine bölünmüştür. `app/routers/` altında **28** modül dosyası vardır ve bunların **25**'i `APIRouter` tanımlar ve `main.py` içinde **26** adet `include_router` kaydı yapılır. `ai_trading_suite_routes.py` iki router tanımlar ve iki kez kaydedilir. Tablo `backend/tests/test_readme_router_table.py` ile CI'da doğrulanır. `runtime.py` arka plan döngülerini ve yardımcıları, `global_radar.py` Binance Global tarama döngüsünü, `llm_position_tools.py` LLM araç şemalarını içerir.
 
 | Modül | Sorumluluk |
 |---|---|
@@ -61,6 +61,7 @@ Süper Tarama'dan açılan ve `short_squeeze` ailesi bulunan paper işlemlerinin
 | `app/routers/radar_log.py` | Yönetici: Radar tarama günlüğü (`GET /api/admin/radar-scan-log`); `app/radar_scan_log.py` bellek içi tamponundaki son turların tespit/eleme sonuçlarını nedenleriyle döndürür (yalnız okuma) |
 | `app/routers/n7_scan.py` | N7 tarama uçları: `POST /api/radar/n7-scan/run` (başlat) ve `GET /api/radar/n7-scan` (durum + son sonuç) |
 | `app/routers/cmc.py` | CoinMarketCap anahtar/kota (`GET/POST/DELETE /api/cmc/settings`, `GET /api/cmc/quota`) ve radar piyasa bağlamı (`GET /api/cmc/brief`); anahtar şifreli saklanır, yalnız okuma |
+| `app/routers/calibration.py` | Yönetici: Kalibrasyon merkezi (Ayarlar → 🎯 Kalibrasyon, Raporlar → 📐 Kalibrasyon Etkisi). `POST /api/calibration/run` (çıkış kalibrasyonu / eşik doğrulama / sinyal filtre modeli koşusu, arka planda), `GET /api/calibration/runs`, `POST /api/calibration/runs/{id}/apply` ve `/rollback` (etkin artefakt DB'de, `calibration_runs`), `GET /api/calibration/impact` (uygulama öncesi/sonrası kapanmış işlem metrikleri + Welch t / bootstrap GA) |
 | `app/routers/ai_trading_suite_routes.py` | AI Trading Suite uçları (`/api/v1/ai-trading-suite` ve `/api/ai-trading-suite` ön ekli iki router) |
 
 Frontend'de `frontend/app/charts/` altında grafik mantığı `chartShared.ts` (format/yerleşim sabitleri) ve `signals.ts` (gösterge/strateji sinyal matematiği) olarak ayrılmıştır.

@@ -4,6 +4,9 @@ Chandelier stop (LeBeau):  stop = girişten beri en yüksek − k × ATR15 (FİY
 Yalnız YUKARI ratchet'lenir; mevcut daha sıkı bir stopu asla gevşetmez.
 
 `k` kaynağı (öncelik sırası):
+  0. DB'de UYGULANMIŞ kalibrasyon (Ayarlar → Kalibrasyon; `calibration_runner`
+     açılışta ve "Uygula/Geri al"da bellek içi `set_active_override` ile yükler).
+     Override kurulmuşsa dosya OKUNMAZ (boş override = env varsayılanı).
   1. `app/data/exit_mfe_calibration.json` → `symbols[SYMBOL].k` (opsiyonel)
   2. aynı dosyada `global.k`
   3. env `AUTO_PAPER_CHANDELIER_K` (varsayılan 2.0)
@@ -27,6 +30,26 @@ K_MIN, K_MAX = 0.5, 6.0
 TP1_ATR_MIN, TP1_ATR_MAX = 0.25, 6.0
 
 _CACHE: dict = {"path": None, "mtime": None, "data": None}
+# DB-kaynaklı etkin kalibrasyon. "set"=False → dosya yedeğine düşülür.
+_OVERRIDE: dict = {"set": False, "data": None}
+
+
+def set_active_override(data: dict | None, *, clear: bool = False) -> None:
+    """Etkin kalibrasyonu bellekte kur. `clear=True` → override kaldırılır (dosya yedeği).
+
+    `data=None` (clear olmadan) → "uygulanmış kalibrasyon yok" = env varsayılanı.
+    """
+    if clear:
+        _OVERRIDE.update(set=False, data=None)
+        return
+    _OVERRIDE.update(set=True, data=dict(data) if isinstance(data, dict) else {})
+
+
+def active_source() -> str:
+    """"db" | "file" | "default" — raporlarda gösterilir."""
+    if _OVERRIDE["set"]:
+        return "db" if _OVERRIDE["data"] else "default"
+    return "file" if CALIBRATION_PATH.exists() else "default"
 
 
 def _env_bool(name: str, default: str) -> bool:
@@ -66,7 +89,9 @@ def ratchet(previous_stop: float | None, candidate: float | None) -> float | Non
 
 
 def load_calibration(path: Path | str | None = None) -> dict:
-    """JSON kalibrasyonunu (mtime önbellekli) oku; yoksa/bozuksa {}."""
+    """Etkin kalibrasyon: DB override (varsa) → JSON dosyası (mtime önbellekli); yoksa/bozuksa {}."""
+    if path is None and _OVERRIDE["set"]:
+        return _OVERRIDE["data"] or {}
     p = Path(path) if path else CALIBRATION_PATH
     try:
         mtime = p.stat().st_mtime

@@ -327,6 +327,9 @@ from app.routers import ai_trading_suite_routes
 
 app.include_router(ai_trading_suite_routes.router)
 app.include_router(ai_trading_suite_routes.router_alias)
+from app.routers import calibration as calibration_routes
+
+app.include_router(calibration_routes.router)
 
 
 _TTS_VOICE = "tr-TR-EmelNeural"
@@ -1079,6 +1082,14 @@ async def startup_services():
             print(f"[UpsideScout] birim onarımı: {repair}", flush=True)
     except Exception as exc:
         print(f"[UpsideScout] birim onarımı atlandı: {exc}")
+    # 2026-12-05: Kalibrasyon sekmesinde UYGULANMIŞ çıkış kalibrasyonu / sinyal
+    # filtre modeli DB'den canlı yükleyicilere kurulur (yoksa app/data yedeği).
+    try:
+        from app import calibration_runner
+
+        await calibration_runner.load_active_artifacts()
+    except Exception as exc:
+        print(f"[Kalibrasyon] etkin artefakt yüklenemedi (dosya yedeği kullanılacak): {exc}", flush=True)
     await database.ensure_default_scalper_skill()
     saved_config = await database.get_llm_setting("runtime_config")
     if saved_config:

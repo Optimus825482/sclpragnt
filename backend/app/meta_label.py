@@ -130,10 +130,38 @@ def save_model(model: dict, path: Path | str | None = None) -> None:
 
 
 _cache: dict = {}
+# DB-kaynaklı etkin model (Ayarlar → Kalibrasyon "Uygula"). "set"=False → dosya yedeği.
+_OVERRIDE: dict = {"set": False, "model": None}
+
+
+def valid_model(m: Any) -> bool:
+    try:
+        n = len(m["feature_names"])
+        assert len(m["coef"]) == len(m["mean"]) == len(m["scale"]) == n
+        float(m["intercept"])
+        return True
+    except Exception:
+        return False
+
+
+def set_active_override(model: dict | None, *, clear: bool = False) -> None:
+    """Etkin modeli bellekte kur. `model=None` → model yok (filtre/gölge pasif); `clear` → dosya yedeği."""
+    if clear:
+        _OVERRIDE.update(set=False, model=None)
+        return
+    _OVERRIDE.update(set=True, model=model if valid_model(model) else None)
+
+
+def active_source() -> str:
+    if _OVERRIDE["set"]:
+        return "db" if _OVERRIDE["model"] else "none"
+    return "file" if Path(os.getenv("META_LABEL_MODEL_PATH") or MODEL_PATH).exists() else "none"
 
 
 def load_model(path: Path | str | None = None) -> dict | None:
-    """JSON modeli yükler (mtime önbellekli). Yok/bozuk → None."""
+    """Etkin model: DB override (varsa) → JSON dosyası (mtime önbellekli). Yok/bozuk → None."""
+    if path is None and _OVERRIDE["set"]:
+        return _OVERRIDE["model"]
     p = Path(path or os.getenv("META_LABEL_MODEL_PATH") or MODEL_PATH)
     try:
         mt = p.stat().st_mtime

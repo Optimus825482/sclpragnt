@@ -628,6 +628,11 @@ async def init_db():
             "UNIQUE (trade_id, leg_no))"
         )
         _mark_auto_paper_fills_schema_ready()
+        # 2026-12-05 (Kalibrasyon merkezi): Ayarlar → Kalibrasyon sekmesinden
+        # çalıştırılan kalibrasyon/eşik doğrulama/meta-label koşuları. Etkin
+        # (uygulanmış) artefakt DB'de tutulur: `app/data` konteyner içinde ve
+        # kalıcı hacimde DEĞİL (her deploy'da kaybolurdu).
+        _ensure_calibration_runs_schema(conn)
         conn.execute("ALTER TABLE positions ADD COLUMN IF NOT EXISTS entry_commission_pct DOUBLE PRECISION")
         conn.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS entry_commission_pct DOUBLE PRECISION")
         conn.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS exit_commission_pct DOUBLE PRECISION")
@@ -1006,6 +1011,252 @@ def _mark_auto_paper_fills_schema_ready(ready: bool = True) -> None:
 def auto_paper_fills_ready() -> bool:
     """Kısmi satış defteri (R1) kullanılabilir mi?"""
     return bool(_AUTO_PAPER_FILLS_READY)
+
+
+# ---------------------------------------------------------------------------
+# KALİBRASYON KOŞULARI (2026-12-05)
+# ---------------------------------------------------------------------------
+# Tek tablo: her koşu (exit_mfe | threshold | meta_label) bir satır. `applied`
+# = şu an CANLIDA etkin olan koşu (tür başına en fazla bir). `applied_at` bir
+# kez uygulandığında set edilir ve geri alınsa bile kalır (etki ölçümü bu anı
+# kullanır); `rolled_back_at` geri alma anıdır. JSON alanları Postgres'te
+# JSONB, sqlite test bağlantılarında TEXT olarak saklanır.
+CALIBRATION_KINDS = ("exit_mfe", "threshold", "meta_label")
+_CALIBRATION_JSON_COLS = ("params", "result", "before_values", "after_values")
+_CALIBRATION_COLS = (
+    "id", "kind", "started_at", "finished_at", "status", "params", "result", "before_values",
+    "after_values", "applied", "applied_at", "rolled_back_at", "n_samples", "note", "triggered_by",
+)
+
+
+def _ensure_calibration_runs_schema(conn) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS calibration_runs ("
+        "id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, started_at DOUBLE PRECISION NOT NULL, "
+        "finished_at DOUBLE PRECISION, status TEXT NOT NULL DEFAULT 'running', "
+        "params JSONB, result JSONB, before_values JSONB, after_values JSONB, "
+        "applied BOOLEAN NOT NULL DEFAULT FALSE, applied_at DOUBLE PRECISION, "
+        "rolled_back_at DOUBLE PRECISION, n_samples INTEGER, note TEXT, triggered_by TEXT)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_calibration_runs_kind_started ON calibration_runs(kind, started_at DESC)"
+    )
+
+
+def _calibration_json_ph(conn) -> str:
+    """JSON parametre yer tutucusu: Postgres'te `?::jsonb`, sqlite testlerde `?`."""
+    return "?::jsonb" if isinstance(conn, _PostgresCompat) else "?"
+
+
+def _calibration_row(row) -> dict:
+    d = dict(row) if hasattr(row, "keys") else dict(zip(_CALIBRATION_COLS, row))
+    for col in _CALIBRATION_JSON_COLS:
+        v = d.get(col)
+        if isinstance(v, (str, bytes)):
+            try:
+                d[col] = json.loads(v)
+            except ValueError:
+                d[col] = None
+    d["applied"] = bool(d.get("applied"))
+    return d
+
+
+def _calibration_dump(value) -> str | None:
+    if value is None:
+        return None
+    return json.dumps(_json_safe_calibration(value), ensure_ascii=False)
+
+
+def _json_safe_calibration(value):
+    """NaN/Inf JSONB'ye gidemez → None."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _json_safe_calibration(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_calibration(v) for v in value]
+    if hasattr(value, "item") and not isinstance(value, (str, bytes)):
+        try:
+            return _json_safe_calibration(value.item())
+        except (TypeError, ValueError):
+            return None
+    return value
+
+
+async def insert_calibration_run(kind: str, params: dict | None = None, triggered_by: str | None = None,
+                                 started_at: float | None = None) -> int:
+    """Yeni `running` koşu satırı; id döner."""
+    if kind not in CALIBRATION_KINDS:
+        raise ValueError(f"geçersiz kalibrasyon türü: {kind}")
+    ts = float(started_at if started_at is not None else time.time())
+
+    def op(conn):
+        ph = _calibration_json_ph(conn)
+        cur = conn.execute(
+            f"INSERT INTO calibration_runs(kind, started_at, status, params, applied, triggered_by) "
+            f"VALUES(?, ?, 'running', {ph}, FALSE, ?) RETURNING id",
+            (kind, ts, _calibration_dump(params or {}), triggered_by),
+        )
+        row = cur.fetchone()
+        conn.commit()
+        return int(row[0])
+
+    return await _run_db(op)
+
+
+async def finish_calibration_run(run_id: int, status: str, result: dict | None = None,
+                                 n_samples: int | None = None, note: str | None = None,
+                                 finished_at: float | None = None) -> None:
+    if status not in ("ok", "rejected", "error"):
+        raise ValueError(f"geçersiz durum: {status}")
+    ts = float(finished_at if finished_at is not None else time.time())
+
+    def op(conn):
+        ph = _calibration_json_ph(conn)
+        conn.execute(
+            f"UPDATE calibration_runs SET status=?, finished_at=?, result={ph}, n_samples=?, note=? WHERE id=?",
+            (status, ts, _calibration_dump(result), n_samples, note, int(run_id)),
+        )
+        conn.commit()
+
+    await _run_db(op)
+
+
+async def get_calibration_run(run_id: int) -> dict | None:
+    def op(conn):
+        row = conn.execute(
+            f"SELECT {', '.join(_CALIBRATION_COLS)} FROM calibration_runs WHERE id=?", (int(run_id),)
+        ).fetchone()
+        return _calibration_row(row) if row else None
+
+    return await _run_db(op)
+
+
+async def list_calibration_runs(kind: str | None = None, limit: int = 50, applied_only: bool = False,
+                                ever_applied: bool = False) -> list[dict]:
+    """Yeni → eski. `ever_applied` = en az bir kez uygulanmış (geri alınmış dahil)."""
+    where, params = [], []
+    if kind:
+        where.append("kind=?")
+        params.append(kind)
+    if applied_only:
+        where.append("applied=TRUE")
+    if ever_applied:
+        where.append("applied_at IS NOT NULL")
+    sql = f"SELECT {', '.join(_CALIBRATION_COLS)} FROM calibration_runs"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY started_at DESC, id DESC LIMIT ?"
+    params.append(max(1, min(500, int(limit))))
+
+    def op(conn):
+        return [_calibration_row(r) for r in conn.execute(sql, tuple(params)).fetchall()]
+
+    return await _run_db(op)
+
+
+async def mark_calibration_run_applied(run_id: int, kind: str, before_values: dict | None,
+                                       after_values: dict | None, applied_at: float | None = None,
+                                       keep_applied_at: bool = False) -> None:
+    """Koşuyu etkin yap; aynı türdeki diğer etkin koşuları pasifler (tek işlem).
+
+    `keep_applied_at=True` (geri almada önceki koşuyu yeniden etkinleştirme):
+    ilk uygulama anı ve before/after korunur, yalnız `rolled_back_at` temizlenir.
+    """
+    ts = float(applied_at if applied_at is not None else time.time())
+
+    def op(conn):
+        ph = _calibration_json_ph(conn)
+        try:
+            conn.execute("UPDATE calibration_runs SET applied=FALSE WHERE kind=? AND applied=TRUE AND id<>?",
+                         (kind, int(run_id)))
+            if keep_applied_at:
+                conn.execute(
+                    "UPDATE calibration_runs SET applied=TRUE, rolled_back_at=NULL, "
+                    "applied_at=COALESCE(applied_at, ?) WHERE id=?",
+                    (ts, int(run_id)),
+                )
+            else:
+                conn.execute(
+                    f"UPDATE calibration_runs SET applied=TRUE, applied_at=?, rolled_back_at=NULL, "
+                    f"before_values={ph}, after_values={ph} WHERE id=?",
+                    (ts, _calibration_dump(before_values), _calibration_dump(after_values), int(run_id)),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    await _run_db(op)
+
+
+async def mark_calibration_run_rolled_back(run_id: int, rolled_back_at: float | None = None) -> None:
+    ts = float(rolled_back_at if rolled_back_at is not None else time.time())
+
+    def op(conn):
+        conn.execute("UPDATE calibration_runs SET applied=FALSE, rolled_back_at=? WHERE id=?", (ts, int(run_id)))
+        conn.commit()
+
+    await _run_db(op)
+
+
+async def fail_stale_calibration_runs(note: str = "servis yeniden başladı; koşu yarıda kaldı") -> int:
+    """Açılışta: süreç ölünce `running` kalmış koşuları `error` yap."""
+
+    def op(conn):
+        cur = conn.execute(
+            "UPDATE calibration_runs SET status='error', finished_at=?, note=? WHERE status='running'",
+            (time.time(), note),
+        )
+        conn.commit()
+        return int(getattr(cur, "rowcount", 0) or 0)
+
+    return await _run_db(op)
+
+
+async def get_closed_auto_paper_trades_between(since: float, until: float, limit: int = 5000) -> list[dict]:
+    """Kalibrasyon etki ölçümü: [since, until) aralığında KAPANMIŞ otonom paper işlemler (salt okuma).
+
+    Zaman ölçütü `exit_time` (kalibrasyon çıkışı etkiler; kapanış anı belirleyici).
+    `reset` kapanışları hariç.
+    """
+
+    def op(conn):
+        rows = conn.execute(
+            """SELECT id, symbol, entry_time, exit_time, pnl, pnl_pct, order_value_try,
+                      max_favorable_pct, max_adverse_pct, notification_score, exit_reason
+                 FROM auto_paper_trades
+                WHERE status='closed' AND pnl IS NOT NULL AND exit_time IS NOT NULL
+                  AND exit_time >= ? AND exit_time < ? AND COALESCE(exit_reason,'') <> 'reset'
+                ORDER BY exit_time ASC LIMIT ?""",
+            (float(since), float(until), max(1, min(50000, int(limit)))),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    return await _run_db(op)
+
+
+async def get_closed_auto_paper_trades_for_threshold_validation(limit: int = 20000) -> list[dict]:
+    """Eşik doğrulama girdisi: (zaman, skor, net pnl %) — kapanmış otonom paper işlemler.
+
+    Skor = `notification_score`; yoksa giriş kanıtındaki süper tarama skoru
+    (`auto_paper_trade_diagnostics.entry_evidence.scan.super_score`).
+    """
+
+    def op(conn):
+        rows = conn.execute(
+            """SELECT t.entry_time, t.pnl, t.pnl_pct, t.order_value_try, t.notification_score,
+                      d.entry_evidence
+                 FROM auto_paper_trades t
+                 LEFT JOIN auto_paper_trade_diagnostics d ON d.trade_id = t.id
+                WHERE t.status='closed' AND t.pnl IS NOT NULL AND t.entry_time IS NOT NULL
+                  AND COALESCE(t.exit_reason,'') <> 'reset'
+                ORDER BY t.entry_time ASC LIMIT ?""",
+            (max(1, min(50000, int(limit))),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    return await _run_db(op)
 
 
 def _scalar_or_none(conn, sql, params=()):

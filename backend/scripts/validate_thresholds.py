@@ -26,6 +26,40 @@ def load_csv(path):
     return np.array(rows, dtype=float).reshape(-1, 3)
 
 
+def rows_to_array(rows):
+    """[(time, score, net_pnl_pct), ...] → zaman sıralı (n, 3) dizi; eksik/NaN satırlar atılır."""
+    clean = []
+    for r in rows:
+        try:
+            t, sc, p = float(r[0]), float(r[1]), float(r[2])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if t == t and sc == sc and p == p:
+            clean.append((t, sc, p))
+    clean.sort()
+    return np.array(clean, dtype=float).reshape(-1, 3)
+
+
+def parse_grid(grid: str = "60:95:5"):
+    lo, hi, st = (float(x) for x in str(grid).split(":"))
+    if st <= 0 or hi < lo:
+        raise ValueError("geçersiz ızgara (başla:bitiş:adım)")
+    return [float(x) for x in np.arange(lo, hi + 1e-9, st)]
+
+
+def validate(data, thresholds, min_rows: int = 50) -> dict:
+    """Uygulama içi giriş noktası (Kalibrasyon sekmesi): yalnız RAPOR üretir, hiçbir şeyi uygulamaz.
+
+    Dönüş: {"status": "ok"|"rejected", "reason", "n_rows", + evaluate() alanları}.
+    """
+    n = int(len(data))
+    if n < min_rows:
+        return {"status": "rejected", "n_rows": n, "reason": f"Yetersiz veri (<{min_rows} satır)"}
+    r = evaluate(data, thresholds)
+    r.update(status="ok", n_rows=n, reason=None, recommended_threshold=float(r["best"]["threshold"]))
+    return r
+
+
 def evaluate(data, thresholds, n_splits=5, embargo=2, n_partitions=8):
     """Her eşik için işlem yapılan (score>=th) örneklerin getirisi; seri = score<th ise 0."""
     scores, pnl = data[:, 1], data[:, 2]
@@ -55,8 +89,7 @@ def main(argv=None):
     ap.add_argument("csv")
     ap.add_argument("--grid", default="60:95:5", help="başla:bitiş:adım")
     args = ap.parse_args(argv)
-    lo, hi, st = (float(x) for x in args.grid.split(":"))
-    ths = list(np.arange(lo, hi + 1e-9, st))
+    ths = parse_grid(args.grid)
     data = load_csv(args.csv)
     if len(data) < 50:
         print("Yetersiz veri (<50 satır)")
