@@ -33,8 +33,11 @@ FORCE_MIN_AGE_SEC = 15.0
 MAX_SCAN_SYMBOLS = 35
 CONCURRENCY_LIMIT = 6
 
+SYMBOL_CACHE_TTL_SEC = 20.0
+
 _UNIVERSE_CACHE: dict = {"at": 0.0, "symbols": set()}
 _SCAN_CACHE: dict = {"at": 0.0, "payload": None}
+_SYMBOL_CACHE: dict[str, tuple[float, dict]] = {}
 _INFLIGHT_TASK: asyncio.Task | None = None
 _BACKGROUND_RUNNING = False
 
@@ -384,6 +387,130 @@ async def scan_futures_ignition(
     if _INFLIGHT_TASK is None or _INFLIGHT_TASK.done():
         _INFLIGHT_TASK = asyncio.create_task(_run_scan(extra_symbols=extra_symbols))
     return await _INFLIGHT_TASK
+
+
+def _normalize_usdt_symbol(symbol: str) -> tuple[str, str]:
+    clean = str(symbol or "").replace("_", "").replace("-", "").strip().upper()
+    if clean.endswith("TRY") and len(clean) > 3:
+        return clean, f"{clean[:-3]}USDT"
+    if clean.endswith("USDT") and len(clean) > 4:
+        return clean, clean
+    return clean, f"{clean}USDT"
+
+
+def _fetch_single_symbol_telemetry_sync(usdt_sym: str) -> dict | None:
+    """Tek sembol için 5dk Global Spot kline + opsiyonel Futures BSR verisi çeker."""
+    try:
+        klines = _http_get_json(
+            f"https://api.binance.com/api/v3/klines?symbol={usdt_sym}&interval=5m&limit=25",
+            timeout=4.0,
+        )
+    except Exception:
+        klines = None
+    bar = _compute_bar_metrics(klines) if klines else None
+
+    bsr_now: float | None = None
+    bsr_prev: float | None = None
+    try:
+        bsr_rows = _http_get_json(
+            f"https://fapi.binance.com/futures/data/takerlongshortRatio?symbol={usdt_sym}&period=5m&limit=3",
+            timeout=4.0,
+        )
+        if isinstance(bsr_rows, list) and len(bsr_rows) >= 2:
+            bsr_now = float(bsr_rows[-1]["buySellRatio"])
+            bsr_prev = float(bsr_rows[-2]["buySellRatio"])
+        elif isinstance(bsr_rows, list) and len(bsr_rows) == 1:
+            bsr_now = float(bsr_rows[-1]["buySellRatio"])
+    except Exception:
+        pass
+
+    if bar is None and bsr_now is None:
+        return None
+    return {
+        "usdt_symbol": usdt_sym,
+        "bsr_now": bsr_now,
+        "bsr_prev": bsr_prev,
+        "global_tbr": bar.get("global_tbr") if bar else None,
+        "vol_ratio_5m": bar.get("vol_ratio_5m") if bar else None,
+        "ret_5m_pct": bar.get("ret_5m_pct") if bar else None,
+        "ret_15m_pct": bar.get("ret_15m_pct") if bar else None,
+        "above_ema20": bool(bar.get("above_ema20")) if bar else False,
+        "upper_wick_ratio": bar.get("upper_wick_ratio") if bar else None,
+        "bar_ts": bar.get("bar_ts") if bar else None,
+    }
+
+
+async def get_symbol_telemetry(symbol: str) -> dict:
+    """Seçili sembol için 5dk Vadeli Alıcı, Global Alım % ve Ateşleme/Kıvılcım durumunu döndürür."""
+    norm_sym, usdt_sym = _normalize_usdt_symbol(symbol)
+    if not norm_sym or norm_sym in STABLE_TRY_SYMBOLS:
+        return {
+            "symbol": norm_sym,
+            "usdt_symbol": usdt_sym,
+            "available": False,
+            "stage": None,
+            "bsr_now": None,
+            "bsr_prev": None,
+            "global_tbr_pct": None,
+            "vol_ratio_5m": None,
+            "ret_5m_pct": None,
+            "ret_15m_pct": None,
+            "above_ema20": False,
+            "upper_wick_ratio": None,
+            "bar_ts": None,
+        }
+
+    now = time.time()
+    cached = _SYMBOL_CACHE.get(norm_sym)
+    if cached and (now - cached[0]) < SYMBOL_CACHE_TTL_SEC:
+        return cached[1]
+
+    metrics = await asyncio.to_thread(_fetch_single_symbol_telemetry_sync, usdt_sym)
+    if not metrics:
+        return {
+            "symbol": norm_sym,
+            "usdt_symbol": usdt_sym,
+            "available": False,
+            "stage": None,
+            "bsr_now": None,
+            "bsr_prev": None,
+            "global_tbr_pct": None,
+            "vol_ratio_5m": None,
+            "ret_5m_pct": None,
+            "ret_15m_pct": None,
+            "above_ema20": False,
+            "upper_wick_ratio": None,
+            "bar_ts": None,
+        }
+
+    stage = classify_ignition(
+        bsr_now=metrics["bsr_now"],
+        bsr_prev=metrics["bsr_prev"],
+        global_tbr=metrics["global_tbr"],
+        vol_ratio_5m=metrics["vol_ratio_5m"],
+        ret_15m_pct=metrics["ret_15m_pct"],
+        above_ema20=metrics["above_ema20"],
+    )
+    tbr_val = metrics["global_tbr"]
+    bsr_now = metrics["bsr_now"]
+    bsr_prev = metrics["bsr_prev"]
+    payload = {
+        "symbol": norm_sym,
+        "usdt_symbol": usdt_sym,
+        "available": True,
+        "stage": stage,
+        "bsr_now": round(bsr_now, 2) if bsr_now is not None else None,
+        "bsr_prev": round(bsr_prev, 2) if bsr_prev is not None else None,
+        "global_tbr_pct": round(tbr_val * 100.0, 1) if tbr_val is not None else None,
+        "vol_ratio_5m": round(metrics["vol_ratio_5m"], 2) if metrics["vol_ratio_5m"] is not None else None,
+        "ret_5m_pct": round(metrics["ret_5m_pct"], 2) if metrics["ret_5m_pct"] is not None else None,
+        "ret_15m_pct": round(metrics["ret_15m_pct"], 2) if metrics["ret_15m_pct"] is not None else None,
+        "above_ema20": bool(metrics["above_ema20"]),
+        "upper_wick_ratio": round(metrics["upper_wick_ratio"], 2) if metrics["upper_wick_ratio"] is not None else None,
+        "bar_ts": metrics["bar_ts"],
+    }
+    _SYMBOL_CACHE[norm_sym] = (now, payload)
+    return payload
 
 
 async def run_background_loop() -> None:

@@ -172,6 +172,17 @@ export default function ChartsPage() {
     // Radar bildirimi paneli: sembol için ufku dolmamış son monitoring bildirimi
     // (fiyat/hedef/skor/ufuk + geri sayım) ve grafik çizgisi göstergesi.
     const [monitorNotif, setMonitorNotif] = useState<any | null>(null);
+    const [futuresTelemetry, setFuturesTelemetry] = useState<{
+        symbol: string;
+        available: boolean;
+        stage: "IGNITION" | "BUILDING" | "WATCH" | null;
+        bsr_now: number | null;
+        bsr_prev: number | null;
+        global_tbr_pct: number | null;
+        vol_ratio_5m: number | null;
+        ret_15m_pct: number | null;
+    } | null>(null);
+    const telemetrySymbolRef = useRef(symbol);
     // (monitorRemainingSec state'i KALDIRILDI — geri sayım izole CountdownSec bileşeninde)
     const [showMonitoringLines, setShowMonitoringLines] = useState(DEFAULT_DISPLAY.showMonitoringLines);
     const [monitorDisplayReady, setMonitorDisplayReady] = useState(false); // DB display yüklendi mi (ilk yazımda sıfırları ezmesin)
@@ -591,6 +602,31 @@ export default function ChartsPage() {
     }, [loadMonitorNotif]);
     // 15 sn'lik yoklama: sekme gizliyken durur (2026-09-16).
     useVisibleInterval(loadMonitorNotif, 15_000);
+
+    // Seçili sembol için 5dk Vadeli Alıcı + Global Alım + Ateşleme/Kıvılcım durumu.
+    const loadFuturesTelemetry = useCallback(async () => {
+        if (!symbol) return;
+        const reqSym = symbol;
+        try {
+            const res = await apiRequest(
+                `${API_BASE}/api/monitoring/futures-ignition/symbol/${encodeURIComponent(reqSym)}`,
+                { cache: "no-store" },
+            );
+            const data = await res.json();
+            if (telemetrySymbolRef.current !== reqSym) return;
+            setFuturesTelemetry(res.ok && data?.available ? data : null);
+        } catch {
+            if (telemetrySymbolRef.current === reqSym) {
+                setFuturesTelemetry(null);
+            }
+        }
+    }, [symbol]);
+    useEffect(() => {
+        telemetrySymbolRef.current = symbol;
+        setFuturesTelemetry(null);
+        loadFuturesTelemetry();
+    }, [symbol, loadFuturesTelemetry]);
+    useVisibleInterval(loadFuturesTelemetry, 15_000);
     // (geri sayım tick'i CountdownSec bileşenine taşındı — sayfa geneli re-render etmesin)
     // Binance WS canlı akış durumu (2026-09-16): grafik canlı verisini yalnızca
     // WS'e bağlıyordu; WS tutarsa grafik donar ve kullanıcı bunu göremezdi.
@@ -2054,7 +2090,7 @@ export default function ChartsPage() {
 
             <div className="chart-card card bg-bunker-950 p-0 overflow-hidden relative">
                 {currentAutoTrade && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 py-2 pl-3 pr-[9rem] sm:pr-[13rem] bg-bunker-900/95 border-b border-bunker-800 text-xs font-mono">
+                    <div className="flex flex-wrap items-center justify-between gap-2 py-2 pl-3 pr-[9rem] sm:pr-[13rem] lg:pr-[34rem] bg-bunker-900/95 border-b border-bunker-800 text-xs font-mono">
                         <div className="flex items-center gap-2">
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-neon-green/10 border border-neon-green/30 text-neon-green font-bold text-[11px]">
                                 <span className="w-1.5 h-1.5 rounded-full bg-neon-green animate-pulse" />
@@ -2151,8 +2187,52 @@ export default function ChartsPage() {
                         <p className="mt-2 font-mono text-[10px] uppercase tracking-wider text-white/70">{patternTooltip.pattern.type === "buy" ? "↑ Boğa / bullish" : "↓ Ayı / bearish"} · {interval}</p>
                     </div>
                 )}
-                {/* mum kapanış geri sayımı ve görünüm ayarları: grafiğin sağ üst köşesi */}
-                <div className="absolute top-3 right-3 z-20 flex items-center gap-2">
+                {/* 5dk Vadeli Ateşleme / Global Alım rozetleri, mum kapanış geri sayımı ve görünüm ayarları: grafiğin sağ üst köşesi */}
+                <div className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 max-w-[calc(100%-1.5rem)]">
+                    {futuresTelemetry && (futuresTelemetry.stage === "IGNITION" || futuresTelemetry.stage === "BUILDING") ? (
+                        <span
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-bold tracking-wide backdrop-blur animate-pulse motion-reduce:animate-none ${
+                                futuresTelemetry.stage === "IGNITION"
+                                    ? "border-orange-400/80 bg-orange-500/20 text-orange-200 shadow-[0_0_12px_rgba(251,146,60,0.45)]"
+                                    : "border-amber-400/80 bg-amber-500/20 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.4)]"
+                            }`}
+                            title={`5dk Vadeli & Global Alım Radarı · Vadeli Alıcı: ${
+                                futuresTelemetry.bsr_prev != null ? futuresTelemetry.bsr_prev.toFixed(2) : "—"
+                            } → ${futuresTelemetry.bsr_now != null ? `${futuresTelemetry.bsr_now.toFixed(2)}×` : "—"} · Global Alım: ${
+                                futuresTelemetry.global_tbr_pct != null ? `%${Math.round(futuresTelemetry.global_tbr_pct)}` : "—"
+                            }${futuresTelemetry.vol_ratio_5m != null ? ` · Hacim: ${futuresTelemetry.vol_ratio_5m.toFixed(1)}×` : ""}`}
+                        >
+                            {futuresTelemetry.stage === "IGNITION" ? "🔥 ATEŞLEME" : "⚡ KIVILCIM"}
+                        </span>
+                    ) : null}
+                    {futuresTelemetry && futuresTelemetry.global_tbr_pct != null ? (
+                        <span
+                            className={`hidden sm:inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1.5 font-mono text-[11px] tabular-nums backdrop-blur ${
+                                futuresTelemetry.global_tbr_pct >= 60
+                                    ? "border-neon-green/40 bg-neon-green/10 text-neon-green"
+                                    : futuresTelemetry.global_tbr_pct < 38
+                                        ? "border-neon-red/40 bg-neon-red/10 text-neon-red"
+                                        : "border-bunker-700 bg-bunker-900/90 text-bunker-muted"
+                            }`}
+                            title="Binance Global spot işlemlerinde alıcı payı (%60+ güçlü, %38 altı zayıf)"
+                        >
+                            Global Alım %{Math.round(futuresTelemetry.global_tbr_pct)}
+                        </span>
+                    ) : null}
+                    {futuresTelemetry && futuresTelemetry.bsr_now != null ? (
+                        <span
+                            className={`hidden sm:inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1.5 font-mono text-[11px] tabular-nums backdrop-blur ${
+                                futuresTelemetry.bsr_now >= 1.2
+                                    ? "border-neon-green/40 bg-neon-green/10 text-neon-green"
+                                    : futuresTelemetry.bsr_now < 0.8
+                                        ? "border-neon-red/40 bg-neon-red/10 text-neon-red"
+                                        : "border-bunker-700 bg-bunker-900/90 text-bunker-muted"
+                            }`}
+                            title="Vadeli piyasada alıcı/satıcı gücü (1.20× üstü alıcı güçlü, 0.80× altı satıcı baskın)"
+                        >
+                            Vadeli Alıcı {futuresTelemetry.bsr_now.toFixed(2)}×
+                        </span>
+                    ) : null}
                     <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-bunker-700 bg-bunker-900/90 backdrop-blur font-mono text-xs text-bunker-muted pointer-events-none">
                         <span className="w-1.5 h-1.5 rounded-full bg-neon-green animate-pulse" />
                         <span className="hidden sm:inline">MUM KAPANIŞ: </span>

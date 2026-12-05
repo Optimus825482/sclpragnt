@@ -73,3 +73,57 @@ def test_compute_bar_metrics_no_candle_open_drop():
     assert abs(m["vol_ratio_5m"] - 3.0) < 1e-6
     assert abs(m["global_tbr"] - ((195.0 + 5.0) / 310.0)) < 1e-6
     assert abs(m["upper_wick_ratio"] - 0.20) < 1e-6
+
+
+def test_get_symbol_telemetry_stages_and_cache(monkeypatch):
+    import asyncio
+    from app import futures_ignition
+
+    futures_ignition._SYMBOL_CACHE.clear()
+
+    def fake_fetch(usdt_sym: str):
+        if usdt_sym == "PEPEUSDT":
+            return {
+                "usdt_symbol": "PEPEUSDT",
+                "bsr_now": 1.82,
+                "bsr_prev": 1.65,
+                "global_tbr": 0.64,
+                "vol_ratio_5m": 2.3,
+                "ret_5m_pct": 0.9,
+                "ret_15m_pct": 1.8,
+                "above_ema20": True,
+                "upper_wick_ratio": 0.12,
+                "bar_ts": 1_700_000_000_000,
+            }
+        if usdt_sym == "SPOTONLYUSDT":
+            return {
+                "usdt_symbol": "SPOTONLYUSDT",
+                "bsr_now": None,
+                "bsr_prev": None,
+                "global_tbr": 0.58,
+                "vol_ratio_5m": 1.1,
+                "ret_5m_pct": 0.2,
+                "ret_15m_pct": 0.4,
+                "above_ema20": True,
+                "upper_wick_ratio": 0.10,
+                "bar_ts": 1_700_000_000_000,
+            }
+        return None
+
+    monkeypatch.setattr(futures_ignition, "_fetch_single_symbol_telemetry_sync", fake_fetch)
+
+    res_ign = asyncio.run(futures_ignition.get_symbol_telemetry("PEPE_TRY"))
+    assert res_ign["available"] is True
+    assert res_ign["symbol"] == "PEPETRY"
+    assert res_ign["stage"] == "IGNITION"
+    assert res_ign["global_tbr_pct"] == 64.0
+    assert res_ign["bsr_now"] == 1.82
+
+    res_spot = asyncio.run(futures_ignition.get_symbol_telemetry("SPOTONLYTRY"))
+    assert res_spot["available"] is True
+    assert res_spot["stage"] is None
+    assert res_spot["global_tbr_pct"] == 58.0
+    assert res_spot["bsr_now"] is None
+
+    res_stable = asyncio.run(futures_ignition.get_symbol_telemetry("USDTTRY"))
+    assert res_stable["available"] is False

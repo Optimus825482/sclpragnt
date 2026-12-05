@@ -8779,3 +8779,11 @@ async def monitoring_futures_ignition(force: bool = False):
             if isinstance(row, dict) and row.get("symbol"):
                 extra.append(str(row["symbol"]))
     return await futures_ignition.scan_futures_ignition(force=force, extra_symbols=extra)
+
+
+@router.get("/api/monitoring/futures-ignition/symbol/{symbol}")
+async def monitoring_futures_ignition_symbol(symbol: str):
+    """Seçili sembol için 5dk Vadeli Alıcı, Global Alım % ve Ateşleme/Kıvılcım durumu."""
+    from app import futures_ignition
+
+    return await futures_ignition.get_symbol_telemetry(symbol)
