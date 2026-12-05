@@ -828,7 +828,6 @@ class Config:
     #   * TP: adayın YÜKSELME POTANSİYELİNE göre belirlenir (potential_pct).
     #   * Kâra geçince trailing mantığıyla MAKSİMUM kâr alınmaya çalışılır.
     # ------------------------------------------------------------------
-    COMBINED_PAPER_ENABLED = os.getenv("COMBINED_PAPER_ENABLED", "true").lower() == "true"
     COMBINED_PAPER_INITIAL_BALANCE_TRY = float(os.getenv("COMBINED_PAPER_INITIAL_BALANCE_TRY", "5000.0"))
     COMBINED_PAPER_POSITION_PCT = float(os.getenv("COMBINED_PAPER_POSITION_PCT", "10.0"))  # serbest bakiyenin %'si
     COMBINED_PAPER_MAX_OPEN = max(0, int(os.getenv("COMBINED_PAPER_MAX_OPEN", "5")))  # 0 = sınırsız
@@ -1468,6 +1467,56 @@ class Config:
     # Veri: stop_loss 775 işlem ort. -%4,18, MAE medyanı -%1,42, p80 -%0,43.
     # Kapatmak için AUTO_PAPER_SL_MAX_PCT=0.
     AUTO_PAPER_SL_MAX_PCT = float(os.getenv("AUTO_PAPER_SL_MAX_PCT", "2.0"))
+    # 2026-12-05 (risk denetimi): ATR'YE ÖLÇEKLİ STOP TAVANI. Sabit %2 tavanı,
+    # 15m ATR'si ~%2,7'yi aşan coinlerde stopu GÜRÜLTÜNÜN İÇİNE koyuyordu
+    # (CKB/TRY: saatlik ATR ~%9, stop gürültüyle vuruldu). Etkin tavan:
+    #   min(SL_HARD_MAX, max(SL_MAX, SL_ATR_CAP_MULT × ATR15%))
+    # ve stop en az ATR gürültü tabanı (0,75 × ATR15) kadar geniş tutulur.
+    # Geniş stopun TL riski risk-bazlı boyutla sabitlenir (aşağıda).
+    # AUTO_PAPER_SL_ATR_CAP_MULT=0 → eski sabit tavan davranışı.
+    AUTO_PAPER_SL_ATR_CAP_MULT = float(os.getenv("AUTO_PAPER_SL_ATR_CAP_MULT", "1.5"))
+    AUTO_PAPER_SL_HARD_MAX_PCT = float(os.getenv("AUTO_PAPER_SL_HARD_MAX_PCT", "4.0"))
+    # 2026-12-05: YÜKSEK OYNAKLIK GİRİŞ FİLTRESİ — 15m ATR% bu değerin üstündeyse
+    # giriş BLOKLANIR (neden kodu `atr_too_high`). 0 = kapalı.
+    AUTO_PAPER_MAX_ATR_PCT = float(os.getenv("AUTO_PAPER_MAX_ATR_PCT", "3.0"))
+    # 2026-12-05: RİSK BAZLI BOYUT — işlem başına risk = serbest bakiye × %RISK;
+    # notional = min(mevcut notional, bakiye × RISK/100 / stop). Min emir korunur.
+    AUTO_PAPER_RISK_SIZING_ENABLED = os.getenv("AUTO_PAPER_RISK_SIZING_ENABLED", "1").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    AUTO_PAPER_RISK_PER_TRADE_PCT = float(os.getenv("AUTO_PAPER_RISK_PER_TRADE_PCT", "0.5"))
+    # 2026-12-05: KADEMELİ KÂR AL (TP1). Fiyat TP1'e (hesaplanan hedef, en fazla
+    # PARTIAL_TP_MAX_PCT) değince stop en az başabaş+maliyete çekilir; kalan
+    # trailing ile koşar. FRACTION>=1 → pozisyonun TAMAMI TP1'de kapanır.
+    # NOT: defter (auto_paper_trades + cüzdan mutabakatı) kısmi kapanışı
+    # desteklemez; 0<FRACTION<1 iken yalnız başabaş kilidi uygulanır.
+    AUTO_PAPER_PARTIAL_TP_ENABLED = os.getenv("AUTO_PAPER_PARTIAL_TP_ENABLED", "1").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    AUTO_PAPER_PARTIAL_TP_FRACTION = float(os.getenv("AUTO_PAPER_PARTIAL_TP_FRACTION", "0.5"))
+    AUTO_PAPER_PARTIAL_TP_MAX_PCT = float(os.getenv("AUTO_PAPER_PARTIAL_TP_MAX_PCT", "3.0"))
+    # 2026-12-05: ÇIKIŞ KİLİDİ (RUNNER_12PCT_EXIT_LOCK). 1 (vars.) → kilit
+    # değerleri TABAN varsayılandır; DB'ye AÇIKÇA kaydedilmiş ayar onları ezer
+    # (ezilme bir kez INFO loglanır). 0 → kilit hiç uygulanmaz.
+    # AUTO_PAPER_EXIT_LOCK_STRICT=1 → eski davranış: kilit DB ayarını da ezer.
+    AUTO_PAPER_EXIT_LOCK_ENABLED = os.getenv("AUTO_PAPER_EXIT_LOCK_ENABLED", "1").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    AUTO_PAPER_EXIT_LOCK_STRICT = os.getenv("AUTO_PAPER_EXIT_LOCK_STRICT", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
     # 2026-11-25: oynaklık boyut ölçeği — referans stop %1,8; çarpan yalnız küçültür.
     AUTO_PAPER_VOL_SIZE_REF_SL_PCT = float(os.getenv("AUTO_PAPER_VOL_SIZE_REF_SL_PCT", "1.8"))
     # 2026-11-25: küme freni — aynı pencerede en fazla N otonom giriş.

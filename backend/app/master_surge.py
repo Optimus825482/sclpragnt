@@ -439,7 +439,13 @@ def calculate_adaptive_targets(
 
     # 2026-10-31: KDJ Osilatörü (#114) Spot Altcoin Uyarlaması
     sym_u = str(symbol or "").upper()
-    if any(coin in sym_u for coin in ["AVAX", "NEAR", "BNB", "DOGE", "SUI", "ETH", "SOL", "LINK", "XRP"]):
+    # Baz varlık tam eşleşmesi (ETHFI/SOLV gibi sembolleri yanlışlıkla yakalamasın)
+    base_u = sym_u
+    for _q in ("FDUSD", "USDT", "USDC", "TRY", "BTC"):
+        if base_u.endswith(_q) and len(base_u) > len(_q):
+            base_u = base_u[: -len(_q)]
+            break
+    if base_u in {"AVAX", "NEAR", "BNB", "DOGE", "SUI", "ETH", "SOL", "LINK", "XRP"}:
         # VectorBT Test Kanıtı: Spot Altcoin KDJ İdeal TP: %1.5 - %2.5, SL: %1.0, BE: %0.9
         return {
             "tp1_scalp_pct": 1.50,
@@ -659,7 +665,8 @@ def evaluate_master_surge(
     # olarak yazılır — yoksa "kapı çalışmıyor" ayrımı gözlenemez.
     gate_reason = None
     if not passed:
-        if not require_4way or not confluence_4way:
+        # 4'lü teyit zorunlu değilse ve skor yeterliyse etiket 4WAY olmamalı
+        if require_4way and not confluence_4way:
             gate_reason = "NO_4WAY_CONFLUENCE"
         else:
             gate_reason = "COMPOSITE_BELOW_MIN"

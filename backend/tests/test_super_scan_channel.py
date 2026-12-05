@@ -15,6 +15,13 @@ from app.routers import auto_paper, monitoring
 
 
 @pytest.fixture(autouse=True)
+def _legacy_trend_data(monkeypatch):
+    # Bu dosyadaki sentetik adaylar trend verisi taşımaz; fail-closed kapısı
+    # tests/test_entry_gates_20261205.py'de ayrıca test edilir.
+    monkeypatch.setenv("SUPER_SCAN_REQUIRE_TREND_DATA", "0")
+
+
+@pytest.fixture(autouse=True)
 def paper_settings(monkeypatch):
     monkeypatch.setattr(auto_paper, "get_auto_paper_settings", AsyncMock(return_value={
         "enabled": True, "min_score": 50,

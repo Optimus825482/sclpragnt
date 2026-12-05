@@ -613,7 +613,7 @@ class ScalpAnalyzer:
         Gap-through sözleşmesi (istenen):
           - ``kind == "take_profit"`` (LONG satış, fiyat >= trigger):
             fill = ``min(price, trigger)`` → tetikten iyi fiyat iddia edilmez.
-          - stop (fiyat <= trigger): fill = ``max(price, trigger)``.
+          - stop (fiyat <= trigger): fill = ``min(price, trigger)`` (gap'te gerçek fiyat).
         Trigger yoksa/geçersizse fiyat aynen döner. Kayma (slippage) BURADA
         uygulanmaz; ``_close_position_unlocked`` satış bacağına uygular.
         """
@@ -625,7 +625,9 @@ class ScalpAnalyzer:
             return price
         if kind == "take_profit":
             return min(float(price), trigger_val)
-        return max(float(price), trigger_val)
+        # Stop (satış stopu): gap ile tetiğin altına düşüldüyse gerçek fiyattan dolar
+        # (tetikten dolum iyimser olurdu; auto_paper ile tutarlı).
+        return min(float(price), trigger_val)
 
     def _refresh_peak_prices(self, pos: dict, price: float, kline) -> None:
         """İntrabar modda mum high/low'su da tepe/dip sayılır; trailing gerçek tepeye göre hesaplanır."""
@@ -634,6 +636,13 @@ class ScalpAnalyzer:
             try:
                 k_highs = kline.get("highs") or []
                 k_lows = kline.get("lows") or []
+                # Giriş mumunun high/low'u girişten ÖNCEKİ fiyatları içerir; mum açılış
+                # zamanı (ms) giriş zamanından (sn) önceyse intrabar değeri yok say.
+                k_ts = kline.get("timestamps") or []
+                entry_t = float(pos.get("entry_time") or 0)
+                if entry_t > 0:
+                    if not k_ts or float(k_ts[-1]) / 1000.0 < entry_t:
+                        k_highs, k_lows = [], []
                 if k_highs:
                     cur_hi = max(float(k_highs[-1]), price)
                 if k_lows:

@@ -382,7 +382,7 @@ class TriggerFillPriceTests(unittest.TestCase):
         self.assertEqual(102.0, ScalpAnalyzer._trigger_fill_price(105.0, 102.0, "take_profit"))
         self.assertEqual(102.0, ScalpAnalyzer._trigger_fill_price(102.0, 102.0, "take_profit"))
         # Stop: fiyat tetiğin altına gap atsa bile tetiği zararına kullan.
-        self.assertEqual(98.0, ScalpAnalyzer._trigger_fill_price(95.0, 98.0, "stop"))
+        self.assertEqual(95.0, ScalpAnalyzer._trigger_fill_price(95.0, 98.0, "stop"))
         self.assertEqual(98.0, ScalpAnalyzer._trigger_fill_price(98.0, 98.0, "stop"))
         # Geçersiz tetik → fiyat aynen.
         self.assertEqual(50.0, ScalpAnalyzer._trigger_fill_price(50.0, None, "stop"))

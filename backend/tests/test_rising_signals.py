@@ -203,3 +203,21 @@ class HysteresisTests(RisingStateResetMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestKindFloorsRemoved:
+    """2026-12-05: KDJ/Supertrend/EMA-bounce sabit skor tabanları kaldırıldı."""
+
+    def test_no_floor_by_default(self, monkeypatch):
+        from app import rising_signals as rs
+        monkeypatch.delenv("RISING_KIND_BASE_SCORES_ENABLED", raising=False)
+        for kind in (rs.KIND_KDJ, rs.KIND_SUPERTREND, rs.KIND_EMA_BOUNCE):
+            c = rs._candidate("XTRY", {"early_score": 10, "strength": 3.0}, kind)
+            assert c["score"] == 30.0 and c["score"] < 80
+
+    def test_flag_restores_floor(self, monkeypatch):
+        from app import rising_signals as rs
+        monkeypatch.setenv("RISING_KIND_BASE_SCORES_ENABLED", "1")
+        assert rs._candidate("XTRY", {"strength": 1.0}, rs.KIND_KDJ)["score"] == 82.0
+        assert rs._candidate("XTRY", {"strength": 1.0}, rs.KIND_SUPERTREND)["score"] == 85.0
+        assert rs._candidate("XTRY", {"strength": 1.0}, rs.KIND_EMA_BOUNCE)["score"] == 86.0

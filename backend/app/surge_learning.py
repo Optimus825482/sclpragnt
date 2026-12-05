@@ -8,7 +8,7 @@ Böylece sistem, geçmişte sürekli başarılı olan sembollere avantaj,
 sürekli başarısız olanlara ceza uygulayarak zamanla kendini iyileştirir.
 
 SINIRLAR:
-  - Maksimum bias: ±15 puan (composite_index 100/0 sınırı aşılamaz).
+  - Maksimum bias: ±8 (env) puan (composite_index 100/0 sınırı aşılamaz).
   - Minimum güven: confidence < 0.30 → bias sıfır uygulanır.
   - Minimum örnek: sample_size < 5 → bias hesaplanmaz.
   - confluence_4way zorunluluğu asla yumuşatılamaz.
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import time
 
 logger = logging.getLogger("scalper.surge_learning")
@@ -33,9 +34,17 @@ _BIAS_CACHE: dict[str, dict] = {}          # {"BTCTRY": {bias_pct: +8.2, ...}}
 _BIAS_CACHE_TS: float = 0.0                # Son güncelleme unix timestamp
 _BIAS_CACHE_TTL: float = 600.0            # 10 dakika
 
-MAX_BIAS_PCT: float = 15.0                 # Maksimum ±15 puan
+# Aşırı uyum (overfit) geri besleme döngüsüne karşı: env ile ayarlanır.
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+
+MAX_BIAS_PCT: float = _env_float("SURGE_LEARNING_MAX_BIAS_PCT", 8.0)   # Maksimum ±8 puan
 MIN_CONFIDENCE: float = 0.30              # Bu altı → bias uygulanmaz
-MIN_SAMPLES: int = 5                      # Bu altı → bias hesaplanmaz
+MIN_SAMPLES: int = int(_env_float("SURGE_LEARNING_MIN_SAMPLES", 20))  # Bu altı → bias hesaplanmaz
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +65,7 @@ def compute_symbol_bias(
 
     Returns:
         {
-          "bias_pct": float,       # [-15, +15] → composite_index'e eklenir
+          "bias_pct": float,       # [-MAX_BIAS_PCT, +MAX_BIAS_PCT] → composite_index'e eklenir
           "confidence": float,     # [0, 1]
           "sample_size": int,      # Toplam baz alınan işlem sayısı
           "win_rate": float | None,
@@ -308,5 +317,5 @@ def bias_summary(biases: dict[str, dict] | None = None) -> dict:
         "last_updated": _BIAS_CACHE_TS if _BIAS_CACHE_TS > 0 else None,
         "max_bias_pct": MAX_BIAS_PCT,
         "min_confidence": MIN_CONFIDENCE,
-        "policy": "descriptive_adaptive_score_adjustment_max_15pct_no_confluence_override",
+        "policy": "descriptive_adaptive_score_adjustment_max_8pct_no_confluence_override",
     }

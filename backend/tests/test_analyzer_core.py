@@ -91,8 +91,9 @@ class FillPriceTests(unittest.TestCase):
         self.assertEqual(ScalpAnalyzer._trigger_fill_price(101.0, 102.0, "take_profit"), 101.0)
 
     def test_stop_never_fills_better_than_trigger(self):
-        self.assertEqual(ScalpAnalyzer._trigger_fill_price(95.0, 98.0, "stop"), 98.0)
-        self.assertEqual(ScalpAnalyzer._trigger_fill_price(99.0, 98.0, "stop"), 99.0)
+        # Gap: tetiğin altına düşüldüyse gerçek fiyattan dolar (iyimser dolum yok)
+        self.assertEqual(ScalpAnalyzer._trigger_fill_price(95.0, 98.0, "stop"), 95.0)
+        self.assertEqual(ScalpAnalyzer._trigger_fill_price(99.0, 98.0, "stop"), 98.0)
 
     def test_invalid_trigger_returns_price_unchanged(self):
         for trigger in (None, "x", 0, -1):
@@ -138,3 +139,21 @@ class ReentryGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RefreshPeakIntrabarEntryBarTests(unittest.TestCase):
+    def test_entry_bar_high_ignored(self):
+        from app.config import config
+        a = ScalpAnalyzer.__new__(ScalpAnalyzer)
+        old = config.VELOCITY_TRAIL_INTRABAR
+        config.VELOCITY_TRAIL_INTRABAR = True
+        try:
+            kl = {"highs": [110.0], "lows": [90.0], "timestamps": [1_000_000]}  # bar açılışı 1000 sn
+            pos = {"entry_price": 100.0, "entry_time": 1500.0}  # giriş bar içinde
+            a._refresh_peak_prices(pos, 101.0, kl)
+            self.assertEqual(pos["max_price"], 101.0)
+            pos2 = {"entry_price": 100.0, "entry_time": 900.0}  # bar girişten sonra açıldı
+            a._refresh_peak_prices(pos2, 101.0, kl)
+            self.assertEqual(pos2["max_price"], 110.0)
+        finally:
+            config.VELOCITY_TRAIL_INTRABAR = old

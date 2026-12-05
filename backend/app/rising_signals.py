@@ -20,6 +20,7 @@ import etmez → döngü (cycle) yok.
 from __future__ import annotations
 
 import logging
+import os
 import time
 
 from app.config import config
@@ -30,8 +31,8 @@ logger = logging.getLogger("scalper.rising")
 KIND_EARLY = "erken"          # dip + yakınlık (kırılım ÖNCESİ, asıl MACD gücü)
 KIND_STRENGTH = "yukselis"    # güç + yeşil TF uyumu (mevcut panelin sunucuya taşınmış hali)
 KIND_KDJ = "kdj_dip"          # KDJ Osilatörü (#114) Spot Altcoin Aşırı Satım Dip Dönüşü (J <= 15)
-KIND_SUPERTREND = "supertrend" # SuperTrend (#1 Trend Lideri: %80 WinRate, 13.19 Sharpe)
-KIND_EMA_BOUNCE = "ema_bounce" # EMA 50 Pullback Bounce (#1 Lider: %83-%100 WinRate, Sharpe 5.83)
+KIND_SUPERTREND = "supertrend" # SuperTrend (WinRate/Sharpe iddiaları doğrulanmamış)
+KIND_EMA_BOUNCE = "ema_bounce" # EMA 50 Pullback Bounce (WinRate/Sharpe iddiaları doğrulanmamış)
 
 # --- Histerezis durumu (MACD'nin `_early_alerted_at` / `pre_key` deseni) -----
 # symbol → son ateşlenen öncü kümesi. Yalnız 0→1 KENARINDA veya kümeye YENİ
@@ -408,18 +409,16 @@ def _candidate(symbol: str, row: dict, kind: str) -> dict:
     if kind == KIND_EARLY:
         score = float(early) if early is not None else 0.0
         target = float(getattr(config, "RISING_TARGET_PCT", 2.2) or 2.2)
-    elif kind == KIND_KDJ:
-        # KDJ Dip Dönüşü VectorBT kanıtlı güçlü sinyaldir (Taban: 82.0 skor, %1.50 TP1)
-        score = max(82.0, float(early or 0.0), round(float(strength or 0.0) * 10.0, 1))
-        target = 1.50
-    elif kind == KIND_SUPERTREND:
-        # SuperTrend Boğa Kırılımı (#1 Lider: Taban 85.0 skor, %1.50 TP1)
-        score = max(85.0, float(early or 0.0), round(float(strength or 0.0) * 10.0, 1))
-        target = 1.50
-    elif kind == KIND_EMA_BOUNCE:
-        # EMA 50 Trend Sekmesi (#1 MTF Lider: %83-%100 WinRate, Taban 86.0 skor, %2.00 TP1)
-        score = max(86.0, float(early or 0.0), round(float(strength or 0.0) * 10.0, 1))
-        target = 2.00
+    elif kind in (KIND_KDJ, KIND_SUPERTREND, KIND_EMA_BOUNCE):
+        # 2026-12-05: sabit skor tabanları (82/85/86) KALDIRILDI — tek bir 5m KDJ
+        # sıçraması süper tarama eşiğini (>=80) otomatik geçip momentum işlemi
+        # açabiliyordu. Önceki "VectorBT kanıtlı / %83-100 WinRate" iddiaları
+        # doğrulanmamıştır. Eski davranış: RISING_KIND_BASE_SCORES_ENABLED=1.
+        floor = 0.0
+        if os.getenv("RISING_KIND_BASE_SCORES_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}:
+            floor = {KIND_KDJ: 82.0, KIND_SUPERTREND: 85.0, KIND_EMA_BOUNCE: 86.0}[kind]
+        score = max(floor, float(early or 0.0), round(float(strength or 0.0) * 10.0, 1))
+        target = 2.00 if kind == KIND_EMA_BOUNCE else 1.50
     else:
         score = round(float(strength) * 10.0, 1) if strength is not None else 0.0
         target = float(getattr(config, "RISING_TARGET_PCT", 2.2) or 2.2)
@@ -464,7 +463,8 @@ def detect_rising_candidates(now: float | None = None) -> list[dict]:
             kdj_dip = bool(float(kdj.get("j", 50)) <= 15.0 and kdj.get("cross_up"))
         kdj_buy = bool(kdj_dip or kdj.get("cross_up") or (kdj.get("j") is not None and float(kdj.get("j", 50)) <= 35.0))
 
-        # SuperTrend kontrolü
+        # SuperTrend kontrolü. NOT: macd_monitor `supertrend` alanını YAZMIYOR; bu dal
+        # fiilen ölü (veri uydurulmaz, alan gelirse çalışır).
         st_info = row.get("supertrend") or {}
         st_bull = bool(st_info.get("bullish") if isinstance(st_info, dict) else st_info)
 

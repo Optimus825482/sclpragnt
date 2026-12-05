@@ -20,6 +20,7 @@ import asyncio
 from collections import Counter
 import logging
 import math
+import os
 import time
 
 from app import metrics
@@ -161,6 +162,27 @@ async def run_once() -> dict:
                 continue
         except (TypeError, ValueError):
             pass
+        # 2026-12-05: trend verisi yoksa GİRİŞ YOK (fail-closed). Pulse satırlarında
+        # ret_8h/slope/mtf bulunmaz → trend_conflict kapısı varsayılan geçerdi.
+        if os.getenv("SUPER_SCAN_REQUIRE_TREND_DATA", "1").strip().lower() in {"1", "true", "yes", "on"}:
+            _cached_t = monitoring.get_cached_radar_candidate(str(item.get("symbol") or "")) or {}
+            _has_trend = any(
+                (item.get(k) if item.get(k) is not None else _cached_t.get(k)) is not None
+                for k in ("ret_8h_pct", "slope_15m", "mtf_direction")
+            )
+            if _ret3 is None or not _has_trend:
+                blocked["missing_trend_data"] += 1
+                continue
+        # 2026-12-05: ortak rejim kapısı (BTC panik / EMA200 baskısı) otonom girişten önce.
+        try:
+            from app.regime_gate import regime_block_reason
+
+            _regime = regime_block_reason(str(item.get("symbol") or ""))
+        except Exception:
+            _regime = None
+        if _regime:
+            blocked[_regime] += 1
+            continue
         symbol = str(item.get("symbol") or "")
         notif = _envelope(item)
         notif["scan_evidence"].update({"rank": rank, "minimum_rank_score": min_score, "top_n": top_n})

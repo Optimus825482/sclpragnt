@@ -84,8 +84,8 @@ class TestZeroBias:
 class TestPositiveBias:
     def test_high_win_rate_gives_bonus(self):
         # 14 kazanan / 16 toplam → win_rate ~87.5%
-        trades = [_trade("BTCTRY", 10.0) for _ in range(14)] + \
-                 [_trade("BTCTRY", -5.0, "STOP") for _ in range(2)]
+        trades = [_trade("BTCTRY", 10.0) for _ in range(35)] + \
+                 [_trade("BTCTRY", -5.0, "STOP") for _ in range(5)]
         b = compute_symbol_bias("BTCTRY", trades, [])
         assert b["bias_pct"] > 0.0, f"Beklenen pozitif bias, alınan: {b['bias_pct']}"
         assert b["win_rate"] is not None
@@ -115,8 +115,8 @@ class TestPositiveBias:
 class TestNegativeBias:
     def test_high_stop_rate_gives_penalty(self):
         # 8 stop loss / 10 toplam → stop_rate = 80%
-        trades = [_trade("PEPETRY", -5.0, "STOP_LOSS") for _ in range(8)] + \
-                 [_trade("PEPETRY", 10.0) for _ in range(2)]
+        trades = [_trade("PEPETRY", -5.0, "STOP_LOSS") for _ in range(20)] + \
+                 [_trade("PEPETRY", 10.0) for _ in range(5)]
         b = compute_symbol_bias("PEPETRY", trades, [])
         assert b["bias_pct"] < 0.0, f"Beklenen negatif bias, alınan: {b['bias_pct']}"
 
@@ -185,8 +185,8 @@ class TestBuildSurgeBiases:
 
     def test_multiple_symbols(self):
         trades = (
-            [_trade("BTCTRY", 10.0) for _ in range(10)] +
-            [_trade("ETHTRY", -5.0, "STOP") for _ in range(10)]
+            [_trade("BTCTRY", 10.0) for _ in range(25)] +
+            [_trade("ETHTRY", -5.0, "STOP") for _ in range(25)]
         )
         result = build_surge_biases(trades, [])
         assert "BTCTRY" in result
@@ -259,7 +259,7 @@ class TestBiasSummaryJsonSafety:
     def test_warm_cache_zero_ts_is_json_safe(self, monkeypatch):
         """Bias verisi var ama TS=0 → hem cache_age_s hem last_updated güvenli."""
         monkeypatch.setattr(surge_learning, "_BIAS_CACHE_TS", 0.0)
-        trades = [_trade("JSONTRY", 10.0) for _ in range(10)]
+        trades = [_trade("JSONTRY", 10.0) for _ in range(25)]
         summary = bias_summary(build_surge_biases(trades, []))
         assert summary["enabled"] is True
         assert summary["cache_age_s"] is None
@@ -271,8 +271,13 @@ class TestBiasSummaryJsonSafety:
         now = 1234.5
         monkeypatch.setattr(surge_learning, "_BIAS_CACHE_TS", now)
         monkeypatch.setattr(surge_learning.time, "monotonic", lambda: now + 30.0)
-        trades = [_trade("JSONTRY", 10.0) for _ in range(10)]
+        trades = [_trade("JSONTRY", 10.0) for _ in range(25)]
         summary = bias_summary(build_surge_biases(trades, []))
         assert summary["cache_age_s"] == 30.0
         assert summary["last_updated"] == now
         self._assert_json_safe(summary)
+
+
+def test_defaults_are_conservative():
+    assert surge_learning.MIN_SAMPLES >= 20
+    assert surge_learning.MAX_BIAS_PCT <= 8.0

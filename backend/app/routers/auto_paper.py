@@ -195,19 +195,77 @@ def _effective_sl_pct(sl_pct: float, atr_pct: float, cap_pct: float | None = Non
     return max(float(sl_pct), min(cap, 1.2 * float(atr_pct)))
 
 
-def _clamp_sl_pct(sl_frac: float, plan_locked: bool = False) -> float:
-    """Nihai stop tavanı (`AUTO_PAPER_SL_MAX_PCT`, vars. %2,0).
+def _sl_cap_frac(atr15_pct: float | None = None) -> float:
+    """Etkin stop tavanı (KESİR). 0 → tavan kapalı.
+
+    2026-12-05 (risk denetimi): sabit `AUTO_PAPER_SL_MAX_PCT` (%2) tavanı, 15m
+    ATR'si ~%2,7'yi aşan coinde stopu gürültünün içine koyuyordu. Etkin tavan:
+        min(SL_HARD_MAX, max(SL_MAX, SL_ATR_CAP_MULT × ATR15%))
+    `atr15_pct` YÜZDE birimindedir (2.0 = %2). ATR yoksa / çarpan 0 ise eski
+    sabit tavan döner (davranış birebir).
+    """
+    base = float(getattr(config, "AUTO_PAPER_SL_MAX_PCT", 0.0) or 0.0)
+    if base <= 0:
+        return 0.0
+    cap = base
+    mult = float(getattr(config, "AUTO_PAPER_SL_ATR_CAP_MULT", 0.0) or 0.0)
+    try:
+        atr_v = float(atr15_pct) if atr15_pct is not None else 0.0
+    except (TypeError, ValueError):
+        atr_v = 0.0
+    if mult > 0 and atr_v > 0:
+        cap = max(base, mult * atr_v)
+        hard = float(getattr(config, "AUTO_PAPER_SL_HARD_MAX_PCT", 0.0) or 0.0)
+        if hard > 0:
+            # Sert tavan sabit tavanın ALTINA inmez (yanlış yapılandırma koruması).
+            cap = min(cap, max(hard, base))
+    return cap / 100.0
+
+
+def _clamp_sl_pct(sl_frac: float, plan_locked: bool = False, atr15_pct: float | None = None) -> float:
+    """Nihai stop tavanı (`AUTO_PAPER_SL_MAX_PCT`, vars. %2,0; ATR'ye ölçekli).
 
     2026-11-30 canlı veri: taban `sl_pct` (varsayılan %5) ATR tavanını AŞTIĞI
     için stoplar -%1,9…-%4,4 aralığında çalışıyordu; kazanç/kayıp oranı 0,62'ye
     düşüyordu. Burada çözülmüş stop (ATR + PPO + R:R sonrası) tavana kırpılır.
     `AUTO_PAPER_SL_MAX_PCT=0` → tavan kapalı. `plan_locked` (kullanıcı planı)
     ise kırpma YAPILMAZ: plan kendi stopunu taşır.
+    2026-12-05: `atr15_pct` verilirse tavan `_sl_cap_frac` ile ATR'ye ölçeklenir.
     """
-    cap = float(getattr(config, "AUTO_PAPER_SL_MAX_PCT", 0.0) or 0.0) / 100.0
+    cap = _sl_cap_frac(atr15_pct)
     if cap <= 0 or plan_locked:
         return float(sl_frac)
     return min(float(sl_frac), cap)
+
+
+def _risk_sized_order_value(
+    order_value: float, balance: float | None, sl_frac: float, min_order: float | None = None
+) -> float:
+    """Risk bazlı notional (2026-12-05): stop vurulursa kayıp ≈ bakiye × %RISK.
+
+    notional = min(mevcut notional, bakiye × RISK/100 / stop). Yalnız KÜÇÜLTÜR.
+    Min emir korunur: risk notional'ı min emrin altına düşerse min emre çekilir
+    (mevcut notional zaten min emrin üstündeyse) — işlem sessizce kaybolmasın;
+    min emirde gerçekleşen risk bütçeyi aşabilir (50 TL × stop, küçük tutar).
+    Bayrak kapalı / bakiye ya da stop bilinmiyorsa `order_value` aynen döner.
+    """
+    if not bool(getattr(config, "AUTO_PAPER_RISK_SIZING_ENABLED", False)):
+        return float(order_value)
+    try:
+        risk_pct = float(getattr(config, "AUTO_PAPER_RISK_PER_TRADE_PCT", 0.0) or 0.0)
+        bal = float(balance or 0.0)
+        sl = float(sl_frac or 0.0)
+    except (TypeError, ValueError):
+        return float(order_value)
+    if risk_pct <= 0 or bal <= 0 or sl <= 0:
+        return float(order_value)
+    risk_notional = bal * risk_pct / 100.0 / sl
+    sized = min(float(order_value), risk_notional)
+    if min_order is None:
+        min_order = float(getattr(config, "AUTO_PAPER_MIN_ORDER_TRY", 0.0) or 0.0)
+    if sized < min_order <= float(order_value):
+        sized = float(min_order)
+    return sized
 
 
 def _vol_size_multiplier(sl_frac: float) -> float:
@@ -347,6 +405,7 @@ async def _log_blocked_decision(symbol: str, reason: str, price: float, extra: d
             "llm_low_confidence": f"LLM İkinci Göz düşük güven engeli (güven: %{extra.get('confidence')} < %60)",
             "mode_not_allowed": f"Mod izinli listede değil ('{extra.get('mode') or '?'}' — izinli: {extra.get('allowed')})",
             "atr_below_min": f"Volatilite tabanının altında (ATR %{extra.get('atr_pct')} < %{extra.get('min_atr_pct')})",
+            "atr_too_high": f"Volatilite çok yüksek — stop gürültüde vurulur (ATR15 %{extra.get('atr_pct')} > %{extra.get('max_atr_pct')})",
             "oi_change_below_min": f"Açık pozisyon (OI) artışı yetersiz (OI Δ%{extra.get('oi_change_pct')} < %{extra.get('min_oi_change_pct')}) — yükseliş taze parayla beslenmiyor",
             "symbol_dedup": f"Aynı sembolde kısa süre önce giriş yapıldı, tekrar açılmadı (kalan: {extra.get('remaining_sec')} sn)",
             # 2026-10-18: eskiden sessiz `return None` olan engeller artık karar günlüğünde görünür.
@@ -828,6 +887,25 @@ async def _entry_context(notification: dict) -> tuple[dict | None, dict | None, 
                 rule_signal,
             )
 
+    # YÜKSEK OYNAKLIK FİLTRESİ (2026-12-05, risk denetimi; vars. %3,0).
+    # 15m ATR% bu değeri aşarsa ATR'ye ölçekli stop bile (tavan %4) gürültü
+    # içinde kalır (CKB/TRY: saatlik ATR ~%9 → stop gürültüyle vuruldu).
+    # Kural sinyalleri muaf (kendi profil stoplarını taşır). atr_pct bilinmiyorsa
+    # UYGULANMAZ (fail-open, min_atr kapısıyla aynı sözleşme).
+    max_atr = float(settings.get("max_atr_pct", getattr(config, "AUTO_PAPER_MAX_ATR_PCT", 0.0)) or 0.0)
+    if max_atr > 0 and not rule_signal:
+        try:
+            _atr_hi = float(notification.get("atr_pct") or 0.0)
+        except (TypeError, ValueError):
+            _atr_hi = 0.0
+        if _atr_hi > max_atr:
+            return (
+                settings,
+                _blocked(symbol, "atr_too_high", price=0.0, atr_pct=round(_atr_hi, 3), max_atr_pct=max_atr),
+                symbol,
+                rule_signal,
+            )
+
     # OI (OPEN INTEREST) DEGISIM KAPISI (2026-11-10, varsayilan KAPALI).
     # ILK GERCEK ONCU GOSTERGE: fiyat turevi degil, POZISYONLANMA verisi.
     # Onceki 60 dk OI degisimi, trailing cikisiyla 5/5 seed pozitif:
@@ -870,6 +948,7 @@ async def _entry_context(notification: dict) -> tuple[dict | None, dict | None, 
         diagnostics["thresholds"] = {
             "score": {"minimum": min_score, "evaluated": not rule_signal},
             "atr_pct": {"minimum": min_atr, "evaluated": bool(atr_pct and atr_pct > 0)},
+            "max_atr_pct": {"maximum": max_atr, "evaluated": bool(max_atr > 0 and not rule_signal)},
             "oi_change_pct": {"minimum": min_oi, "evaluated": oi_chg is not None},
         }
     return settings, None, symbol, rule_signal
@@ -1557,6 +1636,22 @@ def _atr_pct_15m_cached(symbol: str, price: float) -> float | None:
     return None
 
 
+def _entry_atr15_pct(symbol: str, notification: dict, price: float) -> float | None:
+    """Giriş anı 15m ATR **yüzde** (2026-12-05): önce bildirimin `atr_pct`'i
+    (süper tarama zarfı `atr_pct_15m` taşır), yoksa bellekteki 15m mumlardan.
+    Bilinmiyorsa None (çağıranlar fail-open davranır)."""
+    try:
+        raw = float(notification.get("atr_pct") or 0.0)
+    except (TypeError, ValueError):
+        raw = 0.0
+    if raw > 0:
+        return raw
+    try:
+        return _atr_pct_15m_cached(symbol, price) if price else None
+    except Exception:  # noqa: BLE001 — ATR okunamazsa tavan sabit kalır
+        return None
+
+
 def _atr_trailing_levels(symbol: str, price: float) -> tuple[float, float] | None:
     """ATR M15'ten (tetik %, mesafe %) üretir; veri yoksa/kapalıysa None.
 
@@ -1897,7 +1992,12 @@ def _exit_apply_rr_ratio(
 
 
 async def _calc_exit_plan(
-    symbol: str, notification: dict, current_price: float, settings: dict, order_value: float
+    symbol: str,
+    notification: dict,
+    current_price: float,
+    settings: dict,
+    order_value: float,
+    balance: float | None = None,
 ) -> tuple[dict | None, dict | None]:
     """Aşama 2 — çıkış planı: SL/TP yüzdeleri (profil/plan/PPO/volume-breakout),
     ATR koruması, hedef tavanı, komisyon+slippage ve fill/miktar.
@@ -1966,8 +2066,30 @@ async def _calc_exit_plan(
     # Kullanıcı PLANI ve KALİBRE EDİLMİŞ PROFİL muaf (onlar kendi kanıtlanmış
     # stoplarını taşır; ör. MA-buy H4 profili %6). Kapalı bırakmak için
     # AUTO_PAPER_SL_MAX_PCT=0.
+    # 2026-12-05 (risk denetimi): tavan 15m ATR'ye ölçeklenir ve stop en az ATR
+    # gürültü tabanı (0,75 × ATR15, [%0,4..%4]) kadar geniş tutulur — sabit %2
+    # tavanı oynak coinde stopu gürültünün içine koyuyordu. Geniş stopun TL
+    # riski aşağıdaki risk bazlı boyutla sabitlenir. Plan/profil muaf.
+    _plan_locked = plan_exit is not None or exit_profile is not None
+    atr15_pct = _entry_atr15_pct(symbol, notification, current_price)
+    if (
+        not _plan_locked
+        and atr15_pct
+        and float(getattr(config, "AUTO_PAPER_SL_ATR_CAP_MULT", 0.0) or 0.0) > 0
+        and float(getattr(config, "AUTO_PAPER_SL_MAX_PCT", 0.0) or 0.0) > 0
+    ):
+        _noise_floor = max(0.004, min(0.04, atr15_pct / 100.0 * 0.75))
+        if effective_sl_pct < _noise_floor:
+            logger.info(
+                "auto_paper %s: stop ATR gürültü tabanına genişletildi %.2f%% -> %.2f%% (ATR15 %.2f%%)",
+                symbol,
+                effective_sl_pct * 100,
+                _noise_floor * 100,
+                atr15_pct,
+            )
+            effective_sl_pct = _noise_floor
     _sl_before = effective_sl_pct
-    effective_sl_pct = _clamp_sl_pct(effective_sl_pct, plan_locked=(plan_exit is not None or exit_profile is not None))
+    effective_sl_pct = _clamp_sl_pct(effective_sl_pct, plan_locked=_plan_locked, atr15_pct=atr15_pct)
     if effective_sl_pct < _sl_before:
         logger.info(
             "auto_paper %s: stop tavanı uygulandı %.2f%% -> %.2f%%", symbol, _sl_before * 100, effective_sl_pct * 100
@@ -1977,16 +2099,34 @@ async def _calc_exit_plan(
     # kalsın (çarpan yalnız KÜÇÜLTÜR). Miktar/fill yeniden hesaplanır.
     # Yalnız ATR stopunun uygulandığı işlemlerde (plan/profil YOKKEN) ölçekle:
     # plan/profil işlemlerinin boyutu kendi risk kuralıyla belirlenir.
+    # SIRA (2026-12-05): stop BURADA kesinleşti → boyut stopa göre ayarlanır.
     vol_mult = _vol_size_multiplier(effective_sl_pct) if volatility_sl_enabled else 1.0
-    if vol_mult < 1.0:
-        order_value = order_value * vol_mult
+    sized_value = order_value * vol_mult if vol_mult < 1.0 else order_value
+    # E) Risk bazlı boyut (2026-12-05): stop vurulursa kayıp ≈ bakiye × %RISK.
+    if not _plan_locked:
+        _min_order = float(settings.get("min_order_try", getattr(config, "AUTO_PAPER_MIN_ORDER_TRY", 0.0)) or 0.0)
+        _risk_value = _risk_sized_order_value(sized_value, balance, effective_sl_pct, _min_order)
+        if _risk_value < sized_value:
+            logger.info(
+                "auto_paper %s: risk bazlı boyut %.2f -> %.2f (bakiye %.2f, risk %%%.2f, stop %.2f%%)",
+                symbol,
+                sized_value,
+                _risk_value,
+                float(balance or 0.0),
+                float(getattr(config, "AUTO_PAPER_RISK_PER_TRADE_PCT", 0.0) or 0.0),
+                effective_sl_pct * 100,
+            )
+            sized_value = _risk_value
+    if sized_value < order_value:
+        order_value = sized_value
         fill_entry, quantity, net_order_value = _exit_fill_and_quantity(current_price, order_value)
         if quantity <= 0:
             return None, _blocked(symbol, "zero_quantity", price=current_price)
         take_profit_price = fill_entry * (1 + target_pct / 100 + cost_markup)
-        logger.info(
-            "auto_paper %s: oynaklık boyut çarpanı %.2f (stop %.2f%%)", symbol, vol_mult, effective_sl_pct * 100
-        )
+        if vol_mult < 1.0:
+            logger.info(
+                "auto_paper %s: oynaklık boyut çarpanı %.2f (stop %.2f%%)", symbol, vol_mult, effective_sl_pct * 100
+            )
 
     stop_loss_price = fill_entry * (1 - effective_sl_pct)
     now = time.time()
@@ -2263,7 +2403,7 @@ async def _open_new_trade(
             return block
 
         # 2) Çıkış planı (SL/TP/fill/miktar)
-        plan, block = await _calc_exit_plan(symbol, notification, current_price, settings, order_value)
+        plan, block = await _calc_exit_plan(symbol, notification, current_price, settings, order_value, balance=balance)
         if block is not None:
             return block
 
@@ -2808,6 +2948,104 @@ async def _check_tp_sl_exit(
     return False, peak_price
 
 
+def _partial_tp_params(settings: dict | None) -> tuple[bool, float, float]:
+    """Kademeli kâr al ayarları: (açık mı, oran, TP1 tavanı %). Ayar > config."""
+    st = settings or {}
+    enabled = bool(st.get("partial_tp_enabled", getattr(config, "AUTO_PAPER_PARTIAL_TP_ENABLED", False)))
+    try:
+        fraction = float(st.get("partial_tp_fraction", getattr(config, "AUTO_PAPER_PARTIAL_TP_FRACTION", 0.5)))
+        max_pct = float(st.get("partial_tp_max_pct", getattr(config, "AUTO_PAPER_PARTIAL_TP_MAX_PCT", 3.0)) or 0.0)
+    except (TypeError, ValueError):
+        return False, 0.0, 0.0
+    return enabled, max(0.0, fraction), max(0.0, max_pct)
+
+
+def _partial_tp1_price(trade: dict, settings: dict | None, max_pct: float) -> float | None:
+    """TP1 fiyatı = açılıştaki NET hedef (`notification_target_pct`), en fazla
+    `max_pct` (ulaşılabilir olsun diye), + açılıştaki TP mark-up'ı (aynı formül).
+    Hedef kaydı yoksa None (TP fiyatı trailing'de iptal edilip 0 yazıldığından
+    güvenilir kaynak değildir; `_open_new_trade` hedefi her işlemde kaydeder)."""
+    markup = paper_ledger.round_trip_markup(exit_kind="take_profit")
+    try:
+        entry_price = float(trade.get("entry_price") or 0.0)
+        target_pct = float(trade.get("notification_target_pct") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if entry_price <= 0 or target_pct <= 0:
+        return None
+    tp1_pct = min(target_pct, max_pct) if max_pct > 0 else target_pct
+    return entry_price * (1 + tp1_pct / 100 + markup)
+
+
+async def _apply_partial_tp(
+    trade: dict,
+    symbol: str,
+    trade_id: int,
+    now: float,
+    current_price: float,
+    settings: dict | None,
+    profile_locked: bool,
+) -> bool:
+    """KADEMELİ KÂR AL (TP1) — 2026-12-05 risk denetimi. Döner: kapandı mı.
+
+    Analiz: sinyaller ort. MFE +%3,4'e ulaşıyor ama gerçekleşen ort. PnL -%0,68
+    (TP hiç satmıyor: tp_primary kapalı + trailing'de TP iptal). TP1 =
+    hesaplanan hedef, en fazla `AUTO_PAPER_PARTIAL_TP_MAX_PCT` (vars. %3).
+
+    DEFTER KISITI: `auto_paper_trades` satırı tek miktar/tek kapanış taşır;
+    cüzdan mutabakatı (`database._portfolio_reconcile_figures`) giriş bacağını
+    `order_value_try`'den, çıkışı `exit_price × quantity`'den yeniden kurar.
+    Gerçek kısmi satış bu iki sözleşmeyi bozacağından (şema + mutabakat
+    değişikliği gerekir) burada UYGULANMAZ. Bunun yerine:
+      * `FRACTION >= 1` → pozisyonun TAMAMI TP1'de `take_profit` ile kapanır.
+      * `0 < FRACTION < 1` → kısmi satışın GARANTİ ettiği asgari kâr kilitlenir:
+        stop = giriş × (1 + maliyet + tampon + FRACTION × TP1%). (%50 satıp
+        kalanı başabaşa çekmenin en kötü sonucu ile aynı asgari kâr; kalan
+        trailing ile koşmaya devam eder.) Stop asla başabaş+maliyetin altında
+        değildir ve DB bekçisi yalnız yukarı yazar.
+    Plan / kural-profil işlemleri muaf (kendi çıkış kurallarını taşır).
+    """
+    enabled, fraction, max_pct = _partial_tp_params(settings)
+    if not enabled or fraction <= 0 or profile_locked:
+        return False
+    tp1_price = _partial_tp1_price(trade, settings, max_pct)
+    if tp1_price is None or current_price < tp1_price:
+        return False
+    entry_price = float(trade["entry_price"])
+    if fraction >= 1.0:
+        logger.info(
+            "auto_paper %s: TP1 (%.6f) ulaşıldı — kademeli kâr al TAM kapanış (oran %.2f)", symbol, tp1_price, fraction
+        )
+        await _close_trade(
+            trade_id, symbol, _settlement_input("take_profit", current_price, tp1_price), now, "take_profit"
+        )
+        return True
+    buffer_pct = float(
+        (settings or {}).get("breakeven_buffer_pct", getattr(config, "AUTO_PAPER_BREAKEVEN_BUFFER_PCT", 0.02)) or 0.0
+    )
+    tp1_gain = tp1_price / entry_price - 1 - paper_ledger.round_trip_markup(exit_kind="take_profit")
+    net_floor = entry_price * (
+        1
+        + paper_ledger.round_trip_markup(paper_ledger.commission_pct(), paper_ledger.slippage_pct())
+        + buffer_pct / 100
+    )
+    lock_stop = max(net_floor, net_floor + entry_price * fraction * max(0.0, tp1_gain))
+    current_be = float(trade.get("breakeven_stop") or 0.0)
+    if lock_stop >= current_price or lock_stop <= current_be:
+        return False
+    if await database.update_auto_paper_breakeven(trade_id, True, lock_stop):
+        trade["breakeven_activated"] = True
+        trade["breakeven_stop"] = lock_stop
+        logger.info(
+            "auto_paper %s: TP1 (%.6f) ulaşıldı — kâr kilidi stop=%.6f (oran %.2f; kısmi satış defterde yok)",
+            symbol,
+            tp1_price,
+            lock_stop,
+            fraction,
+        )
+    return False
+
+
 async def _apply_breakeven(
     trade: dict,
     symbol: str,
@@ -3204,6 +3442,16 @@ async def _manage_trade_step(trade: dict, now: float, breakeven_trigger_pct: flo
     closed, peak_price = await _check_tp_sl_exit(trade, symbol, trade_id, now, current_price, settings)
     if closed:
         return
+
+    # 4b) Kademeli kâr al (TP1) — 2026-12-05. Plan/profil işlemleri muaf.
+    # Hata yönetim turunu DURDURMAZ: breakeven/trailing korumaları yine çalışır.
+    try:
+        if await _apply_partial_tp(
+            trade, symbol, trade_id, now, current_price, settings, is_plan_trade or _profile_manage is not None
+        ):
+            return
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("auto_paper %s: kademeli kâr al atlandı: %s", symbol, exc)
 
     # Kâr ve TP oranları
     gross_pnl_pct = ((current_price - entry_price) / entry_price * 100) if entry_price else 0
@@ -3610,6 +3858,10 @@ def _default_exit_settings(_exit_def: dict) -> dict:
             "breakeven_buffer_pct", getattr(config, "AUTO_PAPER_BREAKEVEN_BUFFER_PCT", 0.02)
         ),
         "max_hold_minutes": _exit_def.get("max_hold_minutes", getattr(config, "AUTO_PAPER_MAX_HOLD_MINUTES", 120.0)),
+        # 2026-12-05: kademeli kâr al (TP1); bkz. `_apply_partial_tp`.
+        "partial_tp_enabled": bool(getattr(config, "AUTO_PAPER_PARTIAL_TP_ENABLED", True)),
+        "partial_tp_fraction": float(getattr(config, "AUTO_PAPER_PARTIAL_TP_FRACTION", 0.5)),
+        "partial_tp_max_pct": float(getattr(config, "AUTO_PAPER_PARTIAL_TP_MAX_PCT", 3.0)),
     }
 
 
@@ -3660,6 +3912,8 @@ def _default_gate_settings() -> dict:
         # Maliyete duyarlı: fee %0.30 -> +0.52, %0.60 -> +0.21.
         # Kayıt: docs/RADAR_BACKTEST_ANALIZI_2026-11-10.md
         "min_atr_pct": float(getattr(config, "AUTO_PAPER_MIN_ATR_PCT", 1.0)),
+        # 2026-12-05: yüksek oynaklık filtresi (15m ATR% üst sınırı). 0 = kapalı.
+        "max_atr_pct": float(getattr(config, "AUTO_PAPER_MAX_ATR_PCT", 0.0)),
         # OI (open interest) degisim kapisi (2026-11-10, varsayilan KAPALI).
         # ILK GERCEK ONCU GOSTERGE — fiyat turevi degil, pozisyonlanma verisi.
         # Onceki 60 dk OI degisimi, trailing cikisiyla 5/5 seed pozitif
@@ -3707,18 +3961,52 @@ RUNNER_12PCT_EXIT_LOCK = {
     "dynamic_trailing_enabled": False,
     "volatility_sl_enabled": False,
     "max_hold_minutes": 480.0,
+    # 2026-12-05: kademeli kâr al (TP1) — kilit tabanına dahil (env'den).
+    "partial_tp_enabled": bool(getattr(config, "AUTO_PAPER_PARTIAL_TP_ENABLED", True)),
+    "partial_tp_fraction": float(getattr(config, "AUTO_PAPER_PARTIAL_TP_FRACTION", 0.5)),
+    "partial_tp_max_pct": float(getattr(config, "AUTO_PAPER_PARTIAL_TP_MAX_PCT", 3.0)),
 }
+
+#: Kilidi ezen DB anahtarları yalnız DEĞİŞTİĞİNDE bir kez loglanır (5 sn'lik döngü gürültüsü yok).
+_EXIT_LOCK_OVERRIDE_LOGGED: set = set()
+
+
+def _merge_exit_lock(defaults: dict, saved: dict) -> dict:
+    """Varsayılan + çıkış kilidi + DB ayarı birleştirmesi (2026-12-05).
+
+    ESKİ: `{**defaults, **saved, **LOCK}` — kilit DB/UI ayarını SESSİZCE eziyordu.
+    YENİ (`AUTO_PAPER_EXIT_LOCK_ENABLED=1`, vars.): kilit TABAN varsayılandır,
+    DB'ye açıkça kaydedilmiş ayar onu ezer; ezilen anahtarlar bir kez INFO
+    loglanır. `AUTO_PAPER_EXIT_LOCK_ENABLED=0` → kilit hiç uygulanmaz.
+    `AUTO_PAPER_EXIT_LOCK_STRICT=1` → eski sert kilit (DB'yi ezer).
+    """
+    if not bool(getattr(config, "AUTO_PAPER_EXIT_LOCK_ENABLED", True)):
+        return {**defaults, **saved}
+    if bool(getattr(config, "AUTO_PAPER_EXIT_LOCK_STRICT", False)):
+        return {**defaults, **saved, **RUNNER_12PCT_EXIT_LOCK}
+    overrides = tuple(sorted(k for k in RUNNER_12PCT_EXIT_LOCK if k in saved and saved[k] != RUNNER_12PCT_EXIT_LOCK[k]))
+    if overrides:
+        sig = tuple((k, repr(saved[k])) for k in overrides)
+        if sig not in _EXIT_LOCK_OVERRIDE_LOGGED:
+            _EXIT_LOCK_OVERRIDE_LOGGED.add(sig)
+            logger.info(
+                "auto_paper: çıkış kilidi DB ayarıyla ezildi: %s",
+                ", ".join(f"{k}={saved[k]!r} (kilit {RUNNER_12PCT_EXIT_LOCK[k]!r})" for k in overrides),
+            )
+    return {**defaults, **RUNNER_12PCT_EXIT_LOCK, **saved}
 
 
 async def get_auto_paper_settings() -> dict:
-    """DB'den auto_paper ayarlarını oku (çıkış kuralları C2_RUNNER_12PCT ile kilitli)."""
+    """DB'den auto_paper ayarlarını oku (çıkış kilidi TABAN; DB ayarı önceliklidir)."""
     try:
         raw = await database.get_llm_setting("auto_paper_settings", "{}")
         settings = json.loads(raw or "{}")
+        if not isinstance(settings, dict):
+            settings = {}
         defaults = await get_default_settings()
-        return {**defaults, **settings, **RUNNER_12PCT_EXIT_LOCK}
+        return _merge_exit_lock(defaults, settings)
     except Exception:
-        return {**(await get_default_settings()), **RUNNER_12PCT_EXIT_LOCK}
+        return _merge_exit_lock(await get_default_settings(), {})
 
 
 @router.get("/api/auto-paper/settings")
@@ -3878,9 +4166,22 @@ async def update_settings_endpoint(payload: dict, request: Request):
             min(240.0, float(merged.get("oi_window_min", getattr(config, "AUTO_PAPER_OI_WINDOW_MIN", 15.0)) or 15.0)),
         ),
     }
-    settings.update(RUNNER_12PCT_EXIT_LOCK)
+    # 2026-12-05: kilit değerleri DB'ye KOPYALANMAZ — kopya, kilidin (env) sonraki
+    # değişikliklerini kalıcı olarak gölgelerdi. Yalnız kilitten FARKLI değerler
+    # (açık kullanıcı/DB tercihi) saklanır; sert kilit modunda eski davranış.
+    if bool(getattr(config, "AUTO_PAPER_EXIT_LOCK_STRICT", False)):
+        settings.update(RUNNER_12PCT_EXIT_LOCK)
+        persisted = settings
+    elif bool(getattr(config, "AUTO_PAPER_EXIT_LOCK_ENABLED", True)):
+        persisted = {
+            k: v for k, v in settings.items() if not (k in RUNNER_12PCT_EXIT_LOCK and RUNNER_12PCT_EXIT_LOCK[k] == v)
+        }
+    else:
+        persisted = settings
 
-    await database.set_llm_setting("auto_paper_settings", json.dumps(settings))
+    await database.set_llm_setting("auto_paper_settings", json.dumps(persisted))
+    # Yanıt = etkin ayar (kilit tabanı + saklanan); DB yeniden OKUNMAZ.
+    settings = settings if persisted is settings else _merge_exit_lock(await get_default_settings(), persisted)
     await log_user_action(
         None, None, "auto_paper", "AUTO_PAPER_SETTINGS_UPDATE", details={"settings": settings}, request=request
     )

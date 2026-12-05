@@ -680,11 +680,11 @@ class SameBarStopAndTargetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("chat_plan_take_profit", close.await_args.args[2])
 
     async def test_stop_fill_is_pulled_to_trigger_price(self):
-        """D-08: stop dolumu tetik fiyatına çekilir (gap-through max)."""
+        """Stop dolumu gap-through: gerçek fiyat (min(price, trigger)), iyimser tetik dolumu yok."""
         pos = self._pos(stop=101.0, tp=110.0)
         close = await self._tick(pos, 100.5)
         self.assertEqual("system_stop_loss", close.await_args.args[2])
-        self.assertAlmostEqual(101.0, close.await_args.args[1], places=6)
+        self.assertAlmostEqual(100.5, close.await_args.args[1], places=6)
 
     async def test_tp_fill_is_pulled_to_trigger_price(self):
         """D-08: TP dolumu tetik fiyatına çekilir (gap-through min)."""

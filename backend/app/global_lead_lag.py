@@ -269,6 +269,24 @@ async def _open_tr_paper_trade(analyzer, tr_symbol: str, tr_price: float,
     if tr_symbol in analyzer.positions:
         return {"status": "already_open"}
 
+    # SUPER_SCAN_ONLY açıkken tek giriş kuralı: bu yol analyzer defterine doğrudan
+    # yazdığı için yalnız GLOBAL_LEAD_LAG_PAPER_BYPASS_SUPER_SCAN=1 ile açılabilir.
+    if getattr(config, "SUPER_SCAN_ONLY", False) and (
+        os.getenv("GLOBAL_LEAD_LAG_PAPER_BYPASS_SUPER_SCAN", "0").strip().lower()
+        not in {"1", "true", "yes", "on"}
+    ):
+        return {"status": "blocked", "reason": "super_scan_only"}
+
+    # Ortak rejim kapısı (BTC panik / baskı)
+    try:
+        from app.regime_gate import regime_block_reason
+        _rb = regime_block_reason(tr_symbol)
+    except Exception as exc:
+        logger.warning("global_lead_lag: rejim kapısı hatası: %s", exc)
+        _rb = None
+    if _rb:
+        return {"status": "blocked", "reason": f"regime:{_rb}"}
+
     # Günlük zarar koruması (enjekte edilmişse) — köprü de aynı kapıyı uygular.
     if _daily_loss_guard_fn is not None:
         try:
@@ -283,7 +301,7 @@ async def _open_tr_paper_trade(analyzer, tr_symbol: str, tr_price: float,
     if max_positions > 0 and len(analyzer.positions) >= max_positions:
         return {"status": "blocked", "reason": "max_open_positions_reached"}
 
-    stop_loss_pct = float(getattr(config, "HARD_STOP_LOSS_PCT", 3.0) or 3.0)
+    stop_loss_pct = float(getattr(config, "HARD_STOP_LOSS_PCT", 0.012) or 0.012)
     take_profit_pct = max(0.005, target_pct / 100.0)
     max_hold_sec = max(180, int(horizon_minutes * 60))
 

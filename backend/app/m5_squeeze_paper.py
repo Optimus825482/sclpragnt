@@ -26,6 +26,15 @@ NOTIONAL = 1_000.0
 MAX_OPEN_POSITIONS = 5
 COOLDOWN_SEC = 30 * 60
 MAX_HOLD_SEC = 8 * 3600
+
+
+def _tp_pct() -> float:
+    """5dk scalp için gerçekçi hedef (%); eski +%12 ulaşılamazdı. Env: M5_SQUEEZE_TP_PCT."""
+    try:
+        v = float(os.getenv("M5_SQUEEZE_TP_PCT", "4.0") or 4.0)
+    except ValueError:
+        v = 4.0
+    return v if v > 0 else 4.0
 UNIVERSE_SIZE = 40
 SCAN_POLL_SEC = 30
 
@@ -377,7 +386,7 @@ def _compute_entry_plan(ev: dict) -> tuple[float, float, float]:
     struct_sl = min(float(ev["bb_lower"]), float(ev["sma20"]) * 0.992)
     sl_pct = max(0.012, min(0.025, (entry_price - struct_sl) / entry_price))
     initial_stop = entry_price * (1.0 - sl_pct)
-    tp_price = entry_price * 1.120
+    tp_price = entry_price * (1.0 + _tp_pct() / 100.0)
     return entry_price, initial_stop, tp_price
 
 
@@ -536,7 +545,7 @@ def _evaluate_open_row_step(
     notional = float(row.get("notional_try") or NOTIONAL)
     opened_at = float(row["opened_at"] or now)
     stop_price = float(row["trailing_stop_price"] or row["initial_stop_price"])
-    tp_price = float(row["tp_price"] or (entry * 1.12))
+    tp_price = float(row["tp_price"] or (entry * (1.0 + _tp_pct() / 100.0)))
     peak = float(row.get("peak_price") or entry)
     be_armed = int(row.get("be_armed") or 0)
 
@@ -566,7 +575,7 @@ def _evaluate_open_row_step(
         exit_reason = "trailing_stop" if be_armed else "structural_stop"
     elif bar_hi >= tp_price:
         exit_price = tp_price
-        exit_reason = "take_profit_12pct"
+        exit_reason = "take_profit"
     elif (now - opened_at) >= MAX_HOLD_SEC:
         exit_price = mark_price
         exit_reason = "time_8h"
@@ -775,24 +784,46 @@ async def _sync_with_analyzer(
         if eligibility != "eligible":
             continue
         _entry_est, initial_stop, tp_price = _compute_entry_plan(sig)
-        res = await analyzer.open_position_bypass_gates(
-            sym,
-            float(sig["price"]),
-            strat_name="M5_SQUEEZE",
-            order_value=NOTIONAL,
-            stop_price=initial_stop,
-            take_profit=tp_price,
-            entry_context={
-                "source": "m5_squeeze_paper",
-                "signal_bar_ts": int(sig["signal_bar_ts"]),
-                "bb_width_pct": sig["bb_width_pct"],
-                "max_bb_width_pct": sig["max_bb_width_pct"],
-                "stoch_k": sig["stoch_k"],
-                "stoch_d": sig["stoch_d"],
-                "macd_line": sig["macd_line"],
-                "vwap_dist_pct": sig["vwap_dist_pct"],
-            },
-        )
+        # Ortak rejim kapısı (BTC panik / baskı) — girişten önce
+        try:
+            from app.regime_gate import regime_block_reason
+            if regime_block_reason(sym):
+                continue
+        except Exception:
+            logger.debug("m5_squeeze: rejim kapısı hatası", exc_info=True)
+        ctx = {
+            "source": "m5_squeeze_paper",
+            "signal_bar_ts": int(sig["signal_bar_ts"]),
+            "bb_width_pct": sig["bb_width_pct"],
+            "max_bb_width_pct": sig["max_bb_width_pct"],
+            "stoch_k": sig["stoch_k"],
+            "stoch_d": sig["stoch_d"],
+            "macd_line": sig["macd_line"],
+            "vwap_dist_pct": sig["vwap_dist_pct"],
+        }
+        bypass = os.getenv("M5_SQUEEZE_BYPASS_GATES", "0").strip().lower() in {"1", "true", "yes", "on"}
+        if bypass or not hasattr(analyzer, "open_position"):
+            res = await analyzer.open_position_bypass_gates(
+                sym,
+                float(sig["price"]),
+                strat_name="M5_SQUEEZE",
+                order_value=NOTIONAL,
+                stop_price=initial_stop,
+                take_profit=tp_price,
+                entry_context=ctx,
+            )
+        else:
+            # Varsayılan: normal (riskli kapılı) giriş; stop/TP yüzde (kesir) olarak verilir
+            px = float(sig["price"])
+            res = await analyzer.open_position(
+                sym,
+                px,
+                strat_name="M5_SQUEEZE",
+                order_value=NOTIONAL,
+                stop_loss_pct=max(0.0001, min(0.25, (px - initial_stop) / px)),
+                take_profit_pct=max(0.0001, min(0.25, (tp_price - px) / px)),
+                entry_context_extra=ctx,
+            )
         if res.get("action") == "BUY_SIGNAL":
             fill = float(res["price"])
             notional_try = float(res.get("order_value_try") or NOTIONAL)

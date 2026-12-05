@@ -206,6 +206,9 @@ class DbSettingsOverrideProfileTests(_Patched):
             patch.object(config, "AUTO_PAPER_TRAILING_GAP_PCT", 1.0),
             patch.object(config, "AUTO_PAPER_TP_PRIMARY_ENABLED", False),
             patch.object(config, "AUTO_PAPER_EXIT_PROFILE", "kalibre"),
+            # 2026-12-05: çıkış kilidi profil varsayılanlarının ÜSTÜNE taban
+            # olarak biner; bu testler profil davranışını ölçer → kilit kapalı.
+            patch.object(config, "AUTO_PAPER_EXIT_LOCK_ENABLED", False, create=True),
             patch("app.routers.auto_paper.database.get_llm_setting",
                   AsyncMock(return_value=json.dumps(saved))),
         ]

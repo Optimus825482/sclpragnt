@@ -104,8 +104,8 @@ class M5SqueezePaperLifecycleTests(unittest.TestCase):
         row = dict(
             conn.execute("SELECT * FROM m5_squeeze_paper WHERE symbol='TRUMPTRY' AND status='closed'").fetchone()
         )
-        assert row["exit_reason"] == "take_profit_12pct"
-        assert row["net_pnl_pct"] > 10.0
+        assert row["exit_reason"] == "take_profit"
+        assert row["net_pnl_pct"] > 2.0
 
         async def run_report():
             async def fake_run_db(fn):
@@ -255,7 +255,7 @@ class M5SqueezePortfolioSyncTests(unittest.TestCase):
                 await m5_squeeze_paper._sync_with_analyzer(analyzer, None, [], {"NIGHTTRY": tp_bar}, now + 60)
                 assert "NIGHTTRY" not in analyzer.positions
                 assert len(analyzer.closed_calls) == 1
-                assert analyzer.closed_calls[0][2] == "m5_squeeze_take_profit_12pct"
+                assert analyzer.closed_calls[0][2] == "m5_squeeze_take_profit"
 
                 # 3. İkinci sinyal açılıp UI'dan manuel kapatılırsa senkronlanmalı
                 sig2 = {

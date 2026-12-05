@@ -1483,6 +1483,18 @@ def _rr_ratio(target_pct: float) -> float | None:
     sl_pct = float(getattr(config, "MONITORING_RR_SL_PCT", 5.0) or 0.0)
     if sl_pct <= 0:
         return None
+    # 2026-12-05: gerçek stop `AUTO_PAPER_SL_MAX_PCT` (varsayılan %2) ile kırpılır;
+    # %5 ile ölçmek RR'yi şişiriyordu. Ayrıca gidiş-dönüş komisyon (%) maliyeti
+    # ödülden düşülür. Eski davranış: MONITORING_RR_REALISTIC=0.
+    if os.getenv("MONITORING_RR_REALISTIC", "1").strip().lower() in {"1", "true", "yes", "on"}:
+        cap = float(getattr(config, "AUTO_PAPER_SL_MAX_PCT", 2.0) or 0.0)
+        if cap > 0:
+            sl_pct = min(sl_pct, cap)
+        try:
+            cost_pct = float(config.effective_commission_pct()) * 2.0 * 100.0
+        except Exception:
+            cost_pct = float(getattr(config, "COMMISSION_PCT", 0.0015) or 0.0) * 200.0
+        return (float(target_pct) - cost_pct) / (sl_pct + cost_pct)
     return float(target_pct) / sl_pct
 
 
@@ -4245,6 +4257,31 @@ async def _momentum_process_symbol(sym: str, c: dict, settings: dict, now: float
     """Tek sembol: cooldown → fiyat → bildirim → DB kaydı → teslim. Döner: rapor satırı | None."""
     price = float(_ticker_price(sym) or c.get("price") or 0)
     if price <= 0:
+        return None
+    # 2026-12-05: günlük momentum yolu kapılardan geçmiyordu (short_squeeze sızıyordu).
+    # (a) aile kara listesi, (b) ortak rejim kapısı, (c) gate_candidate.
+    _fam_block = _family_block_reason(c)
+    if not _fam_block and str(c.get("strategy") or "").strip().lower() in _disabled_source_families():
+        # Squeeze adayları `sources` taşımayabilir; strateji adı tek başına kara listedeyse blok.
+        _fam_block = "aile devre dışı: " + str(c.get("strategy")).strip().lower()
+    if _fam_block:
+        logger.debug("günlük momentum %s atlandı: %s", sym, _fam_block)
+        return None
+    try:
+        from app.regime_gate import regime_block_reason
+
+        _regime = regime_block_reason(sym)
+    except Exception:
+        _regime = None
+    if _regime:
+        logger.debug("günlük momentum %s rejim kapısı: %s", sym, _regime)
+        return None
+    try:
+        _gate = gate_candidate(c)
+    except Exception:
+        _gate = None
+    if _gate:
+        logger.debug("günlük momentum %s gate_candidate: %s", sym, _gate)
         return None
     notif = _build_notification(sym, c, settings)
     await notification_plan.attach_plan(notif, "radar")
@@ -8634,6 +8671,11 @@ def _super_scan_response(
                 "source_families": families,
                 "family_count": len(families),
                 "paper_block_reason": "trend_conflict" if high_tf_down else None,
+                # 2026-12-05: super_scan_notify trend verisi varlığını denetler.
+                "ret_8h_pct": _num(row.get("ret_8h_pct")),
+                "slope_15m": _num(row.get("slope_15m")),
+                "mtf_direction": row.get("mtf_direction"),
+                "ret3_pct": _num(row.get("ret3_pct")),
                 "oi_change_pct": _num(row.get("oi_change_pct")),
                 "confluence": bool(row.get("confluence_4way")),
                 "atr_pct_15m": atr,

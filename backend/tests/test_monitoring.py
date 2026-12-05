@@ -684,6 +684,11 @@ class RrGateTests(unittest.TestCase):
     def setUp(self):
         from app.routers import monitoring
         self.m = monitoring
+        # Bu sınıf ESKİ (MONITORING_RR_SL_PCT tabanlı) RR formülünü kilitler;
+        # gerçekçi stop/maliyet formülü tests/test_entry_gates_20261205.py'de.
+        patcher = patch.dict("os.environ", {"MONITORING_RR_REALISTIC": "0"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_sl_basis_matches_real_exit_stop(self):
         """R/R'nin SL dayanağı pozisyonun GERÇEK stop'uyla aynı olmalı.
@@ -770,6 +775,11 @@ class RrGateTests(unittest.TestCase):
 
 class RrGateCounterTests(unittest.IsolatedAsyncioTestCase):
     """`rr_blocked` sayacı: kalibrasyon sonrası "kaç aday bastırıldı" görünmeli."""
+
+    async def asyncSetUp(self):
+        patcher = patch.dict("os.environ", {"MONITORING_RR_REALISTIC": "0"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     async def _notify(self, candidates):
         from app.routers import monitoring

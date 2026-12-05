@@ -351,3 +351,15 @@ class AutoPaperMasterSurgeIsolationTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AdaptiveTargetsBaseAssetTests(unittest.TestCase):
+    def test_exact_base_asset_matches_kdj_profile(self):
+        for sym in ("ETHTRY", "SOLUSDT", "AVAXTRY", "BNBUSDC"):
+            r = master_surge.calculate_adaptive_targets(80.0, 1.4, symbol=sym)
+            self.assertEqual(1.50, r["tp1_scalp_pct"], sym)
+
+    def test_lookalike_symbols_do_not_match(self):
+        for sym in ("ETHFITRY", "SOLVTRY", "SUIAITRY"):
+            r = master_surge.calculate_adaptive_targets(80.0, 1.4, symbol=sym)
+            self.assertNotEqual(1.50, r["tp1_scalp_pct"], sym)

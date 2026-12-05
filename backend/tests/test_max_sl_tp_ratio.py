@@ -265,7 +265,11 @@ def test_sl_scales_with_atr_end_to_end():
     def olc(tavan):
         base = asyncio.run(ap.get_default_settings())
         vals = []
-        with patch.object(ap.config, "AUTO_PAPER_SL_MAX_PCT", tavan):
+        # 2026-12-05: tavan artık ATR ile genişler (AUTO_PAPER_SL_ATR_CAP_MULT);
+        # bu test sabit tavan davranışını ölçer → ATR çarpanı 0.
+        with patch.object(ap.config, "AUTO_PAPER_SL_MAX_PCT", tavan), patch.object(
+            ap.config, "AUTO_PAPER_SL_ATR_CAP_MULT", 0.0, create=True
+        ):
             for atr in (2.0, 3.0, 4.5):
                 notif = {
                     "symbol": "XTRY",
