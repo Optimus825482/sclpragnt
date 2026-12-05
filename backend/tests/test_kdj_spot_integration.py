@@ -113,7 +113,9 @@ def test_kdj_rising_candidate_and_notification():
     kdj_cands = [c for c in candidates if c["symbol"] == "AVAXTRY" and c["kind"] == "kdj_dip"]
     assert len(kdj_cands) == 1
     cand = kdj_cands[0]
-    assert cand["score"] >= 82.0
+    # 2026-12-05: sabit 82 tabanı kaldırıldı (RISING_KIND_BASE_SCORES_ENABLED=0);
+    # skor artık gerçek güç/erken skorundan gelir, 80 eşiğini kendiliğinden geçmez.
+    assert 0.0 < cand["score"] < 82.0
     assert cand["target_pct"] == 1.50
     assert cand["kdj"]["dip_buy"] is True
     
@@ -196,7 +198,8 @@ def test_supertrend_live_integration():
     st_cands = [c for c in candidates if c["symbol"] == "SOLTRY" and c["kind"] == "supertrend"]
     assert len(st_cands) == 1
     cand = st_cands[0]
-    assert cand["score"] >= 85.0
+    # 2026-12-05: sabit 85 tabanı kaldırıldı.
+    assert 0.0 < cand["score"] < 85.0
     assert cand["target_pct"] == 1.50
     
     # 3. Notification builder
