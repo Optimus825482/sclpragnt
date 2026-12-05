@@ -33,7 +33,7 @@ FORCE_MIN_AGE_SEC = 15.0
 MAX_SCAN_SYMBOLS = 35
 CONCURRENCY_LIMIT = 6
 
-SYMBOL_CACHE_TTL_SEC = 20.0
+SYMBOL_CACHE_TTL_SEC = 3.0
 
 _UNIVERSE_CACHE: dict = {"at": 0.0, "symbols": set()}
 _SCAN_CACHE: dict = {"at": 0.0, "payload": None}

@@ -626,7 +626,7 @@ export default function ChartsPage() {
         setFuturesTelemetry(null);
         loadFuturesTelemetry();
     }, [symbol, loadFuturesTelemetry]);
-    useVisibleInterval(loadFuturesTelemetry, 15_000);
+    useVisibleInterval(loadFuturesTelemetry, 5_000);
     // (geri sayım tick'i CountdownSec bileşenine taşındı — sayfa geneli re-render etmesin)
     // Binance WS canlı akış durumu (2026-09-16): grafik canlı verisini yalnızca
     // WS'e bağlıyordu; WS tutarsa grafik donar ve kullanıcı bunu göremezdi.
@@ -2187,14 +2187,16 @@ export default function ChartsPage() {
                         <p className="mt-2 font-mono text-[10px] uppercase tracking-wider text-white/70">{patternTooltip.pattern.type === "buy" ? "↑ Boğa / bullish" : "↓ Ayı / bearish"} · {interval}</p>
                     </div>
                 )}
-                {/* 5dk Vadeli Ateşleme / Global Alım rozetleri, mum kapanış geri sayımı ve görünüm ayarları: grafiğin sağ üst köşesi */}
+                {/* 5dk Vadeli Ateşleme / Kıvılcım / İzleme rozetleri, Global Alım & Vadeli Alıcı, mum kapanış geri sayımı ve görünüm ayarları: grafiğin sağ üst köşesi */}
                 <div className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 max-w-[calc(100%-1.5rem)]">
-                    {futuresTelemetry && (futuresTelemetry.stage === "IGNITION" || futuresTelemetry.stage === "BUILDING") ? (
+                    {futuresTelemetry && futuresTelemetry.stage ? (
                         <span
-                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-bold tracking-wide backdrop-blur animate-pulse motion-reduce:animate-none ${
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-bold tracking-wide backdrop-blur ${
                                 futuresTelemetry.stage === "IGNITION"
-                                    ? "border-orange-400/80 bg-orange-500/20 text-orange-200 shadow-[0_0_12px_rgba(251,146,60,0.45)]"
-                                    : "border-amber-400/80 bg-amber-500/20 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.4)]"
+                                    ? "border-orange-400/80 bg-orange-500/20 text-orange-200 shadow-[0_0_12px_rgba(251,146,60,0.45)] animate-pulse motion-reduce:animate-none"
+                                    : futuresTelemetry.stage === "BUILDING"
+                                        ? "border-amber-400/80 bg-amber-500/20 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.4)] animate-pulse motion-reduce:animate-none"
+                                        : "border-sky-400/60 bg-sky-500/15 text-sky-200"
                             }`}
                             title={`5dk Vadeli & Global Alım Radarı · Vadeli Alıcı: ${
                                 futuresTelemetry.bsr_prev != null ? futuresTelemetry.bsr_prev.toFixed(2) : "—"
@@ -2202,12 +2204,16 @@ export default function ChartsPage() {
                                 futuresTelemetry.global_tbr_pct != null ? `%${Math.round(futuresTelemetry.global_tbr_pct)}` : "—"
                             }${futuresTelemetry.vol_ratio_5m != null ? ` · Hacim: ${futuresTelemetry.vol_ratio_5m.toFixed(1)}×` : ""}`}
                         >
-                            {futuresTelemetry.stage === "IGNITION" ? "🔥 ATEŞLEME" : "⚡ KIVILCIM"}
+                            {futuresTelemetry.stage === "IGNITION"
+                                ? "🔥 ATEŞLEME"
+                                : futuresTelemetry.stage === "BUILDING"
+                                    ? "⚡ KIVILCIM"
+                                    : "👀 İZLEME"}
                         </span>
                     ) : null}
                     {futuresTelemetry && futuresTelemetry.global_tbr_pct != null ? (
                         <span
-                            className={`hidden sm:inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1.5 font-mono text-[11px] tabular-nums backdrop-blur ${
+                            className={`inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1.5 font-mono text-[11px] tabular-nums backdrop-blur ${
                                 futuresTelemetry.global_tbr_pct >= 60
                                     ? "border-neon-green/40 bg-neon-green/10 text-neon-green"
                                     : futuresTelemetry.global_tbr_pct < 38
@@ -2221,7 +2227,7 @@ export default function ChartsPage() {
                     ) : null}
                     {futuresTelemetry && futuresTelemetry.bsr_now != null ? (
                         <span
-                            className={`hidden sm:inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1.5 font-mono text-[11px] tabular-nums backdrop-blur ${
+                            className={`inline-flex shrink-0 items-center rounded-lg border px-2.5 py-1.5 font-mono text-[11px] tabular-nums backdrop-blur ${
                                 futuresTelemetry.bsr_now >= 1.2
                                     ? "border-neon-green/40 bg-neon-green/10 text-neon-green"
                                     : futuresTelemetry.bsr_now < 0.8
