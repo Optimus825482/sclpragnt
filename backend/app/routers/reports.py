@@ -74,6 +74,169 @@ async def get_m5_squeeze_paper_report(request: Request, day: date | None = None,
 
 
 # ---------------------------------------------------------------------------
+# SİNYAL FİLTRE MODELİ (meta-label, R7) hazırlık durumu — 2026-12-05
+# ---------------------------------------------------------------------------
+# Eğitim verisi `scripts/train_meta_label.py --db` ile AYNI kaynaktan sayılır:
+# kapanmış `auto_paper_trades` + `auto_paper_trade_diagnostics.entry_evidence.scan`.
+# Uç salt okunurdur; model eğitmez, hiçbir ayarı değiştirmez.
+
+
+def _meta_ts(v) -> float:
+    """entry/exit zamanını epoch saniyeye çevirir (float, datetime veya ISO metin)."""
+    if v is None:
+        return 0.0
+    if isinstance(v, datetime):
+        return (v if v.tzinfo else v.replace(tzinfo=timezone.utc)).timestamp()
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        try:
+            return datetime.fromisoformat(str(v)).replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            return 0.0
+
+
+def _meta_json(v) -> dict:
+    import json
+
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, (str, bytes)) and v:
+        try:
+            parsed = json.loads(v)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _meta_min_train() -> int:
+    import os
+
+    try:
+        return max(1, int(os.getenv("META_LABEL_MIN_TRAIN", "300")))
+    except ValueError:
+        return 300
+
+
+def _exit_calibration_status() -> dict:
+    """`app/data/exit_mfe_calibration.json` özeti (çıkış kalibrasyonu, R2)."""
+    from app import exit_calibration_mfe as ecm
+
+    path = ecm.CALIBRATION_PATH
+    present = path.exists()
+    data = ecm.load_calibration() if present else {}
+    glob = data.get("global") if isinstance(data.get("global"), dict) else {}
+    return {
+        "present": bool(present),
+        "accepted": data.get("accepted") if present else None,
+        "global_k": glob.get("k"),
+        "global_tp1_atr": glob.get("tp1_atr"),
+        "active_k": ecm.k_for(None),
+        "env_default_k": ecm.env_default_k(),
+        "chandelier_enabled": ecm.chandelier_enabled(),
+        "symbol_count": len(data.get("symbols") or {}) if isinstance(data.get("symbols"), dict) else 0,
+        "generated_at": data.get("generated_at"),
+        "n_trades": data.get("n_trades"),
+        "note": data.get("note"),
+    }
+
+
+@router.get("/api/reports/meta-label-status")
+async def get_meta_label_status(request: Request):
+    """Sinyal filtre modeli (meta-label) için veri hazırlığı: kaç kapanmış işlem var,
+    kaçı eğitimde kullanılabilir, hedefe (vars. 300) ne kadar kaldı, model dosyası var mı."""
+    from app.api_common import require_admin
+    from app import meta_label
+
+    require_admin(request)
+
+    def op(conn):
+        return conn.execute(
+            """SELECT t.pnl, t.exit_time, d.entry_evidence
+                 FROM auto_paper_trades t
+                 LEFT JOIN auto_paper_trade_diagnostics d ON d.trade_id = t.id
+                WHERE t.status = 'closed' AND t.pnl IS NOT NULL AND t.entry_time IS NOT NULL"""
+        ).fetchall()
+
+    rows = await database._run_db(op)
+    now = time.time()
+    week_ago = now - 7 * 86400
+    closed = usable = wins = losses = scored = 0
+    usable_last_7d = closed_last_7d = 0
+    pnl_sum = 0.0
+    for r in rows:
+        r = dict(r) if hasattr(r, "keys") else dict(zip(("pnl", "exit_time", "entry_evidence"), r))
+        try:
+            pnl = float(r.get("pnl"))
+        except (TypeError, ValueError):
+            continue
+        closed += 1
+        pnl_sum += pnl
+        if pnl > 0:
+            wins += 1
+        else:
+            losses += 1
+        recent = _meta_ts(r.get("exit_time")) >= week_ago
+        if recent:
+            closed_last_7d += 1
+        scan = _meta_json(r.get("entry_evidence")).get("scan")
+        if isinstance(scan, dict) and scan:
+            usable += 1
+            if recent:
+                usable_last_7d += 1
+            if scan.get("meta_prob") is not None:
+                scored += 1
+
+    target = _meta_min_train()
+    remaining = max(0, target - usable)
+    daily_rate = usable_last_7d / 7.0
+    if remaining == 0:
+        eta_days = 0.0
+    elif daily_rate > 0:
+        eta_days = round(remaining / daily_rate, 1)
+    else:
+        eta_days = None
+
+    model = meta_label.load_model()
+    model_meta = None
+    if model:
+        model_meta = {k: model.get(k) for k in ("version", "trained_at", "n", "oos")}
+        model_meta["feature_count"] = len(model.get("feature_names") or [])
+
+    try:
+        exit_cal = _exit_calibration_status()
+    except Exception as exc:  # opsiyonel bölüm; ana raporu düşürmez
+        logger.debug("exit kalibrasyon durumu okunamadı: %s", exc)
+        exit_cal = None
+
+    return {
+        "paper_only": True,
+        "closed_trades": closed,
+        "usable_trades": usable,
+        "target": target,
+        "remaining": remaining,
+        "progress_pct": round(min(100.0, usable / target * 100.0), 1) if target else 0.0,
+        "ready": usable >= target,
+        "wins": wins,
+        "losses": losses,
+        "win_rate_pct": round(wins / closed * 100.0, 1) if closed else None,
+        "avg_net_pnl": round(pnl_sum / closed, 4) if closed else None,
+        "total_net_pnl": round(pnl_sum, 4),
+        "shadow_scored": scored,
+        "closed_last_7d": closed_last_7d,
+        "usable_last_7d": usable_last_7d,
+        "daily_rate": round(daily_rate, 2),
+        "eta_days": eta_days,
+        "mode": meta_label.mode(),
+        "min_prob": meta_label.min_prob(),
+        "model_present": model is not None,
+        "model": model_meta,
+        "exit_calibration": exit_cal,
+    }
+
+
+# ---------------------------------------------------------------------------
 # RAPOR BAŞLANGICI ("bu deploy" sınırı) — 2026-10-07
 # ---------------------------------------------------------------------------
 # Raporlar ve KPI'lar yalnızca bu andan SONRAKİ veriyle hesaplanır; öncesi
