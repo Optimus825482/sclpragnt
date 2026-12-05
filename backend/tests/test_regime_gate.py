@@ -1,6 +1,14 @@
 """Ortak rejim kapısı (app/regime_gate.py) testleri."""
 
+import pytest
+
 from app.regime_gate import regime_block_reason
+
+
+@pytest.fixture(autouse=True)
+def _enabled(monkeypatch):
+    # 2026-12-05: kapı varsayılan KAPALI; kural testleri için açılır.
+    monkeypatch.setenv("REGIME_GATE_ENABLED", "1")
 
 
 def _m(**kw):
@@ -40,3 +48,8 @@ def test_missing_data_fail_open_by_default(monkeypatch):
 def test_disabled(monkeypatch):
     monkeypatch.setenv("REGIME_GATE_ENABLED", "0")
     assert regime_block_reason("ETHTRY", _m(is_btc_panic=True)) is None
+
+
+def test_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("REGIME_GATE_ENABLED", raising=False)
+    assert regime_block_reason("NEARTRY", _m(is_btc_panic=True, is_btc_above_ema200=False)) is None

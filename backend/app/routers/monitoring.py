@@ -1924,7 +1924,9 @@ def _rising_risk_block_reason(symbol: str) -> tuple[str | None, dict]:
         evidence["is_btc_panic"] = panic
         evidence["is_btc_above_ema200"] = above_ema
         if sym not in ("BTCTRY", "BTCUSDT"):
-            if panic:
+            from app.master_surge import _btc_panic_block_enabled
+
+            if panic and _btc_panic_block_enabled():
                 return "BTC_PANIC_DOWNTREND", evidence
             if bool(getattr(config, "BTC_REGIME_SHIELD_ENABLED", True)) and above_ema is False:
                 # 2026-10-17: RADAR_SHIELD_MODE=badge → sert blok değil, rozet (auto_paper ayrıca engeller).

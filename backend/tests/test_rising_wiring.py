@@ -88,6 +88,8 @@ def _patch_rising_risk(stack, *, panic=False, above_ema=None, funding=None,
     ve `derivatives_service.get_cached_derivatives_intel` SENKRON okur (ağ yok);
     testte gerçek önbellek durumuna bağlı kalmamak için ikisi de yamalanır.
     """
+    # 2026-12-05: BTC panik bloğu varsayılan kapalı; bu yardımcı bloğun kendisini ölçer.
+    stack.enter_context(patch.dict("os.environ", {"BTC_PANIC_BLOCK_ENABLED": "1"}))
     stack.enter_context(patch.object(monitoring, "_master_surge_gate_enabled",
                                      MagicMock(return_value=gate_enabled)))
     macro = None

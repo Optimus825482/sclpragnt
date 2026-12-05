@@ -34,6 +34,14 @@ from app.routers import macd_monitor as _macd
 logger = logging.getLogger("scalper.master_surge")
 
 
+
+def _btc_panic_block_enabled() -> bool:
+    """BTC panik (15 dk ≤ −%1) sert bloğu. 2026-12-05 (Erkan): varsayılan KAPALI —
+    BTC düşerken bağımsız yükselen coinler engellenmesin. Açmak: BTC_PANIC_BLOCK_ENABLED=1."""
+    import os
+
+    return (os.getenv("BTC_PANIC_BLOCK_ENABLED", "0") or "0").strip().lower() in {"1", "true", "yes", "on"}
+
 def evaluate_layer1_liquidity(
     symbol: str,
     market_instance=None,
@@ -682,7 +690,7 @@ def evaluate_master_surge(
     if btc_regime_blocked and sym not in ("BTCTRY", "BTCUSDT") and shield_mode == "block":
         passed = False
         block_reason = "BTC_BEAR_REGIME_SHIELD"
-    elif btc_panic_blocked and sym not in ("BTCTRY", "BTCUSDT"):
+    elif btc_panic_blocked and sym not in ("BTCTRY", "BTCUSDT") and _btc_panic_block_enabled():
         passed = False
         block_reason = "BTC_PANIC_DOWNTREND"
     elif applied_derivatives and applied_derivatives.get("funding_state") == "EXTREME_LONG":

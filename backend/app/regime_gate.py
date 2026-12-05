@@ -35,7 +35,9 @@ def _max_age() -> float:
 
 
 def regime_gate_enabled() -> bool:
-    return _flag("REGIME_GATE_ENABLED", "1")
+    # 2026-12-05 (Erkan): BTC kötüyken bağımsız yükselen coinleri (ör. NEAR/TRY)
+    # kaçırmamak için varsayılan KAPALI. Açmak için REGIME_GATE_ENABLED=1.
+    return _flag("REGIME_GATE_ENABLED", "0")
 
 
 def regime_block_reason(symbol: str | None = None, macro: dict | None = None) -> str | None:
