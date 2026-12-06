@@ -27,7 +27,7 @@ from contextvars import ContextVar
 from fastapi import APIRouter, HTTPException, Request
 
 from app.config import config
-from app import database, derivatives_service, entry_shadow, ma_buy_profiles, notification_plan, paper_ledger, security
+from app import database, derivatives_service, entry_shadow, ma_buy_profiles, macd_exit_shadow, notification_plan, paper_ledger, security
 from app.api_common import log_user_action, _background_tasks, _start_background, _fresh_public_price
 
 # R3-06: likidite + korelasyon küme kapıları (velocity-auto ile aynı kaynak)
@@ -4172,6 +4172,15 @@ async def _manage_trade_step(trade: dict, now: float, breakeven_trigger_pct: flo
     if closed:
         return
 
+    # 4a) Gölge M1 MACD çıkışı (2026-12-06): tepe +%1,5 sonrası ilk kırmızı dönüşü kaydeder, KAPATMAZ.
+    if not (is_plan_trade or _profile_manage is not None):
+        try:
+            await macd_exit_shadow.observe(
+                trade, symbol, current_price, peak_price, partial_sold=_partial_already_sold(trade), now=now
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("auto_paper %s: MACD gölge çıkış atlandı: %s", symbol, exc)
+
     # 4b) Kademeli kâr al (TP1) — 2026-12-05. Plan/profil işlemleri muaf.
     # Hata yönetim turunu DURDURMAZ: breakeven/trailing korumaları yine çalışır.
     try:
@@ -5058,6 +5067,13 @@ async def get_entry_shadow_summary(days: float = 14.0):
     15 dk fiyat yolu getirisi, "anında ölen" oranı ve eşleşen gerçek işlem PnL'i."""
     days = max(0.5, min(float(days), 90.0))
     return await entry_shadow.summary(days)
+
+
+@router.get("/api/auto-paper/macd-exit-shadow/summary")
+async def get_macd_exit_shadow_summary(days: float = 14.0):
+    """Gölge M1 MACD çıkışı (tepe +%1,5 sonrası kırmızı dönüş) vs gerçek çıkış (2026-12-06)."""
+    days = max(0.5, min(float(days), 90.0))
+    return await macd_exit_shadow.summary(days)
 
 
 @router.get("/api/auto-paper/stats")

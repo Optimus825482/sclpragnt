@@ -44,6 +44,7 @@ EXPORT_TABLES: dict[str, str | None] = {
     "notification_shadow": None,
     "notification_trade_plans": None,
     "entry_shadow_signals": "signal_ts",
+    "macd_exit_shadow": "signal_ts",
     "llm_forecasts": "created_at",
     "llm_forecast_lessons": "generated_at",
     "trailing_guard_exits": "exited_at",
