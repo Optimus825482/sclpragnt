@@ -414,6 +414,9 @@ async def require_admin_session(request: Request, call_next):
         or request.url.path in public_paths
         or request.url.path.startswith("/api/v1/ai-trading-suite/")
         or request.url.path.startswith("/api/ai-trading-suite/")
+        # Anahtarla korunan salt okunur analiz dışa aktarımı: oturum yerine
+        # X-Export-Token kontrolü router içinde yapılır (env boşsa uç 404).
+        or request.url.path.startswith("/api/analytics-export/")
     ):
         return await call_next(request)
     if not security.auth_configured():
@@ -782,6 +785,8 @@ def _public_user(user: dict) -> dict:
 from app.routers.admin import router as _admin_router  # admin yüzeyi (main.py ayrıştırma)
 
 app.include_router(_admin_router)
+from app.routers.analytics_export import router as _analytics_export_router  # noqa: E402
+app.include_router(_analytics_export_router)
 
 _pg_pool = None
 _trade_repair = {

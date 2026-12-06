@@ -136,6 +136,8 @@ services:
       CORS_ORIGINS: https://scalper.erkanerdem.online
       SCALPER_ADMIN_PASSWORD: ${SCALPER_ADMIN_PASSWORD:?SCALPER_ADMIN_PASSWORD must be set}
       SCALPER_SESSION_SECRET: ${SCALPER_SESSION_SECRET:?SCALPER_SESSION_SECRET must be set}
+      # Salt okunur analiz dışa aktarımı (/api/analytics-export/*). Boş = kapalı; en az 32 karakter.
+      ANALYTICS_EXPORT_TOKEN: ${ANALYTICS_EXPORT_TOKEN:-}
       SCALPER_COOKIE_SECURE: "1"
       LLM_ENCRYPTION_KEY: ${LLM_ENCRYPTION_KEY:?LLM_ENCRYPTION_KEY must be set}
       LLM_ALLOW_PRIVATE_PROVIDER: ${LLM_ALLOW_PRIVATE_PROVIDER:-0}
