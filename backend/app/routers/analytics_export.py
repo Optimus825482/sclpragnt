@@ -132,7 +132,8 @@ async def analytics_export_table_post(request: Request):
     days = form.get("days") or None
     resp = await _table_response(
         str(form.get("table") or ""), float(days) if days else None,
-        int(form.get("limit") or _DEFAULT_LIMIT), str(form.get("format") or "json"))
+        int(form.get("limit") or _DEFAULT_LIMIT), str(form.get("format") or "json"),
+        form.get("columns") or "", form.get("prefix_filter") or "")
     # Tarayıcıda indirme yerine sayfada göster.
     if "content-disposition" in resp.headers:
         del resp.headers["content-disposition"]
@@ -167,12 +168,16 @@ async def _tables_payload():
 
 @router.get("/api/analytics-export/table")
 async def analytics_export_table(request: Request, table: str = "", days: float | None = None,
-                                 limit: int = _DEFAULT_LIMIT, format: str = "csv"):
+                                 limit: int = _DEFAULT_LIMIT, format: str = "csv",
+                                 columns: str = "", prefix_filter: str = ""):
     _authorize(request)
-    return await _table_response(table, days, limit, format)
+    return await _table_response(table, days, limit, format, columns, prefix_filter)
 
 
-async def _table_response(table: str, days: float | None, limit: int, format: str) -> Response:
+async def _table_response(table: str, days: float | None, limit: int, format: str,
+                          columns: str = "", prefix_filter: str = "") -> Response:
+    """columns: virgüllü kolon listesi (boş = hepsi). prefix_filter: "kolon:önek"
+    (metin kolonunda LIKE 'önek%'). Kolon adları gerçek şemaya karşı doğrulanır."""
     name = str(table or "").strip()
     if name not in EXPORT_TABLES:
         raise HTTPException(status_code=422, detail="Tablo izin listesinde değil")
@@ -188,17 +193,29 @@ async def _table_response(table: str, days: float | None, limit: int, format: st
         if not types:
             raise HTTPException(status_code=404, detail="Tablo bulunamadı")
         tcol = _pick_time_column(name, types)
-        where, params = "", []
+        wanted = [c.strip() for c in str(columns or "").split(",") if c.strip()]
+        unknown = [c for c in wanted if c not in types]
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"Bilinmeyen kolon: {unknown}")
+        select = ", ".join(f'"{c}"' for c in wanted) if wanted else "*"
+        conds, params = [], []
         if days is not None and tcol:
             since = time.time() - days * 86400.0
             if types[tcol] in _NUMERIC_TYPES:
-                where = f'WHERE "{tcol}" >= %s'
+                conds.append(f'"{tcol}" >= %s')
             else:
-                where = f'WHERE "{tcol}" >= to_timestamp(%s)'
+                conds.append(f'"{tcol}" >= to_timestamp(%s)')
             params.append(since)
+        if prefix_filter:
+            fcol, _, prefix = str(prefix_filter).partition(":")
+            if fcol not in types:
+                raise HTTPException(status_code=422, detail="prefix_filter kolonu bilinmiyor")
+            conds.append(f'"{fcol}"::text LIKE %s')
+            params.append(prefix.replace("%", r"\%").replace("_", r"\_") + "%")
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
         order = f'ORDER BY "{tcol}" DESC' if tcol else "ORDER BY 1 DESC"
         params.append(limit + 1)
-        cur = conn.execute(f'SELECT * FROM "{name}" {where} {order} LIMIT %s', tuple(params))
+        cur = conn.execute(f'SELECT {select} FROM "{name}" {where} {order} LIMIT %s', tuple(params))
         cols = [d[0] for d in cur.description]
         rows = [dict(r) if isinstance(r, dict) else dict(zip(cols, r)) for r in cur.fetchall()]
         return cols, rows, tcol

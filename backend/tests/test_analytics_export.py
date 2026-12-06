@@ -105,3 +105,21 @@ def test_post_form_token(monkeypatch):
     assert ok.status_code == 200
     assert "content-disposition" not in ok.headers
     assert ok.headers["content-type"].startswith("text/plain")
+
+
+def test_columns_and_prefix_filter(monkeypatch):
+    monkeypatch.setenv("ANALYTICS_EXPORT_TOKEN", TOKEN)
+    conn = _Conn()
+    with patch.object(ax.database, "_run_db", _run(conn)):
+        bad = client.get("/api/analytics-export/table",
+                         params={"table": "llm_forecasts", "columns": 'id,"x'},
+                         headers={"X-Export-Token": TOKEN})
+        ok = client.get("/api/analytics-export/table",
+                        params={"table": "llm_forecasts", "columns": "id,symbol",
+                                "prefix_filter": "symbol:BT_"},
+                        headers={"X-Export-Token": TOKEN})
+    assert bad.status_code == 422
+    assert ok.status_code == 200
+    sql, params = conn.sql[-1]
+    assert sql.startswith('SELECT "id", "symbol" FROM "llm_forecasts" WHERE "symbol"::text LIKE %s')
+    assert params[0] == "BT\\_%"
