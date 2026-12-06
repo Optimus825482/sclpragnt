@@ -90,6 +90,12 @@ _REASON_NO_PUSH = "push_bildirimi_yok"
 _REASON_HEARTBEAT = "teyitsiz nabız bildirimi paper açmaz"
 # Skorsuz kural sinyali kaynakları: skor/mod kapısı yerine kendi anahtarı (bkz. `_try_open_impl`).
 _RULE_SIGNAL_SOURCES = frozenset({"ma_buy", "n7", "kdj_dip", "supertrend", "ema_bounce"})
+#: SUPER_SCAN_ONLY açıkken otonom giriş açabilen kaynaklar (izin listesi).
+#: 2026-12-06 (kullanıcı): Vadeli Ateşleme radarının KIVILCIM/ATEŞLEME
+#: geçişleri de paper açar (app/futures_ignition.py); tüm risk kapıları aynen.
+_SUPER_SCAN_ONLY_ALLOWED_SOURCES = frozenset({"super_scan", "futures_ignition"})
+#: Kendi skor/aşama kapılarını taşıyan, radar `allowed_modes` kapısından muaf kaynaklar.
+_MODE_GATE_EXEMPT_SOURCES = frozenset({"super_scan", "futures_ignition"})
 #: Kural sinyali kaynağının kendi otonom paper anahtarı (2026-10-28: N7 eklendi, 2026-10-31: KDJ ve SuperTrend eklendi).
 _RULE_SIGNAL_SWITCHES = {
     "ma_buy": "MA_BUY_AUTO_PAPER_ENABLED",
@@ -816,7 +822,8 @@ async def _entry_context(notification: dict) -> tuple[dict | None, dict | None, 
     # 2026-11-25 (kullanıcı): TEK KANAL → SÜPER TARAMA. Otonom paper yalnız
     # süper taramanın ürettiği zarfları kabul eder; diğer radar/LLM yolları
     # işlem açamaz (SUPER_SCAN_ONLY=0 ile eski davranışa dönülür).
-    if getattr(config, "SUPER_SCAN_ONLY", False) and _source != "super_scan":
+    # 2026-12-06: izin listesi — super_scan + futures_ignition (Vadeli Ateşleme).
+    if getattr(config, "SUPER_SCAN_ONLY", False) and _source not in _SUPER_SCAN_ONLY_ALLOWED_SOURCES:
         return settings, _blocked(symbol, "not_super_scan", source=_source or "bilinmiyor"), symbol, False
     rule_signal = _source in _RULE_SIGNAL_SOURCES
     if rule_signal and not getattr(config, _RULE_SIGNAL_SWITCHES[_source], True):
@@ -839,7 +846,8 @@ async def _entry_context(notification: dict) -> tuple[dict | None, dict | None, 
     # bloke olur (varsayılan AUTO_PAPER_ALLOWED_MODES=trend_devam). Süper
     # tarama kendi skor/ATR/hacim kapılarını zaten uyguladığı için mod
     # kapısından muaf tutulur; min_score kapısı YİNE uygulanır (yukarıda).
-    if allowed_modes and not rule_signal and _source != "super_scan":
+    # 2026-12-06: Vadeli Ateşleme zarfı (mode="futures_ignition") da aynı gerekçeyle muaf.
+    if allowed_modes and not rule_signal and _source not in _MODE_GATE_EXEMPT_SOURCES:
         notif_mode = str(notification.get("mode") or "").strip()
         if notif_mode not in allowed_modes:
             return (
@@ -1786,7 +1794,8 @@ async def _try_open_impl(notification: dict) -> dict | None:
     """
     try:
         # 1) Ayar + kimlik + skor/mod kapıları
-        if notification.get("source") == "super_scan":
+        # Teşhis/kanıt kaydı (trade.diagnostics: source + scan_evidence + aşama).
+        if notification.get("source") in ("super_scan", "futures_ignition"):
             notification = {**notification, "_paper_diagnostics": {"schema_version": 1}}
         settings, block, symbol, rule_signal = await _entry_context(notification)
         if block is not None:
@@ -2656,6 +2665,7 @@ def _build_trade_record(symbol: str, notification: dict, plan: dict, settings: d
             **diagnostics,
             "scan": notification.get("scan_evidence"),
             "source": notification.get("source"),
+            "stage": notification.get("stage"),
             "detected_at": notification.get("detected_at"),
             "sent_via_push": notification.get("sent_via_push"),
             "initial_stop_price": plan["stop_loss_price"],
@@ -4839,6 +4849,19 @@ async def update_settings_endpoint(payload: dict, request: Request):
 # ---------------------------------------------------------------------------
 # Trades API
 # ---------------------------------------------------------------------------
+def _entry_source_of(notification_key) -> tuple[str | None, str | None]:
+    """`notification_key` önekinden giriş kaynağı + (varsa) aşama.
+
+    fi:<SEMBOL>:<AŞAMA>:<ms> → ("futures_ignition", AŞAMA); super:... → ("super_scan", None)."""
+    key = str(notification_key or "")
+    if key.startswith("fi:"):
+        parts = key.split(":")
+        return "futures_ignition", (parts[2] if len(parts) > 2 and parts[2] else None)
+    if key.startswith("super:"):
+        return "super_scan", None
+    return None, None
+
+
 @router.get("/api/auto-paper/trades")
 async def list_trades_endpoint(
     status: str | None = None,
@@ -4884,6 +4907,11 @@ async def list_trades_endpoint(
                     t["notification_score"] = float(notif.get("score") or 0)
             else:
                 t["notification_price"] = float(t.get("entry_price") or 0)
+    # 2026-12-06: giriş kaynağı (raporlarda rozet/filtre) notification_key önekinden.
+    for t in trades:
+        src, stage = _entry_source_of(t.get("notification_key"))
+        t["entry_source"] = src
+        t["entry_stage"] = stage
     reset_at = await database.get_reset_cutoff()
     return {
         "paper_only": True,

@@ -1,7 +1,24 @@
-"""5m Binance Futures BSR + Global Spot TBR erken ateşleme radarı (sadece izleme/uyarı).
+"""5m Binance Futures BSR + Global Spot TBR erken ateşleme radarı + otonom PAPER girişi.
 
-Otonom alım AÇMAZ — IS/OOS 30 bps taker testinde otomatik kör giriş karlı çıkmadığı için
-yalnızca Monitoring / Büyük Sıçramalar ekranında erken uyarı radarı olarak çalışır.
+Aşamalar (UI etiketi): IGNITION = "🔥 ATEŞLEME", BUILDING = "⚡ KIVILCIM", WATCH = "İZLE".
+
+2026-12-06 (kullanıcı): KIVILCIM ve ATEŞLEME tespitleri artık sanal portföyden
+otonom PAPER işlem açar. Bir TRY sembolü izin verilen bir aşamaya YENİ geçtiğinde
+(önceki taramada aynı aşamada değilken) süper tarama zarfına benzer bir zarf
+kurulup `auto_paper.try_open_from_notification`'a verilir
+(source="futures_ignition"). Tüm mevcut risk kuralları (ATR stop tavanı, ATR>%3
+reddi, risk boyutlama, kısmi TP, chandelier, maker giriş, dedup, açık pozisyon
+tavanı) auto_paper içinde aynen uygulanır; burada BTC rejim kapısı YOKTUR.
+Yalnız PAPER — gerçek emir göndermez.
+
+Bayraklar (os.getenv, config.py'ye eklenmedi):
+  FUTURES_IGNITION_AUTO_PAPER_ENABLED      vars. 1
+  FUTURES_IGNITION_AUTO_PAPER_STAGES       vars. "IGNITION,BUILDING"
+  FUTURES_IGNITION_AUTO_PAPER_COOLDOWN_MIN vars. 60 (sembol başına, açılış sonrası)
+  FUTURES_IGNITION_AUTO_PAPER_TARGET_PCT   vars. 2.0
+
+Not: önceki IS/OOS 30 bps taker testinde kör giriş karlı çıkmamıştı; bu yol
+paper'da etkisini ölçmek içindir (raporlarda "VADELİ ATEŞLEME" rozetiyle ayrışır).
 """
 
 from __future__ import annotations
@@ -9,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 import urllib.request
 
@@ -40,6 +58,44 @@ _SCAN_CACHE: dict = {"at": 0.0, "payload": None}
 _SYMBOL_CACHE: dict[str, tuple[float, dict]] = {}
 _INFLIGHT_TASK: asyncio.Task | None = None
 _BACKGROUND_RUNNING = False
+
+# --- Otonom paper (2026-12-06) ---
+STAGE_LABELS = {"IGNITION": "ATEŞLEME", "BUILDING": "KIVILCIM", "WATCH": "İZLE"}
+_STAGE_BASE_SCORE = {"IGNITION": 80.0, "BUILDING": 72.0}
+#: sembol -> son taramadaki aşama (geçiş tespiti için)
+_LAST_STAGE: dict[str, str] = {}
+#: sembol -> son otonom paper AÇILIŞ zamanı (cooldown)
+_LAST_AUTO_OPEN_AT: dict[str, float] = {}
+#: fire-and-forget görev referansları (GC'ye karşı)
+_AUTO_PAPER_TASKS: set = set()
+_AUTO_PAPER_STATS: dict = {"attempted": 0, "opened": 0, "blocked": {}, "last": None}
+
+
+def _env_bool(name: str, default: str) -> bool:
+    return os.getenv(name, default).strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+def auto_paper_enabled() -> bool:
+    return _env_bool("FUTURES_IGNITION_AUTO_PAPER_ENABLED", "1")
+
+
+def auto_paper_stages() -> set[str]:
+    raw = os.getenv("FUTURES_IGNITION_AUTO_PAPER_STAGES", "IGNITION,BUILDING")
+    return {x.strip().upper() for x in raw.split(",") if x.strip()}
+
+
+def _auto_paper_cooldown_sec() -> float:
+    try:
+        return max(0.0, float(os.getenv("FUTURES_IGNITION_AUTO_PAPER_COOLDOWN_MIN", "60"))) * 60.0
+    except ValueError:
+        return 3600.0
+
+
+def _auto_paper_target_pct() -> float:
+    try:
+        return float(os.getenv("FUTURES_IGNITION_AUTO_PAPER_TARGET_PCT", "2.0"))
+    except ValueError:
+        return 2.0
 
 
 def classify_ignition(
@@ -343,10 +399,22 @@ async def _run_scan(extra_symbols: list[str] | None = None) -> dict:
     watch.sort(key=lambda r: float(r.get("bsr_now") or 0.0), reverse=True)
     watch = watch[:15]
 
+    _ap_on = auto_paper_enabled()
     payload = {
         "enabled": True,
         "paper_only": True,
-        "auto_trade": False,
+        # 2026-12-06: Kıvılcım/Ateşleme geçişleri otonom PAPER işlem açar.
+        "auto_trade": _ap_on,
+        "auto_paper": {
+            "enabled": _ap_on,
+            "stages": sorted(auto_paper_stages()),
+            "cooldown_min": round(_auto_paper_cooldown_sec() / 60.0, 1),
+            "target_pct": _auto_paper_target_pct(),
+            "attempted": _AUTO_PAPER_STATS["attempted"],
+            "opened": _AUTO_PAPER_STATS["opened"],
+            "blocked": dict(_AUTO_PAPER_STATS["blocked"]),
+            "last": _AUTO_PAPER_STATS["last"],
+        },
         "background_active": _BACKGROUND_RUNNING,
         "scan_interval_sec": int(BACKGROUND_INTERVAL_SEC),
         "scanned_at": time.time(),
@@ -360,11 +428,189 @@ async def _run_scan(extra_symbols: list[str] | None = None) -> dict:
             "building_count": len(building),
             "watch_count": len(watch),
         },
-        "note": "5dk Binance Futures BSR + Global Spot TBR erken ateşleme radarı (sadece uyarı, otonom alım açmaz).",
+        "note": (
+            "5dk Binance Futures BSR + Global Spot TBR erken ateşleme radarı; KIVILCIM/ATEŞLEME geçişleri "
+            "sanal portföyde otonom PAPER işlem açar (gerçek emir yok)."
+            if _ap_on
+            else "5dk Binance Futures BSR + Global Spot TBR erken ateşleme radarı (otonom paper kapalı)."
+        ),
     }
     _SCAN_CACHE["at"] = payload["scanned_at"]
     _SCAN_CACHE["payload"] = payload
+    # Yeni Kıvılcım/Ateşleme geçişleri → otonom paper (arka planda; tarama yanıtını bekletmez).
+    _schedule_auto_paper([*ignitions, *building, *watch])
     return payload
+
+
+def _is_try_market(symbol: str) -> bool:
+    sym = str(symbol or "").replace("_", "").upper()
+    return sym.endswith("TRY") and len(sym) > 3 and sym not in STABLE_TRY_SYMBOLS
+
+
+def _auto_paper_score(row: dict) -> float:
+    """Aşama tabanlı giriş skoru (auto_paper min_score kapısı için).
+
+    ATEŞLEME 80, KIVILCIM 72 taban; vadeli alıcı oranı 1.6× üstündeki her 0.1
+    için +1 (en fazla +8)."""
+    base = _STAGE_BASE_SCORE.get(str(row.get("stage") or ""), 0.0)
+    try:
+        bonus = max(0.0, min(8.0, (float(row.get("bsr_now") or 0.0) - 1.6) * 10.0))
+    except (TypeError, ValueError):
+        bonus = 0.0
+    return round(base + bonus, 1)
+
+
+def _build_auto_paper_envelope(row: dict) -> dict | None:
+    """Ateşleme/Kıvılcım satırını otonom paper zarfına çevirir (TRY pazarı yoksa None)."""
+    symbol = str(row.get("symbol") or "").replace("_", "").upper()
+    if not _is_try_market(symbol):
+        return None
+    try:
+        price = float(row.get("price_try") or 0.0)
+    except (TypeError, ValueError):
+        price = 0.0
+    # TR ticker'dan daha taze fiyat varsa onu kullan (yoksa tarama fiyatı).
+    try:
+        from app.state import market as _market
+
+        tk = _market.get_ticker(symbol) or {}
+        last = float(tk.get("last_price") or 0.0)
+        if last > 0:
+            price = last
+    except Exception:  # noqa: BLE001
+        pass
+    if price <= 0:
+        return None
+    atr_pct = None
+    try:
+        from app.routers import auto_paper as _ap
+
+        atr_pct = _ap._atr_pct_15m_cached(symbol, price)
+    except Exception:  # noqa: BLE001 — ATR yoksa auto_paper fail-open
+        atr_pct = None
+    stage = str(row.get("stage") or "")
+    label = STAGE_LABELS.get(stage, stage)
+    score = _auto_paper_score(row)
+    target = _auto_paper_target_pct()
+    now = time.time()
+    bar_ts = row.get("bar_ts")
+    key_ts = int(bar_ts) if isinstance(bar_ts, (int, float)) and bar_ts else int(now * 1000)
+    evidence = {
+        "sources": ["futures_ignition"],
+        "stage": stage,
+        "stage_label": label,
+        "usdt_symbol": row.get("usdt_symbol"),
+        "bsr_now": row.get("bsr_now"),
+        "bsr_prev": row.get("bsr_prev"),
+        "global_tbr_pct": row.get("global_tbr_pct"),
+        "vol_ratio_5m": row.get("vol_ratio_5m"),
+        "ret_5m_pct": row.get("ret_5m_pct"),
+        "ret_15m_pct": row.get("ret_15m_pct"),
+        "above_ema20": row.get("above_ema20"),
+        "upper_wick_ratio": row.get("upper_wick_ratio"),
+        "bar_ts": bar_ts,
+        "score": score,
+        "price": price,
+        "target_pct": target,
+        "atr_pct_15m": atr_pct,
+        "detected_at": now,
+    }
+    return {
+        "symbol": symbol,
+        "title": f"🔥 Vadeli Ateşleme · {label} · {symbol}",
+        "message": (
+            f"{label} · Vadeli alıcı {row.get('bsr_now')}× · Global alım %{row.get('global_tbr_pct')} · "
+            f"hacim {row.get('vol_ratio_5m')}×"
+        ),
+        "tag": f"futures-ignition-{symbol}",
+        "url": f"/symbol-analysis?symbol={symbol}",
+        "score": score,
+        "scan_evidence": evidence,
+        "target_pct": target,
+        "horizon_minutes": 30,
+        "price": price,
+        "source": "futures_ignition",
+        "stage": stage,
+        "stage_label": label,
+        # Raporlar kaynağı bu önekten ayırır: fi:<SEMBOL>:<AŞAMA>:<bar_ms>
+        "notification_key": f"fi:{symbol}:{stage}:{key_ts}",
+        "detected_at": now,
+        "sent_via_push": False,
+        "push_skipped_reason": "futures_ignition_no_push",
+        "atr_pct": atr_pct,
+        "mode": "futures_ignition",
+    }
+
+
+def _detect_new_transitions(rows: list[dict]) -> list[dict]:
+    """Son taramaya göre izin verilen aşamaya YENİ geçen satırları döndürür ve durumu günceller.
+
+    Tespit listesinde olmayan semboller durumdan düşer (sonraki girişleri yeni geçiş sayılır)."""
+    allowed = auto_paper_stages()
+    current: dict[str, str] = {}
+    fresh: list[dict] = []
+    for row in rows or []:
+        sym = str(row.get("symbol") or "").replace("_", "").upper()
+        stage = str(row.get("stage") or "").upper()
+        if not sym or not stage:
+            continue
+        current[sym] = stage
+        if stage in allowed and _LAST_STAGE.get(sym) != stage:
+            fresh.append(row)
+    _LAST_STAGE.clear()
+    _LAST_STAGE.update(current)
+    return fresh
+
+
+async def _dispatch_auto_paper(rows: list[dict]) -> dict:
+    """Yeni Kıvılcım/Ateşleme geçişleri için otonom paper girişi dener. Hata fırlatmaz."""
+    out = {"attempted": 0, "opened": 0, "skipped": {}}
+    transitions = _detect_new_transitions(rows)
+    if not auto_paper_enabled() or not transitions:
+        return out
+    from app.routers import auto_paper
+
+    cooldown = _auto_paper_cooldown_sec()
+    now = time.time()
+    for row in transitions:
+        sym = str(row.get("symbol") or "").replace("_", "").upper()
+        last_open = _LAST_AUTO_OPEN_AT.get(sym)
+        if last_open is not None and (now - last_open) < cooldown:
+            out["skipped"]["cooldown"] = out["skipped"].get("cooldown", 0) + 1
+            continue
+        notif = _build_auto_paper_envelope(row)
+        if notif is None:
+            out["skipped"]["no_try_market"] = out["skipped"].get("no_try_market", 0) + 1
+            continue
+        out["attempted"] += 1
+        _AUTO_PAPER_STATS["attempted"] += 1
+        try:
+            result = await auto_paper.try_open_from_notification(notif)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("futures_ignition otonom paper hatası (%s): %s", sym, exc)
+            result = {"status": "blocked", "reason": "paper_error"}
+        status = (result or {}).get("status")
+        reason = (result or {}).get("reason") or ("opened" if status == "opened" else "paper_not_opened")
+        _AUTO_PAPER_STATS["last"] = {"symbol": sym, "stage": row.get("stage"), "status": status, "reason": reason, "at": now}
+        if status == "opened":
+            out["opened"] += 1
+            _AUTO_PAPER_STATS["opened"] += 1
+            _LAST_AUTO_OPEN_AT[sym] = now
+            logger.info("futures_ignition otonom paper AÇILDI %s (%s)", sym, row.get("stage"))
+        else:
+            blocked = _AUTO_PAPER_STATS["blocked"]
+            blocked[reason] = blocked.get(reason, 0) + 1
+    return out
+
+
+def _schedule_auto_paper(rows: list[dict]) -> None:
+    """Taramayı (UI isteği dahil) bekletmeden otonom paper denemesini arka planda başlatır."""
+    try:
+        task = asyncio.get_running_loop().create_task(_dispatch_auto_paper(rows))
+    except RuntimeError:
+        return
+    _AUTO_PAPER_TASKS.add(task)
+    task.add_done_callback(_AUTO_PAPER_TASKS.discard)
 
 
 async def scan_futures_ignition(

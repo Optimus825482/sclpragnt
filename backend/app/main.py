@@ -1326,9 +1326,11 @@ async def startup_services():
     from app.m5_squeeze_paper import run as run_m5_squeeze_paper
 
     _start_background(lambda: run_m5_squeeze_paper(market, analyzer), "m5-squeeze-paper")
-    from app.futures_ignition import run_background_loop as run_futures_ignition_loop
+    # 2026-12-06: takma adsız başlatma — kablolama testi (`test_loop_wiring`) gerçek
+    # döngü adını görsün. Bu döngü KIVILCIM/ATEŞLEME otonom paper girişlerini de üretir.
+    from app.futures_ignition import run_background_loop
 
-    _start_background(run_futures_ignition_loop, "futures-ignition")
+    _start_background(run_background_loop, "futures-ignition")
     await asyncio.sleep(_yield)
     _start_background(macd_monitor_start_loop, "macd-monitor")
     await asyncio.sleep(_yield)

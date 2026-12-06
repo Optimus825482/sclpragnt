@@ -30,6 +30,15 @@ type IgnitionSnapshot = {
   enabled: boolean;
   paper_only: boolean;
   auto_trade: boolean;
+  auto_paper?: {
+    enabled: boolean;
+    stages: string[];
+    cooldown_min: number;
+    target_pct: number;
+    attempted: number;
+    opened: number;
+    blocked: Record<string, number>;
+  };
   background_active?: boolean;
   scan_interval_sec?: number;
   scanned_at: number | null;
@@ -167,11 +176,14 @@ export default function FuturesIgnitionTab({
             >
               <span>🔥</span> VADELİ ATEŞLEME — ERKEN SIÇRAMA RADARI
               <span className="rounded-md border border-orange-400/50 bg-orange-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-orange-300">
-                SADECE UYARI
+                {data?.auto_trade ? "OTONOM PAPER" : "SADECE UYARI"}
               </span>
             </h2>
             <p className="mt-1 text-xs text-bunker-muted">
-              5dk vadeli piyasada agresif alıcı baskısı + Global spot alım patlaması yakalanan semboller. Otonom alım açmaz.
+              5dk vadeli piyasada agresif alıcı baskısı + Global spot alım patlaması yakalanan semboller.{" "}
+              {data?.auto_trade
+                ? "KIVILCIM ve ATEŞLEME geçişleri sanal portföyde otonom paper işlem açar."
+                : "Otonom paper kapalı (yalnız uyarı)."}
             </p>
           </div>
           {onOpenTab ? (
@@ -238,11 +250,14 @@ export default function FuturesIgnitionTab({
             <h2 className="font-mono text-lg font-black text-orange-300 flex flex-wrap items-center gap-2">
               <span>🔥</span> VADELİ ATEŞLEME (5DK VADELİ &amp; GLOBAL ALIM RADARI)
               <span className="rounded-md border border-orange-400/50 bg-orange-500/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-orange-300">
-                İZLEME RADARI
+                {data?.auto_trade ? "OTONOM PAPER" : "İZLEME RADARI"}
               </span>
             </h2>
             <p className="text-xs text-bunker-muted mt-1">
-              Vadeli piyasada alıcılar satıcıların 1.6 katını geçtiğinde (2 mum üst üste), Global spot alımı %60 üstüne çıktığında ve 5dk hacim 2 katına fırladığında sıçrama başlangıçlarını yakalar. Otonom alım açmaz.
+              Vadeli piyasada alıcılar satıcıların 1.6 katını geçtiğinde (2 mum üst üste), Global spot alımı %60 üstüne çıktığında ve 5dk hacim 2 katına fırladığında sıçrama başlangıçlarını yakalar.{" "}
+              {data?.auto_trade
+                ? `KIVILCIM/ATEŞLEME geçişleri sanal portföyde otonom paper işlem açar (tüm risk kuralları geçerli; açılan ${data?.auto_paper?.opened ?? 0} / denenen ${data?.auto_paper?.attempted ?? 0}).`
+                : "Otonom paper kapalı (yalnız uyarı)."}
             </p>
           </div>
           <div className="flex items-center gap-2">

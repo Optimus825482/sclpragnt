@@ -84,7 +84,25 @@ const SOURCE_BADGE_META: Record<string, { label: string; cls: string }> = {
   jump: { label: "SIÇRAMA", cls: "border-sky-400/50 bg-sky-400/15 text-sky-300" },
   early: { label: "ERKEN", cls: "border-violet-400/50 bg-violet-400/15 text-violet-300" },
   rising: { label: "YÜKSELİŞ", cls: "border-amber-400/50 bg-amber-400/15 text-amber-300" },
+  // 2026-12-06: Vadeli Ateşleme radarının KIVILCIM/ATEŞLEME otonom paper girişleri.
+  futures_ignition: { label: "VADELİ ATEŞLEME", cls: "border-orange-400/50 bg-orange-500/15 text-orange-300" },
 };
+// Otonom paper girişinde Vadeli Ateşleme aşaması (backend `entry_stage`) → UI etiketi.
+const IGNITION_STAGE_LABEL: Record<string, string> = { IGNITION: "ATEŞLEME", BUILDING: "KIVILCIM" };
+
+function EntrySourceBadge({ source, stage }: { source?: string | null; stage?: string | null }) {
+  if (!source || source !== "futures_ignition") return null;
+  const meta = SOURCE_BADGE_META[source];
+  const stageLabel = stage ? IGNITION_STAGE_LABEL[String(stage).toUpperCase()] || stage : null;
+  return (
+    <span
+      className={`inline-flex items-center rounded border px-1.5 py-0.2 font-mono text-[10px] font-bold ${meta.cls}`}
+      title="Vadeli Ateşleme (5dk Vadeli & Global Alım Radarı) otonom paper girişi"
+    >
+      🔥 {meta.label}{stageLabel ? ` · ${stageLabel}` : ""}
+    </span>
+  );
+}
 // NOT (2026-10-07): Global taraması v4'ün içine alındı; "global"/"lead_lag"
 // kaynak rozetleri KALDIRILDI (kullanıcı direktifi: arayüzde Global'e dair
 // hiçbir iz olmayacak). Global erken tespitleri sıradan TR radar kaynağı
@@ -94,6 +112,7 @@ const SOURCE_BADGE_COMPACT: Record<string, string> = {
   jump: "SIÇR.",
   early: "ERKEN",
   rising: "YÜKS.",
+  futures_ignition: "V.ATEŞ",
 };
 
 function SourceBadges({ sources, compact = false }: { sources?: string[] | null; compact?: boolean }) {
@@ -1287,6 +1306,7 @@ function UserPositionsTab({ day, includeArchived: initialArchived = false }:
                       <td className="font-mono text-xs text-bunker-muted">
                         <div className="flex items-center gap-1.5">
                           <span>{strategyLabel(t.strategy)}</span>
+                          <EntrySourceBadge source={t.entry_source} stage={t.entry_stage} />
                           {is4Way && (
                             <span className="rounded bg-neon-green/15 text-neon-green px-1.5 py-0.2 text-[10px] font-bold border border-neon-green/30">
                               ⚡ 4&apos;lü
