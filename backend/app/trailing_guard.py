@@ -23,6 +23,7 @@ Bu modül SAF mantıktır (ağ/DB yok) — `app/main.py` uçları ve döngüsü 
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -69,6 +70,32 @@ STOP_MIN_GAP_PCT = 0.2  # stop, anlık fiyata bundan yakınsa borsaya KONMAZ
 STOP_BACKUP_GAP_PCT = 0.3  # fiyat stop'un bu kadar altındaysa sunucu kendi satar
 PRICE_MAX_AGE_SEC = 20.0  # bundan bayat fiyatla karar verilmez (borsadaki stop korur)
 
+# ---------------------------------------------------------------------------
+# AKILLI EŞİK (2026-12-06, Erkan onayı "A + B")
+#
+# * Silahlanma ATR'ye göre: oynak coinde +%1 gürültüdür → eşik
+#   max(arm_profit_pct, ARM_ATR_MULT × ATR15%).
+# * Komisyon farkındalıklı taban: silahlanınca tetik hiçbir zaman
+#   giriş × (1 + BREAKEVEN_PCT) altına inmez (iki bacak komisyon + kayma).
+# * Kademeli sıkılaşma: tepe kâr ≥ TIGHTEN_AFTER_ATR × ATR olduğunda geri
+#   çekilme eşiği TIGHTEN_FACTOR ile çarpılır (1,2×ATR → 0,9×ATR).
+# * ATR döngüde ATR_REFRESH_SEC'te bir tazelenir; tetik seviyesi YALNIZ
+#   YUKARI gider (ATR genişlese de daha önce kilitlenen kâr geri verilmez).
+# ATR bilinmiyorsa (atr_pct=0) eski kural aynen geçerlidir.
+# ---------------------------------------------------------------------------
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+ARM_ATR_MULT = _env_float("TRAILING_ARM_ATR_MULT", 0.5)
+BREAKEVEN_PCT = _env_float("TRAILING_BREAKEVEN_PCT", 0.35)
+TIGHTEN_AFTER_ATR = _env_float("TRAILING_TIGHTEN_AFTER_ATR", 3.0)
+TIGHTEN_FACTOR = _env_float("TRAILING_TIGHTEN_FACTOR", 0.75)
+ATR_REFRESH_SEC = _env_float("TRAILING_ATR_REFRESH_SEC", 900.0)
+
 DDL = """
 create table if not exists trailing_guard_state (
     user_id     integer not null,
@@ -110,6 +137,8 @@ class GuardState:
     saved_at: float = 0.0  # son kalıcı kayıt zamanı (yazma kısıtı)
     stale_price: bool = False  # son turda fiyat bayattı → karar verilmedi
     pos_check_at: float = 0.0  # "stop doldu mu" bakiye kontrolünün son zamanı
+    atr_pct: float = 0.0  # ATR15 / fiyat (YÜZDE); 0 = bilinmiyor → eski kural
+    atr_updated_at: float = 0.0
 
     def as_dict(self) -> dict:
         peak = self.peak_price or self.entry_price
@@ -127,6 +156,10 @@ class GuardState:
             "giveback_pct": self.giveback_pct,
             "giveback_source": self.giveback_source,
             "arm_profit_pct": self.arm_profit_pct,
+            "effective_arm_pct": round(effective_arm_pct(self), 3),
+            "effective_giveback_pct": round(effective_giveback_pct(self, gain), 3),
+            "atr_pct": round(self.atr_pct, 3) if self.atr_pct else None,
+            "breakeven_floor": round(self.entry_price * (1 + BREAKEVEN_PCT / 100.0), 8) if self.entry_price else None,
             "armed": self.armed,
             "triggered": self.triggered_at is not None,
             "cancelled_orders": len(self.cancelled_orders or []),
@@ -257,6 +290,24 @@ def get(user_id: int, symbol: str) -> GuardState | None:
         return _states.get(_key(user_id, symbol))
 
 
+def effective_arm_pct(state: GuardState) -> float:
+    """Silahlanma eşiği (%): ATR biliniyorsa max(arm, ARM_ATR_MULT × ATR)."""
+    arm = float(state.arm_profit_pct or 0)
+    atr = float(state.atr_pct or 0)
+    if atr > 0:
+        return max(arm, ARM_ATR_MULT * atr)
+    return arm
+
+
+def effective_giveback_pct(state: GuardState, peak_gain_pct: float) -> float:
+    """Geri çekilme eşiği (%): kâr ≥ TIGHTEN_AFTER_ATR × ATR ise sıkılaşır."""
+    g = float(state.giveback_pct or 0)
+    atr = float(state.atr_pct or 0)
+    if atr > 0 and peak_gain_pct >= TIGHTEN_AFTER_ATR * atr:
+        g = max(AUTO_GIVEBACK_MIN_PCT, g * TIGHTEN_FACTOR)
+    return g
+
+
 def evaluate(state: GuardState, price: float, now: float | None = None) -> str | None:
     """Fiyatı işle: tepeyi güncelle, silahlandır, tetik kararı ver.
 
@@ -273,17 +324,25 @@ def evaluate(state: GuardState, price: float, now: float | None = None) -> str |
     state.last_check_at = now
     if px > state.peak_price:
         state.peak_price = px
+    peak_gain_pct = (state.peak_price - state.entry_price) / state.entry_price * 100
     if not state.armed:
-        if (state.peak_price - state.entry_price) / state.entry_price * 100 >= state.arm_profit_pct:
+        if peak_gain_pct >= effective_arm_pct(state):
             state.armed = True
         else:
             return None
     # Eşik: ATR tabanlı geri çekilme VEYA "kârın en fazla %60'ı geri verilir"
     # kuralı — hangisi DARSA o kullanılır (kâr küçükken tetik girişin altına düşmesin).
-    trigger_atr = state.peak_price * (1 - state.giveback_pct / 100.0)
+    trigger_atr = state.peak_price * (1 - effective_giveback_pct(state, peak_gain_pct) / 100.0)
     gain = state.peak_price - state.entry_price
     trigger_gain = state.peak_price - GIVEBACK_LOCK_RATIO * gain if gain > 0 else trigger_atr
     trigger_price = max(trigger_atr, trigger_gain)
+    # Komisyon tabanı: yalnız tepe tabanın belirgin üstündeyken (aksi hâlde
+    # elle verilen çok küçük arm eşiğinde anında tetik olurdu).
+    floor = state.entry_price * (1 + BREAKEVEN_PCT / 100.0)
+    if peak_gain_pct >= 2 * BREAKEVEN_PCT:
+        trigger_price = max(trigger_price, floor)
+    # Yalnız yukarı: ATR tazelenip genişlese de kilitlenen kâr geri verilmez.
+    trigger_price = max(trigger_price, state.trigger_price or 0.0)
     state.trigger_price = trigger_price
     if px <= trigger_price:
         state.triggered_at = now
@@ -328,6 +387,26 @@ def stop_move_target(state: GuardState, price: float, now: float | None = None) 
     return None
 
 
+def atr_refresh_due(state: GuardState, now: float | None = None) -> bool:
+    now = float(now or time.time())
+    return state.triggered_at is None and (now - float(state.atr_updated_at or 0)) >= ATR_REFRESH_SEC
+
+
+def apply_atr(state: GuardState, atr_pct: float | None, now: float | None = None) -> None:
+    """Taze ATR'yi işle. Geri çekilme ATR kaynaklıysa o da yeniden türetilir."""
+    state.atr_updated_at = float(now or time.time())
+    try:
+        atr = float(atr_pct or 0)
+    except (TypeError, ValueError):
+        atr = 0.0
+    if atr <= 0:
+        return
+    state.atr_pct = atr
+    if state.giveback_source in ("atr", "default"):
+        state.giveback_pct = auto_giveback_pct(atr)
+        state.giveback_source = "atr"
+
+
 def backup_sell_needed(state: GuardState, price: float) -> bool:
     """Fiyat borsadaki stop'un belirgin altında → emir dolmamış olabilir; sunucu satsın."""
     return bool(state.stop_price > 0 and price > 0 and price <= state.stop_price * (1 - STOP_BACKUP_GAP_PCT / 100.0))
@@ -350,6 +429,8 @@ _PERSIST_FIELDS = (
     "stop_order_id",
     "stop_price",
     "stop_moved_at",
+    "atr_pct",
+    "atr_updated_at",
 )
 
 
@@ -379,6 +460,47 @@ def restore(record: dict) -> GuardState | None:
             return _states[key]
         _states[key] = state
     return state
+
+
+def exit_metrics(row: dict) -> dict:
+    """Tek çıkış kaydından ölçüm alanları (yüzde). Eksik veri → None."""
+
+    def pct(a, b):
+        try:
+            a, b = float(a or 0), float(b or 0)
+        except (TypeError, ValueError):
+            return None
+        return round((a - b) / b * 100.0, 3) if a > 0 and b > 0 else None
+
+    entry = row.get("entry_price")
+    price = row.get("fill_price") or row.get("decision_price")
+    out = dict(row)
+    out["peak_gain_pct"] = pct(row.get("peak_price"), entry)
+    out["realized_gross_pct"] = pct(price, entry)  # komisyon HARİÇ
+    gross = out["realized_gross_pct"]
+    peak = out["peak_gain_pct"]
+    out["captured_ratio"] = round(gross / peak, 3) if (gross is not None and peak and peak > 0) else None
+    out["slippage_pct"] = pct(row.get("fill_price"), row.get("decision_price")) if row.get("fill_price") else None
+    out["missed_after_exit_pct"] = pct(row.get("post_high_30m"), price)
+    return out
+
+
+def summarize_exits(rows: list[dict]) -> dict:
+    """Ortalama yakalama oranı, kayma ve çıkış sonrası kaçan kâr."""
+    ms = [exit_metrics(r) for r in rows or []]
+
+    def avg(key):
+        vals = [m[key] for m in ms if m.get(key) is not None]
+        return round(sum(vals) / len(vals), 3) if vals else None
+
+    return {
+        "count": len(ms),
+        "avg_peak_gain_pct": avg("peak_gain_pct"),
+        "avg_realized_gross_pct": avg("realized_gross_pct"),
+        "avg_captured_ratio": avg("captured_ratio"),
+        "avg_slippage_pct": avg("slippage_pct"),
+        "avg_missed_after_exit_pct": avg("missed_after_exit_pct"),
+    }
 
 
 def reset_for_tests() -> None:

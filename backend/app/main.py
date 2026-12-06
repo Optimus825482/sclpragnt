@@ -5220,9 +5220,39 @@ def _trailing_guard_price_age(asset: str) -> tuple[float, float | None] | None:
     return None
 
 
+TRAILING_EXITS_DDL = """
+create table if not exists trailing_guard_exits (
+    id               bigserial primary key,
+    user_id          integer not null,
+    symbol           text    not null,
+    reason           text    not null,
+    entry_price      double precision,
+    peak_price       double precision,
+    trigger_price    double precision,
+    decision_price   double precision,
+    fill_price       double precision,
+    qty              double precision,
+    giveback_pct     double precision,
+    atr_pct          double precision,
+    armed            boolean,
+    guard_started_at timestamptz,
+    exited_at        timestamptz not null default now(),
+    post_high_30m    double precision,
+    post_low_30m     double precision,
+    post_checked_at  timestamptz
+);
+"""
+TRAILING_EXIT_POSTCHECK_SEC = 60.0
+_trailing_postcheck_at = 0.0
+
+
 async def trailing_guard_ensure_schema() -> None:
     def op(conn):
         conn.execute(trailing_guard.DDL)
+        conn.execute(TRAILING_EXITS_DDL)
+        conn.execute(
+            "create index if not exists trailing_guard_exits_user_idx on trailing_guard_exits (user_id, exited_at desc)"
+        )
         conn.commit()
 
     try:
@@ -5249,6 +5279,93 @@ async def _trailing_persist(state) -> None:
         state.saved_at = time.time()
     except Exception as exc:  # noqa: BLE001
         logger.warning("trailing %s: durum kaydedilemedi: %s", state.symbol, exc)
+
+
+def _trailing_fill_price(result: dict | None) -> float | None:
+    """MARKET SELL cevabından ortalama dolum fiyatı (yoksa None)."""
+    res = (result or {}).get("result") if isinstance(result, dict) else None
+    if not isinstance(res, dict):
+        return None
+    try:
+        avg = float(res.get("avg_price") or 0)
+        if avg > 0:
+            return avg
+        quote = float(res.get("cummulative_quote_qty") or 0)
+        qty = float(res.get("executed_qty") or 0)
+        return quote / qty if quote > 0 and qty > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+async def _trailing_record_exit(
+    state, reason: str, decision_price: float | None, fill_price: float | None = None, qty: float | None = None
+) -> None:
+    """ÖLÇÜM (2026-12-06): her gerçek trailing çıkışını kaydet. Hata satışı ETKİLEMEZ."""
+
+    def op(conn):
+        conn.execute(
+            """insert into trailing_guard_exits
+               (user_id, symbol, reason, entry_price, peak_price, trigger_price, decision_price,
+                fill_price, qty, giveback_pct, atr_pct, armed, guard_started_at)
+               values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, to_timestamp(%s))""",
+            (
+                int(state.user_id),
+                state.symbol,
+                reason,
+                float(state.entry_price or 0),
+                float(state.peak_price or 0),
+                float(state.trigger_price or 0) or None,
+                float(decision_price) if decision_price else None,
+                float(fill_price) if fill_price else None,
+                float(qty) if qty else None,
+                float(state.giveback_pct or 0),
+                float(state.atr_pct or 0) or None,
+                bool(state.armed),
+                float(state.created_at or time.time()),
+            ),
+        )
+        conn.commit()
+
+    try:
+        await database._run_db(op)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("trailing %s: cikis kaydi yazilamadi: %s", state.symbol, exc)
+
+
+async def _trailing_exit_postcheck() -> None:
+    """Çıkıştan 30 dk sonra fiyatın gittiği tepe/dip (erken mi çıktık?)."""
+
+    def pick(conn):
+        return conn.execute(
+            """select id, symbol, extract(epoch from exited_at) from trailing_guard_exits
+               where post_checked_at is null and exited_at < now() - interval '31 minutes'
+               order by exited_at limit 5"""
+        ).fetchall()
+
+    rows = await database._run_db(pick)
+    for row in rows or []:
+        rid, symbol, exited = int(row[0]), str(row[1]), float(row[2])
+        sym = symbol if "_" in symbol else f"{trailing_guard._asset_of(symbol)}_TRY"
+        hi = lo = None
+        if time.time() - exited < 6 * 3600:  # çok eskiyse mum aranmaz, yalnız işaretlenir
+            try:
+                start_ms = int(exited * 1000)
+                bars = await fetch_klines(sym, "1m", limit=31, start_time_ms=start_ms, end_time_ms=start_ms + 30 * 60_000)
+                highs = [float(b[2]) for b in bars or []]
+                lows = [float(b[3]) for b in bars or []]
+                hi = max(highs) if highs else None
+                lo = min(lows) if lows else None
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("trailing postcheck %s: mum okunamadi: %s", sym, exc)
+
+        def upd(conn, rid=rid, hi=hi, lo=lo):
+            conn.execute(
+                "update trailing_guard_exits set post_high_30m=%s, post_low_30m=%s, post_checked_at=now() where id=%s",
+                (hi, lo, rid),
+            )
+            conn.commit()
+
+        await database._run_db(upd)
 
 
 async def _trailing_forget(user_id: int, symbol: str) -> None:
@@ -5499,6 +5616,7 @@ async def _execute_trailing_sell(state, price: float) -> dict:
 
 async def binance_trailing_guard_loop():
     """5 sn'de bir aktif korumaları fiyatla besle; tetikte satış yap."""
+    global _trailing_postcheck_at
     await asyncio.sleep(10)
     await trailing_guard_ensure_schema()
     await _trailing_restore_all()
@@ -5520,11 +5638,21 @@ async def binance_trailing_guard_loop():
                         state.stale_price = True
                         continue
                     state.stale_price = False
+                    if trailing_guard.atr_refresh_due(state):
+                        try:
+                            _sym = state.symbol if "_" in state.symbol else f"{state.asset}_TRY"
+                            _atr = await _trailing_atr_pct(_sym)
+                        except Exception:  # noqa: BLE001
+                            _atr = None
+                        trailing_guard.apply_atr(state, _atr)
+                        await _trailing_persist(state)
                     onceki = (state.peak_price, state.armed)
                     tetik = trailing_guard.evaluate(state, price) == trailing_guard.STATE_TRIGGER
                     # Yedek: fiyat borsadaki stop'un belirgin altında → emir dolmamış
                     # olabilir (limit fiyatı atlanmış); sunucu kendisi satar.
+                    cikis_nedeni = "trigger"
                     if not tetik and trailing_guard.backup_sell_needed(state, price):
+                        cikis_nedeni = "backup"
                         logger.warning(
                             "trailing %s: fiyat %.8f borsadaki stop'un (%.8f) altinda — yedek satis",
                             state.symbol,
@@ -5547,6 +5675,8 @@ async def binance_trailing_guard_loop():
                                 )
                                 trailing_guard.disable(state.user_id, state.symbol)
                                 await _trailing_forget(state.user_id, state.symbol)
+                                # Dolum fiyatı bilinmez; yaklaşık olarak stop seviyesi yazılır.
+                                await _trailing_record_exit(state, "stop_filled", price, state.stop_price)
                                 continue
                         await _trailing_sync_stop(state, price)
                         # Tepe/silahlanma değiştiyse kaydet (en çok 30 sn'de bir).
@@ -5554,19 +5684,29 @@ async def binance_trailing_guard_loop():
                             await _trailing_persist(state)
                         continue
                     try:
-                        await _execute_trailing_sell(state, price)
+                        satis = await _execute_trailing_sell(state, price)
                         await _trailing_forget(state.user_id, state.symbol)
+                        await _trailing_record_exit(
+                            state, cikis_nedeni, price, _trailing_fill_price(satis), (satis or {}).get("qty")
+                        )
                     except TrailingNoPosition as exc:
                         # Pozisyon yok: borsadaki stop dolmuş ya da elle satılmış.
                         # Eskiden her 5 sn'de sonsuza dek yeniden deneniyordu.
                         logger.warning("trailing %s: pozisyon kapanmis, koruma kaldirildi (%s)", state.symbol, exc)
                         trailing_guard.disable(state.user_id, state.symbol)
                         await _trailing_forget(state.user_id, state.symbol)
+                        await _trailing_record_exit(state, "no_position", price)
                     except Exception as exc:
                         logger.error("trailing satis basarisiz (%s): %s", state.symbol, exc)
                         state.triggered_at = None  # sonraki turda yeniden denenir
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("trailing turu (%s): %s", state.symbol, exc)
+            if time.time() - _trailing_postcheck_at >= TRAILING_EXIT_POSTCHECK_SEC:
+                _trailing_postcheck_at = time.time()
+                try:
+                    await _trailing_exit_postcheck()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("trailing postcheck hata: %s", exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("binance_trailing_guard_loop hata: %s", exc)
             try:
@@ -6415,6 +6555,43 @@ async def binance_trailing_list(request: Request):
     }
 
 
+@app.get("/api/binance/trailing/exits")
+async def binance_trailing_exits(request: Request, limit: int = 100):
+    """ÖLÇÜM: gerçek trailing çıkışları + özet (yakalama oranı, kayma, çıkış sonrası kaçan)."""
+    principal = _require_user(request)
+    user = await database.get_user_by_username(str(principal.get("username") or ""))
+    if not user:
+        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı")
+    limit = max(1, min(500, int(limit or 100)))
+    cols = (
+        "id, symbol, reason, entry_price, peak_price, trigger_price, decision_price, fill_price, qty, "
+        "giveback_pct, atr_pct, armed, extract(epoch from guard_started_at), extract(epoch from exited_at), "
+        "post_high_30m, post_low_30m"
+    )
+    names = [
+        "id", "symbol", "reason", "entry_price", "peak_price", "trigger_price", "decision_price", "fill_price",
+        "qty", "giveback_pct", "atr_pct", "armed", "guard_started_at", "exited_at", "post_high_30m", "post_low_30m",
+    ]
+
+    def op(conn):
+        return conn.execute(
+            f"select {cols} from trailing_guard_exits where user_id=%s order by exited_at desc limit %s",
+            (int(user["id"]), limit),
+        ).fetchall()
+
+    try:
+        rows = await database._run_db(op)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("trailing exits okunamadi: %s", exc)
+        rows = []
+    items = [dict(zip(names, r)) for r in rows or []]
+    return {
+        "ok": True,
+        "summary": trailing_guard.summarize_exits(items),
+        "exits": [trailing_guard.exit_metrics(i) for i in items],
+    }
+
+
 @app.post("/api/binance/trailing/enable")
 async def binance_trailing_enable(payload: dict, request: Request):
     """Kârda olan pozisyon için trailing korumasını başlat (GERÇEK EMİR riski)."""
@@ -6488,11 +6665,14 @@ async def binance_trailing_enable(payload: dict, request: Request):
     # 2026-11-30 (kullanıcı kararı): geri çekilme ORANI elle verilmezse ATR'den
     # türetilir (1,2 × ATR(15m), [%2..%25]). Elle verilirse ona saygı duyulur.
     manual_giveback = payload.get("giveback_pct")
+    # ATR her durumda okunur: silahlanma eşiği ve kademeli sıkılaşma da kullanır.
+    try:
+        _atr = await _trailing_atr_pct(symbol_u)
+    except Exception:
+        _atr = None
+    state.atr_pct = float(_atr or 0)
+    state.atr_updated_at = time.time()
     if manual_giveback in (None, "", 0, 0.0):
-        try:
-            _atr = await _trailing_atr_pct(symbol_u)
-        except Exception:
-            _atr = None
         state.giveback_pct = trailing_guard.auto_giveback_pct(_atr)
         state.giveback_source = "atr" if _atr else "default"
         logger.info(

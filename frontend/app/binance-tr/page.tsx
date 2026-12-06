@@ -564,7 +564,9 @@ function BinanceTrPageInner() {
 ` +
           `• Borsaya HEMEN bir ZARAR-KES emri konur: girişin %2,5 altı (₺${(entry * 0.975).toFixed(4)})
 ` +
-          `• Kâr %1'i geçince izleme başlar; zarar-kes emri kâr arttıkça yukarı taşınır
+          `• Kâr %1'i (oynak coinde 0,5×ATR'yi) geçince izleme başlar; tetik komisyon tabanının (+%0,35) altına inmez
+` +
+          `• Zarar-kes emri kâr arttıkça yukarı taşınır; büyük kârda eşik kademeli sıkılaşır
 ` +
           `• Geri çekilme eşiği ATR'ye göre OTOMATİK seçilir (sakin sembolde ~%2, oynakta ~%6)
 ` +
