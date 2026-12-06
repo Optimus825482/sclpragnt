@@ -1162,12 +1162,27 @@ function UserPositionsTab({ day, includeArchived: initialArchived = false }:
     try {
       const dayParam = day ? (day === "all" ? "&day=all" : `&day=${encodeURIComponent(day)}`) : "";
       const archiveParam = includeArchived ? "&include_archived=true" : "";
-      const [posRes, apRes] = await Promise.all([
+      const [posRes, apRes, openRes] = await Promise.all([
         apiRequest(`${API_BASE}/api/positions`, { cache: "no-store" }),
         apiRequest(`${API_BASE}/api/auto-paper/trades?status=closed&limit=100${dayParam}${archiveParam}`, { cache: "no-store" }),
+        // Açık işlemlerin giriş kaynağı (rozet) — /api/positions kaynak taşımaz.
+        apiRequest(`${API_BASE}/api/auto-paper/trades?status=open&limit=100`, { cache: "no-store" }),
       ]);
-      const [pos, ap] = await Promise.all([posRes.json(), apRes.json()]);
-      if (posRes.ok) setPositions((pos.positions || []).filter((p: any) => String(p.strategy || "").toUpperCase() === "AUTO_PAPER"));
+      const [pos, ap, openAp] = await Promise.all([posRes.json(), apRes.json(), openRes.json().catch(() => ({}))]);
+      if (posRes.ok) {
+        // Sembol başına tek açık otonom işlem kuralı → sembolle eşleştir.
+        const srcBySymbol: Record<string, { entry_source?: string | null; entry_stage?: string | null }> = {};
+        if (openRes.ok) {
+          for (const t of (openAp.trades || [])) {
+            srcBySymbol[String(t.symbol || "").toUpperCase()] = { entry_source: t.entry_source, entry_stage: t.entry_stage };
+          }
+        }
+        setPositions(
+          (pos.positions || [])
+            .filter((p: any) => String(p.strategy || "").toUpperCase() === "AUTO_PAPER")
+            .map((p: any) => ({ ...p, ...(srcBySymbol[String(p.symbol || "").toUpperCase()] || {}) })),
+        );
+      }
       if (apRes.ok) {
         setTrades(ap.trades || []);
         if (ap.reset_at) setResetAt(ap.reset_at);
@@ -1214,7 +1229,12 @@ function UserPositionsTab({ day, includeArchived: initialArchived = false }:
                 {positions.map((p: any) => (
                   <tr key={p.symbol}>
                     <td><SymbolLink symbol={p.symbol} className="font-mono font-bold text-white hover:text-neon-green" /></td>
-                    <td className="font-mono text-xs text-bunker-muted">{strategyLabel(p.strategy)}</td>
+                    <td className="font-mono text-xs text-bunker-muted">
+                      <span className="inline-flex items-center gap-1.5 flex-wrap">
+                        {strategyLabel(p.strategy)}
+                        <EntrySourceBadge source={p.entry_source} stage={p.entry_stage} />
+                      </span>
+                    </td>
                     <td className="text-right tabular-nums font-mono text-xs text-white">₺{num(p.entry)}</td>
                     <td className="text-right tabular-nums font-mono text-xs text-white">₺{num(p.current)}</td>
                     <td className={`text-right tabular-nums font-mono text-xs font-bold ${pnlTone(p.pnl_try)}`}>{money(p.pnl_try)}</td>
