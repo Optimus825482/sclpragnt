@@ -24,6 +24,7 @@ const CombinedRisingTab = lazy(() => import("./CombinedRisingTab"));
 const A5MultiFactorPaperTab = lazy(() => import("./A5MultiFactorPaperTab"));
 const M5SqueezePaperTab = lazy(() => import("./M5SqueezePaperTab"));
 const MetaLabelStatusTab = lazy(() => import("./MetaLabelStatusTab"));
+const EntryShadowTab = lazy(() => import("./EntryShadowTab"));
 const CalibrationImpactTab = lazy(() => import("./CalibrationImpactTab"));
 
 // NOT (denetim #48): `num` / `pct` / `fmtDt` artık `lib/format.ts`'ten geliyor.
@@ -1664,7 +1665,7 @@ function SelfLearningTab() {
 function AdminReportsPage() {
   const { role } = useAuth();
   const isAdmin = role === "admin";
-  const [tab, setTab] = useState<"overview" | "radar" | "positions" | "symbols" | "mtf" | "daily_first" | "daily_rising" | "a5_multi_factor" | "m5_squeeze_paper" | "meta_label" | "calibration_impact" | "advanced">("overview");
+  const [tab, setTab] = useState<"overview" | "radar" | "positions" | "symbols" | "mtf" | "daily_first" | "daily_rising" | "a5_multi_factor" | "m5_squeeze_paper" | "meta_label" | "entry_shadow" | "calibration_impact" | "advanced">("overview");
   const [advancedSubTab, setAdvancedSubTab] = useState("velocity");
   // VARSAYILAN: "bu deploy" görünümü. `day=all` + arşiv kapalı = yalnız rapor
   // başlangıcı (2026-10-07 11:30) SONRASI veri. `selectedDay` bir güne
@@ -1695,6 +1696,7 @@ function AdminReportsPage() {
     { id: "daily_first", label: "🔔 Günün ilk bildirimi", icon: "🔔" },
     { id: "daily_rising", label: "🌅 Kombine Yükseliş", icon: "🌅" },
     ...(isAdmin ? [{ id: "meta_label", label: "🧪 Sinyal Filtre Modeli", icon: "🧪" }] : []),
+    ...(isAdmin ? [{ id: "entry_shadow", label: "🛡 Giriş Filtresi (Gölge)", icon: "🛡" }] : []),
     ...(isAdmin ? [{ id: "calibration_impact", label: "📐 Kalibrasyon Etkisi", icon: "📐" }] : []),
     ...(isAdmin ? [{ id: "advanced", label: "⚙️ Gelişmiş Teşhis", icon: "⚙️" }] : []),
   ];
@@ -1838,6 +1840,7 @@ function AdminReportsPage() {
         {tab === "a5_multi_factor" && isAdmin && <A5MultiFactorPaperTab day={selectedDay} includeArchived={includeArchived} />}
         {tab === "m5_squeeze_paper" && isAdmin && <M5SqueezePaperTab day={selectedDay} includeArchived={includeArchived} />}
         {tab === "meta_label" && isAdmin && <MetaLabelStatusTab />}
+        {tab === "entry_shadow" && isAdmin && <EntryShadowTab />}
         {tab === "calibration_impact" && isAdmin && <CalibrationImpactTab />}
       </Suspense>
       {tab === "advanced" && isAdmin && (

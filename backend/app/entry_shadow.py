@@ -258,50 +258,78 @@ async def set_decision(symbol: str, signal_price: float, decision: str | None) -
 
 
 async def summary(days: float = 14.0) -> dict:
-    """Gölge kovaları: hacim geçti/kaldı × teyit geçti/kaldı; gerçek işlem PnL'i ile.
+    """Gölge kovaları: hacim bandı (düşük/bant içi/yüksek/bilinmiyor) × 1 dk teyit;
+    15 dk fiyat yolu, "anında ölen" oranı ve eşleşen gerçek işlem PnL'i + son kayıtlar.
 
-    Gerçek işlem, aynı sembolde sinyalden sonraki 5 dk içinde açılan otonom
-    paper işlemle eşlenir.
+    Gerçek işlem, aynı sembolde sinyalden sonraki 5 dk içinde açılan kapanmış
+    otonom paper işlemle eşlenir.
     """
     from app import database
 
     since = time.time() - float(days) * 86400.0
+    lo, hi = volume_ratio_min(), volume_ratio_max()
+    band_sql = (
+        "CASE WHEN s.volume_ratio IS NULL THEN 'unknown' "
+        "WHEN s.volume_ratio < ? THEN 'low' "
+        "WHEN ? > 0 AND s.volume_ratio > ? THEN 'high' ELSE 'in' END"
+    )
+    trade_join = """
+            LEFT JOIN LATERAL (
+                SELECT id, pnl, pnl_pct, exit_reason FROM auto_paper_trades a
+                WHERE a.symbol = s.symbol AND a.entry_time >= s.signal_ts - 5
+                  AND a.entry_time <= s.signal_ts + 300 AND a.status = 'closed'
+                ORDER BY a.entry_time LIMIT 1
+            ) t ON TRUE"""
 
     def op(conn):
         _ensure_schema(conn)
-        rows = conn.execute(
-            """
-            SELECT s.volume_pass, s.confirm_pass,
+        buckets = conn.execute(
+            f"""
+            SELECT {band_sql} AS band, s.confirm_pass AS confirm_pass,
                    COUNT(*) AS n,
                    COUNT(s.completed_at) AS n_done,
                    AVG(s.ret_end_pct) AS avg_ret_end_pct,
                    AVG(s.confirmed_ret_end_pct) AS avg_confirmed_ret_end_pct,
+                   AVG(s.mfe_pct) AS avg_mfe_pct,
+                   AVG(s.mae_pct) AS avg_mae_pct,
                    AVG(CASE WHEN s.mfe_pct < 0.15 THEN 1.0 ELSE 0.0 END)
-                       FILTER (WHERE s.completed_at IS NOT NULL) AS dead_rate,
+                       FILTER (WHERE s.completed_at IS NOT NULL)::float AS dead_rate,
                    COUNT(t.id) AS n_trades,
+                   AVG(CASE WHEN t.pnl > 0 THEN 1.0 ELSE 0.0 END) FILTER (WHERE t.id IS NOT NULL)::float AS trade_win_rate,
                    SUM(t.pnl) AS trade_pnl_try,
                    AVG(t.pnl_pct) AS trade_avg_pnl_pct
-            FROM entry_shadow_signals s
-            LEFT JOIN LATERAL (
-                SELECT id, pnl, pnl_pct FROM auto_paper_trades a
-                WHERE a.symbol = s.symbol AND a.entry_time >= s.signal_ts - 5
-                  AND a.entry_time <= s.signal_ts + 300 AND a.status = 'closed'
-                ORDER BY a.entry_time LIMIT 1
-            ) t ON TRUE
+            FROM entry_shadow_signals s {trade_join}
             WHERE s.signal_ts >= ?
-            GROUP BY s.volume_pass, s.confirm_pass
-            ORDER BY s.volume_pass NULLS LAST, s.confirm_pass NULLS LAST
+            GROUP BY 1, 2
+            ORDER BY 1, 2 NULLS LAST
             """,
-            (since,),
+            (lo, hi, hi, since),
         ).fetchall()
-        return [dict(r) for r in rows]
+        recent = conn.execute(
+            f"""
+            SELECT s.id AS id, s.symbol AS symbol, s.source AS source, s.signal_ts AS signal_ts,
+                   s.score AS score, s.volume_ratio AS volume_ratio, {band_sql} AS band,
+                   s.confirm_pass AS confirm_pass, s.decision AS decision, s.blocked AS blocked,
+                   s.mfe_pct AS mfe_pct, s.mae_pct AS mae_pct, s.ret_end_pct AS ret_end_pct,
+                   s.confirmed_ret_end_pct AS confirmed_ret_end_pct,
+                   t.pnl AS trade_pnl_try, t.pnl_pct AS trade_pnl_pct, t.exit_reason AS exit_reason
+            FROM entry_shadow_signals s {trade_join}
+            WHERE s.signal_ts >= ?
+            ORDER BY s.signal_ts DESC
+            LIMIT 60
+            """,
+            (lo, hi, hi, since),
+        ).fetchall()
+        return [dict(r) for r in buckets], [dict(r) for r in recent]
 
-    buckets = await database._run_db(op)
+    buckets, recent = await database._run_db(op)
     return {
         "paper_only": True,
+        "enabled": enabled(),
         "days": days,
         "volume_mode": volume_filter_mode(),
-        "volume_ratio_min": volume_ratio_min(),
-        "volume_ratio_max": volume_ratio_max(),
+        "volume_ratio_min": lo,
+        "volume_ratio_max": hi,
         "buckets": buckets,
+        "recent": recent,
     }
