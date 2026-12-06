@@ -27,7 +27,7 @@ from contextvars import ContextVar
 from fastapi import APIRouter, HTTPException, Request
 
 from app.config import config
-from app import database, derivatives_service, ma_buy_profiles, notification_plan, paper_ledger, security
+from app import database, derivatives_service, entry_shadow, ma_buy_profiles, notification_plan, paper_ledger, security
 from app.api_common import log_user_action, _background_tasks, _start_background, _fresh_public_price
 
 # R3-06: likidite + korelasyon küme kapıları (velocity-auto ile aynı kaynak)
@@ -1857,10 +1857,42 @@ async def _try_open_impl(notification: dict) -> dict | None:
                 "position_limit",
                 "sizing",
             ]
+        # 7b) Giriş gölge kaydı + hacim filtresi (2026-12-06, zarar analizi).
+        # Varsayılan `shadow`: yalnız kaydeder; `ENTRY_VOLUME_FILTER_MODE=enforce`
+        # iken hacim oranı < ENTRY_VOLUME_RATIO_MIN (0,85) ise açmaz.
+        volume_ratio_val = None
+        try:
+            volume_ratio_val = analyzer._entry_volume_ratio(symbol, None)
+        except Exception:
+            logger.debug("auto_paper %s: hacim oranı okunamadı", symbol, exc_info=True)
+        vol_block = entry_shadow.should_block_volume(volume_ratio_val)
+        await entry_shadow.record(
+            symbol,
+            current_price,
+            source=notification.get("source"),
+            score=notification.get("score"),
+            volume_ratio=volume_ratio_val,
+            blocked=vol_block,
+        )
+        if vol_block:
+            return _blocked(
+                symbol,
+                "entry_volume_ratio",
+                volume_ratio=volume_ratio_val,
+                min_ratio=entry_shadow.volume_ratio_min(),
+                price=current_price,
+            )
+
         # 8) Yeni pozisyon aç (atomik; DB tarafında çift-açılış kontrolü de var).
         # R4: giriş modu (maker live/shadow/off) `_dispatch_entry` içinde; live'da
         # sanal post-only emir bekler ve `pending_maker` döner (görev sonra açar).
-        return await _dispatch_entry(symbol, notification, current_price, settings, order_value, balance)
+        result = await _dispatch_entry(symbol, notification, current_price, settings, order_value, balance)
+        if isinstance(result, dict):
+            decision = result.get("status")
+            if decision == "blocked":
+                decision = f"blocked:{result.get('reason')}"
+            await entry_shadow.set_decision(symbol, current_price, decision)
+        return result
     except Exception as exc:
         logger.exception("auto_paper try_open: %s", exc)
         return _blocked(
@@ -4921,6 +4953,14 @@ async def list_trades_endpoint(
         "reset_at": reset_at,
         "include_archived": include_archived,
     }
+
+
+@router.get("/api/auto-paper/entry-shadow/summary")
+async def get_entry_shadow_summary(days: float = 14.0):
+    """Giriş gölge kaydı özeti (2026-12-06): hacim filtresi × 1 dk teyit kovaları,
+    15 dk fiyat yolu getirisi, "anında ölen" oranı ve eşleşen gerçek işlem PnL'i."""
+    days = max(0.5, min(float(days), 90.0))
+    return await entry_shadow.summary(days)
 
 
 @router.get("/api/auto-paper/stats")

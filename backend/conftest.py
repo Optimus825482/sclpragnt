@@ -35,6 +35,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+# Giriş gölge kaydı testlerde arka plan izleyicisi (15 dk uyku) başlatmasın;
+# kendi testi ortamı açıkça ayarlar.
+os.environ.setdefault("ENTRY_SHADOW_ENABLED", "0")
+
 
 @pytest.fixture(autouse=True)
 def _isolate_environment():
