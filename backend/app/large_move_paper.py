@@ -1014,7 +1014,16 @@ async def run(market):
     retry_until: dict[str, float] = {}
 
     def accept(symbol, stamp, price, traded, *, from_radar=False):
-        alert = trackers[symbol].observe(stamp, price, traded)
+        tracker = trackers[symbol]
+        alert = tracker.observe(stamp, price, traded)
+        # 2026-12-06: yeni tohum (hareket bölümü) Büyük Hareket konsensüsüne bildirilir.
+        if tracker.seed is not None and abs(time.time() - stamp / 1000) <= RADAR_SIGNAL_AGE + 60:
+            try:
+                from app import large_move_confluence as _lmc
+
+                _lmc.note_seed(symbol, tracker.seed, tracker.base)
+            except Exception:
+                logger.debug("large_move_confluence seed kaydı başarısız", exc_info=True)
         max_age = RADAR_SIGNAL_AGE if from_radar else MAX_SIGNAL_AGE
         if alert and abs(time.time() - alert.stamp / 1000) <= max_age:
             try:

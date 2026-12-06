@@ -87,20 +87,25 @@ const SOURCE_BADGE_META: Record<string, { label: string; cls: string }> = {
   rising: { label: "YÜKSELİŞ", cls: "border-amber-400/50 bg-amber-400/15 text-amber-300" },
   // 2026-12-06: Vadeli Ateşleme radarının KIVILCIM/ATEŞLEME otonom paper girişleri.
   futures_ignition: { label: "VADELİ ATEŞLEME", cls: "border-orange-400/50 bg-orange-500/15 text-orange-300" },
+  // 2026-12-06: Nabız + Büyük Hareket tohumu + Kıvılcım/Ateşleme konsensüs girişi.
+  large_move_confluence: { label: "BH KONSENSÜS", cls: "border-fuchsia-400/50 bg-fuchsia-500/15 text-fuchsia-300" },
 };
 // Otonom paper girişinde Vadeli Ateşleme aşaması (backend `entry_stage`) → UI etiketi.
 const IGNITION_STAGE_LABEL: Record<string, string> = { IGNITION: "ATEŞLEME", BUILDING: "KIVILCIM" };
 
 function EntrySourceBadge({ source, stage }: { source?: string | null; stage?: string | null }) {
-  if (!source || source !== "futures_ignition") return null;
+  if (!source || (source !== "futures_ignition" && source !== "large_move_confluence")) return null;
   const meta = SOURCE_BADGE_META[source];
   const stageLabel = stage ? IGNITION_STAGE_LABEL[String(stage).toUpperCase()] || stage : null;
+  const confluence = source === "large_move_confluence";
   return (
     <span
       className={`inline-flex items-center rounded border px-1.5 py-0.2 font-mono text-[10px] font-bold ${meta.cls}`}
-      title="Vadeli Ateşleme (5dk Vadeli & Global Alım Radarı) otonom paper girişi"
+      title={confluence
+        ? "Büyük Hareket konsensüsü: Canlı Nabız + Büyük Hareket tohumu + Vadeli Ateşleme otonom paper girişi"
+        : "Vadeli Ateşleme (5dk Vadeli & Global Alım Radarı) otonom paper girişi"}
     >
-      🔥 {meta.label}{stageLabel ? ` · ${stageLabel}` : ""}
+      {confluence ? "🎯" : "🔥"} {meta.label}{stageLabel ? ` · ${stageLabel}` : ""}
     </span>
   );
 }
@@ -114,6 +119,7 @@ const SOURCE_BADGE_COMPACT: Record<string, string> = {
   early: "ERKEN",
   rising: "YÜKS.",
   futures_ignition: "V.ATEŞ",
+  large_move_confluence: "BH.KONS",
 };
 
 function SourceBadges({ sources, compact = false }: { sources?: string[] | null; compact?: boolean }) {

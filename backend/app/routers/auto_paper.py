@@ -93,9 +93,9 @@ _RULE_SIGNAL_SOURCES = frozenset({"ma_buy", "n7", "kdj_dip", "supertrend", "ema_
 #: SUPER_SCAN_ONLY açıkken otonom giriş açabilen kaynaklar (izin listesi).
 #: 2026-12-06 (kullanıcı): Vadeli Ateşleme radarının KIVILCIM/ATEŞLEME
 #: geçişleri de paper açar (app/futures_ignition.py); tüm risk kapıları aynen.
-_SUPER_SCAN_ONLY_ALLOWED_SOURCES = frozenset({"super_scan", "futures_ignition"})
+_SUPER_SCAN_ONLY_ALLOWED_SOURCES = frozenset({"super_scan", "futures_ignition", "large_move_confluence"})
 #: Kendi skor/aşama kapılarını taşıyan, radar `allowed_modes` kapısından muaf kaynaklar.
-_MODE_GATE_EXEMPT_SOURCES = frozenset({"super_scan", "futures_ignition"})
+_MODE_GATE_EXEMPT_SOURCES = frozenset({"super_scan", "futures_ignition", "large_move_confluence"})
 #: Kural sinyali kaynağının kendi otonom paper anahtarı (2026-10-28: N7 eklendi, 2026-10-31: KDJ ve SuperTrend eklendi).
 _RULE_SIGNAL_SWITCHES = {
     "ma_buy": "MA_BUY_AUTO_PAPER_ENABLED",
@@ -1795,7 +1795,7 @@ async def _try_open_impl(notification: dict) -> dict | None:
     try:
         # 1) Ayar + kimlik + skor/mod kapıları
         # Teşhis/kanıt kaydı (trade.diagnostics: source + scan_evidence + aşama).
-        if notification.get("source") in ("super_scan", "futures_ignition"):
+        if notification.get("source") in ("super_scan", "futures_ignition", "large_move_confluence"):
             notification = {**notification, "_paper_diagnostics": {"schema_version": 1}}
         settings, block, symbol, rule_signal = await _entry_context(notification)
         if block is not None:
@@ -4890,6 +4890,9 @@ def _entry_source_of(notification_key) -> tuple[str | None, str | None]:
     if key.startswith("fi:"):
         parts = key.split(":")
         return "futures_ignition", (parts[2] if len(parts) > 2 and parts[2] else None)
+    if key.startswith("lmc:"):
+        parts = key.split(":")
+        return "large_move_confluence", (parts[2] if len(parts) > 2 and parts[2] else None)
     if key.startswith("super:"):
         return "super_scan", None
     return None, None

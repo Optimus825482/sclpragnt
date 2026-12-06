@@ -415,6 +415,7 @@ async def _run_scan(extra_symbols: list[str] | None = None) -> dict:
             "blocked": dict(_AUTO_PAPER_STATS["blocked"]),
             "last": _AUTO_PAPER_STATS["last"],
         },
+        "large_move_confluence": _confluence_snapshot(),
         "background_active": _BACKGROUND_RUNNING,
         "scan_interval_sec": int(BACKGROUND_INTERVAL_SEC),
         "scanned_at": time.time(),
@@ -440,6 +441,15 @@ async def _run_scan(extra_symbols: list[str] | None = None) -> dict:
     # Yeni Kıvılcım/Ateşleme geçişleri → otonom paper (arka planda; tarama yanıtını bekletmez).
     _schedule_auto_paper([*ignitions, *building, *watch])
     return payload
+
+
+def _confluence_snapshot() -> dict | None:
+    try:
+        from app import large_move_confluence as _lmc
+
+        return _lmc.snapshot()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _is_try_market(symbol: str) -> bool:
@@ -566,12 +576,23 @@ async def _dispatch_auto_paper(rows: list[dict]) -> dict:
     """Yeni Kıvılcım/Ateşleme geçişleri için otonom paper girişi dener. Hata fırlatmaz."""
     out = {"attempted": 0, "opened": 0, "skipped": {}}
     transitions = _detect_new_transitions(rows)
+    # 2026-12-06: Büyük Hareket konsensüsü (Nabız + BH tohumu + Kıvılcım/Ateşleme)
+    # tek başına geçişten önce denenir; açtığı sembol aşağıda tekrar denenmez.
+    confluence_opened: set[str] = set()
+    try:
+        from app import large_move_confluence as _lmc
+
+        confluence_opened = await _lmc.dispatch(rows, _build_auto_paper_envelope)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("large_move_confluence dispatch hatası: %s", exc)
+    now = time.time()
+    for sym in confluence_opened:
+        _LAST_AUTO_OPEN_AT[sym] = now
     if not auto_paper_enabled() or not transitions:
         return out
     from app.routers import auto_paper
 
     cooldown = _auto_paper_cooldown_sec()
-    now = time.time()
     for row in transitions:
         sym = str(row.get("symbol") or "").replace("_", "").upper()
         last_open = _LAST_AUTO_OPEN_AT.get(sym)
@@ -768,10 +789,16 @@ async def run_background_loop() -> None:
         try:
             extra: list[str] = []
             try:
+                from app import large_move_confluence as _lmc
                 from app.routers import monitoring as _mon
 
+                pulse_rows = _mon._monitoring_state.get("pulse") or []
+                # Canlı Nabız sembolleri konsensüs için kaydedilir; Büyük Hareket
+                # tohumları da taramaya eklenir (Ateşleme aşaması ölçülsün).
+                _lmc.note_pulse(r.get("symbol") for r in pulse_rows if isinstance(r, dict))
+                extra.extend(_lmc.seed_symbols())
                 for bucket in (
-                    _mon._monitoring_state.get("pulse") or [],
+                    pulse_rows,
                     _mon._monitoring_state.get("warm") or [],
                     _mon._monitoring_state.get("last_candidates") or [],
                 ):
