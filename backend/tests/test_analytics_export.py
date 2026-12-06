@@ -92,3 +92,16 @@ def test_middleware_bypasses_session_for_prefix():
         r = c.get("/api/analytics-export/table", params={"table": "users"},
                   headers={"X-Export-Token": TOKEN})
     assert r.status_code == 422  # oturum 401 değil, router'ın izin listesi cevabı
+
+
+def test_post_form_token(monkeypatch):
+    monkeypatch.setenv("ANALYTICS_EXPORT_TOKEN", TOKEN)
+    conn = _Conn()
+    with patch.object(ax.database, "_run_db", _run(conn)):
+        bad = client.post("/api/analytics-export/table", data={"token": "x" * 40, "table": "llm_forecasts"})
+        ok = client.post("/api/analytics-export/table",
+                         data={"token": TOKEN, "table": "llm_forecasts", "format": "csv"})
+    assert bad.status_code == 401
+    assert ok.status_code == 200
+    assert "content-disposition" not in ok.headers
+    assert ok.headers["content-type"].startswith("text/plain")

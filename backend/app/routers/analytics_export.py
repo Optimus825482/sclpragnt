@@ -21,6 +21,7 @@ import io
 import json
 import os
 import time
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
@@ -76,12 +77,14 @@ def _configured_token() -> str:
     return (os.getenv("ANALYTICS_EXPORT_TOKEN") or "").strip()
 
 
-def _authorize(request: Request) -> None:
+def _authorize(request: Request, given: str | None = None) -> None:
     expected = _configured_token()
     if len(expected) < _MIN_TOKEN_LEN:
         # Kapalıyken varlığını da belli etme.
         raise HTTPException(status_code=404, detail="Not Found")
-    given = (request.headers.get("x-export-token") or "").strip()
+    if given is None:
+        given = request.headers.get("x-export-token") or ""
+    given = str(given).strip()
     if not given or not hmac.compare_digest(given.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="Geçersiz dışa aktarım anahtarı")
 
@@ -108,9 +111,43 @@ def _pick_time_column(table: str, types: dict[str, str]) -> str | None:
     return None
 
 
+async def _form(request: Request) -> dict[str, str]:
+    """Form gövdesi (urlencoded). Betik ağ erişimi olmayan tarayıcılar yalnız
+    form POST ile gezinebildiği için anahtar URL'ye değil gövdeye konur."""
+    raw = (await request.body())[:8192].decode("utf-8", "replace")
+    return {k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+
+
+@router.post("/api/analytics-export/tables")
+async def analytics_export_tables_post(request: Request):
+    form = await _form(request)
+    _authorize(request, form.get("token", ""))
+    return await _tables_payload()
+
+
+@router.post("/api/analytics-export/table")
+async def analytics_export_table_post(request: Request):
+    form = await _form(request)
+    _authorize(request, form.get("token", ""))
+    days = form.get("days") or None
+    resp = await _table_response(
+        str(form.get("table") or ""), float(days) if days else None,
+        int(form.get("limit") or _DEFAULT_LIMIT), str(form.get("format") or "json"))
+    # Tarayıcıda indirme yerine sayfada göster.
+    if "content-disposition" in resp.headers:
+        del resp.headers["content-disposition"]
+    if resp.media_type and resp.media_type.startswith("text/csv"):
+        resp.headers["content-type"] = "text/plain; charset=utf-8"
+    return resp
+
+
 @router.get("/api/analytics-export/tables")
 async def analytics_export_tables(request: Request):
     _authorize(request)
+    return await _tables_payload()
+
+
+async def _tables_payload():
 
     def op(conn):
         out = []
@@ -132,6 +169,10 @@ async def analytics_export_tables(request: Request):
 async def analytics_export_table(request: Request, table: str = "", days: float | None = None,
                                  limit: int = _DEFAULT_LIMIT, format: str = "csv"):
     _authorize(request)
+    return await _table_response(table, days, limit, format)
+
+
+async def _table_response(table: str, days: float | None, limit: int, format: str) -> Response:
     name = str(table or "").strip()
     if name not in EXPORT_TABLES:
         raise HTTPException(status_code=422, detail="Tablo izin listesinde değil")
