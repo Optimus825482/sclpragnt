@@ -25,7 +25,11 @@ def test_volume_pass_and_modes(monkeypatch):
     assert entry_shadow.should_block_volume(1.2) is False
     assert entry_shadow.should_block_volume(9.0) is True
     monkeypatch.setenv("ENTRY_VOLUME_FILTER_MODE", "garbage")
-    assert entry_shadow.volume_filter_mode() == "shadow"
+    assert entry_shadow.volume_filter_mode() == "enforce"
+    monkeypatch.delenv("ENTRY_VOLUME_FILTER_MODE")
+    assert entry_shadow.volume_filter_mode() == "enforce"
+    monkeypatch.delenv("ENTRY_CONFIRM_MODE", raising=False)
+    assert entry_shadow.confirm_mode() == "enforce"
 
 
 def test_summarize_path():
@@ -72,6 +76,7 @@ def test_record_starts_tracker(monkeypatch):
 
     monkeypatch.setattr(entry_shadow, "_insert", fake_insert)
     monkeypatch.setattr(entry_shadow, "_track", fake_track)
+    monkeypatch.setenv("ENTRY_VOLUME_FILTER_MODE", "shadow")
     monkeypatch.setenv("ENTRY_VOLUME_RATIO_MIN", "0.85")
 
     async def go():
@@ -81,3 +86,9 @@ def test_record_starts_tracker(monkeypatch):
     asyncio.run(go())
     assert rows[0]["volume_pass"] is False and rows[0]["volume_mode"] == "shadow"
     assert tracked == [(7, "XTRY", 2.0)]
+
+
+def test_decision_label():
+    assert entry_shadow.decision_label({"status": "blocked", "reason": "x"}) == "blocked:x"
+    assert entry_shadow.decision_label({"status": "opened"}) == "opened"
+    assert entry_shadow.decision_label(None) is None

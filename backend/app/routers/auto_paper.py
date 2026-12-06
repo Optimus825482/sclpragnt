@@ -1696,6 +1696,69 @@ async def _maker_shadow_task(trade_id, symbol: str, decision_price: float, bid: 
         _MAKER_SHADOW_TASKS.discard(asyncio.current_task())
 
 
+# 1 dk teyit bekleyen girişler (2026-12-06): sembol → {started_at, signal_price, key, task}.
+_PENDING_CONFIRM: dict[str, dict] = {}
+
+
+def _confirm_pending_gate(symbol: str, notification: dict) -> dict | None:
+    """Teyit bekleyen giriş sembolü meşgul sayar (teyitli ikinci geçiş hariç)."""
+    if notification.get("_entry_confirmed"):
+        return None
+    pending = _PENDING_CONFIRM.get(symbol)
+    if pending is not None:
+        return _blocked(symbol, "confirm_pending", started_at=pending.get("started_at"))
+    return None
+
+
+def _schedule_entry_confirm(symbol: str, notification: dict, signal_price: float) -> dict:
+    entry = {"started_at": time.time(), "signal_price": signal_price}
+    _PENDING_CONFIRM[symbol] = entry
+    try:
+        entry["task"] = asyncio.create_task(_confirm_entry_task(symbol, dict(notification), signal_price))
+    except Exception:
+        _PENDING_CONFIRM.pop(symbol, None)
+        raise
+    wait = entry_shadow.confirm_wait_sec()
+    logger.info("auto_paper %s: 1 dk teyit BEKLİYOR sinyal=%.8f (%.0fs)", symbol, signal_price, wait)
+    return {"status": "pending_confirm", "reason": "confirm_pending", "symbol": symbol,
+            "signal_price": signal_price, "wait_sec": wait}
+
+
+async def _confirm_entry_task(symbol: str, notification: dict, signal_price: float) -> dict | None:
+    """Sinyalden `confirm_wait_sec` sonra taze fiyat > sinyal fiyatı ise aynı bildirimi
+    teyitli olarak yeniden dener (tüm kapılar taze fiyatla yeniden çalışır)."""
+    result = None
+    try:
+        await asyncio.sleep(entry_shadow.confirm_wait_sec())
+        last = await _maker_fresh_last_price(symbol)
+        if last is None or last <= signal_price:
+            result = _blocked(
+                symbol,
+                "entry_unconfirmed",
+                price=last or signal_price,
+                signal_price=signal_price,
+                detail="no_fresh_price" if last is None else "below_signal",
+            )
+            await entry_shadow.set_decision(symbol, signal_price, entry_shadow.decision_label(result))
+            return result
+        _PENDING_CONFIRM.pop(symbol, None)
+        result = await try_open_from_notification(
+            {**notification, "_entry_confirmed": True, "_confirm_signal_price": signal_price}
+        )
+        logger.info("auto_paper %s: 1 dk teyit GEÇTİ (%.8f > %.8f) → %s", symbol, last, signal_price,
+                    (result or {}).get("status"))
+        return result
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — paper görevi sessiz ölmesin
+        logger.exception("auto_paper %s teyit görevi hatası: %s", symbol, exc)
+        return None
+    finally:
+        cur = _PENDING_CONFIRM.get(symbol)
+        if cur is not None and cur.get("task") is asyncio.current_task():
+            _PENDING_CONFIRM.pop(symbol, None)
+
+
 def _maker_pending_gate(symbol: str, notification: dict) -> dict | None:
     """Bekleyen maker girişi sembolü (ve aynı notification_key'i) MEŞGUL sayar."""
     pending = _PENDING_MAKER.get(symbol)
@@ -1757,10 +1820,27 @@ async def _dispatch_entry(
     except Exception:
         _PENDING_MAKER.pop(symbol, None)
         raise
+    # Gölge kayıtta karar "pending_maker"da kalmasın: görev bitince nihai sonucu yaz
+    # (maker / taker_fallback → opened, dolmadı → blocked:maker_unfilled).
+    _sig = float(notification.get("_confirm_signal_price") or current_price)
+    entry["task"].add_done_callback(lambda t: _maker_decision_done(symbol, _sig, t))
     logger.info("auto_paper %s: maker girişi BEKLİYOR bid=%.8f (son %.8f) pencere=%.0fs geri dönüş=%s",
                 symbol, bid, current_price, wait_sec, fallback)
     return {"status": "pending_maker", "reason": "maker_pending", "symbol": symbol, "bid": bid,
             "wait_sec": wait_sec, "fallback": fallback}
+
+
+def _maker_decision_done(symbol: str, signal_price: float, task: asyncio.Task) -> None:
+    if task.cancelled() or task.exception() is not None:
+        return
+    res = task.result()
+    label = entry_shadow.decision_label(res)
+    if label == "opened":
+        label = "opened:maker_task"
+    try:
+        asyncio.get_running_loop().create_task(entry_shadow.set_decision(symbol, signal_price, label))
+    except RuntimeError:
+        pass
 
 
 def _cancel_maker_tasks() -> None:
@@ -1770,6 +1850,11 @@ def _cancel_maker_tasks() -> None:
         if task is not None and not task.done():
             task.cancel()
     _PENDING_MAKER.clear()
+    for p in list(_PENDING_CONFIRM.values()):
+        task = p.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+    _PENDING_CONFIRM.clear()
     for task in list(_MAKER_SHADOW_TASKS):
         if not task.done():
             task.cancel()
@@ -1805,6 +1890,9 @@ async def _try_open_impl(notification: dict) -> dict | None:
 
         # Bekleyen maker girişi (R4) sembolü meşgul sayar — dedup.
         block = _maker_pending_gate(symbol, notification)
+        if block is not None:
+            return block
+        block = _confirm_pending_gate(symbol, notification)
         if block is not None:
             return block
 
@@ -1857,42 +1945,47 @@ async def _try_open_impl(notification: dict) -> dict | None:
                 "position_limit",
                 "sizing",
             ]
-        # 7b) Giriş gölge kaydı + hacim filtresi (2026-12-06, zarar analizi).
-        # Varsayılan `shadow`: yalnız kaydeder; `ENTRY_VOLUME_FILTER_MODE=enforce`
-        # iken hacim oranı [ENTRY_VOLUME_RATIO_MIN 0,85, ENTRY_VOLUME_RATIO_MAX 2,5] dışındaysa açmaz.
-        volume_ratio_val = None
-        try:
-            volume_ratio_val = analyzer._entry_volume_ratio(symbol, None)
-        except Exception:
-            logger.debug("auto_paper %s: hacim oranı okunamadı", symbol, exc_info=True)
-        vol_block = entry_shadow.should_block_volume(volume_ratio_val)
-        await entry_shadow.record(
-            symbol,
-            current_price,
-            source=notification.get("source"),
-            score=notification.get("score"),
-            volume_ratio=volume_ratio_val,
-            blocked=vol_block,
-        )
-        if vol_block:
-            return _blocked(
+        # 7b) Giriş filtresi (2026-12-06, zarar analizi; Erkan: canlıya al).
+        # Hacim bandı [ENTRY_VOLUME_RATIO_MIN 0,85, ENTRY_VOLUME_RATIO_MAX 2,5]
+        # dışı açılmaz (ENTRY_VOLUME_FILTER_MODE=enforce, vars.). 1 dk teyit
+        # (ENTRY_CONFIRM_MODE=enforce, vars.): giriş 60 sn ertelenir, fiyat sinyal
+        # fiyatının üstündeyse `_confirm_entry_task` aynı bildirimi yeniden dener.
+        # Teyitli ikinci geçişte (`_entry_confirmed`) kayıt/hacim tekrarlanmaz.
+        signal_price = float(notification.get("_confirm_signal_price") or current_price)
+        if not notification.get("_entry_confirmed"):
+            volume_ratio_val = None
+            try:
+                volume_ratio_val = analyzer._entry_volume_ratio(symbol, None)
+            except Exception:
+                logger.debug("auto_paper %s: hacim oranı okunamadı", symbol, exc_info=True)
+            vol_block = entry_shadow.should_block_volume(volume_ratio_val)
+            await entry_shadow.record(
                 symbol,
-                "entry_volume_ratio",
+                current_price,
+                source=notification.get("source"),
+                score=notification.get("score"),
                 volume_ratio=volume_ratio_val,
-                min_ratio=entry_shadow.volume_ratio_min(),
-                max_ratio=entry_shadow.volume_ratio_max(),
-                price=current_price,
+                blocked=vol_block,
             )
+            if vol_block:
+                block = _blocked(
+                    symbol,
+                    "entry_volume_ratio",
+                    volume_ratio=volume_ratio_val,
+                    min_ratio=entry_shadow.volume_ratio_min(),
+                    max_ratio=entry_shadow.volume_ratio_max(),
+                    price=current_price,
+                )
+                await entry_shadow.set_decision(symbol, current_price, entry_shadow.decision_label(block))
+                return block
+            if entry_shadow.confirm_mode() == "enforce":
+                return _schedule_entry_confirm(symbol, notification, current_price)
 
         # 8) Yeni pozisyon aç (atomik; DB tarafında çift-açılış kontrolü de var).
         # R4: giriş modu (maker live/shadow/off) `_dispatch_entry` içinde; live'da
         # sanal post-only emir bekler ve `pending_maker` döner (görev sonra açar).
         result = await _dispatch_entry(symbol, notification, current_price, settings, order_value, balance)
-        if isinstance(result, dict):
-            decision = result.get("status")
-            if decision == "blocked":
-                decision = f"blocked:{result.get('reason')}"
-            await entry_shadow.set_decision(symbol, current_price, decision)
+        await entry_shadow.set_decision(symbol, signal_price, entry_shadow.decision_label(result))
         return result
     except Exception as exc:
         logger.exception("auto_paper try_open: %s", exc)

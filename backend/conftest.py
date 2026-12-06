@@ -38,6 +38,9 @@ import pytest
 # Giriş gölge kaydı testlerde arka plan izleyicisi (15 dk uyku) başlatmasın;
 # kendi testi ortamı açıkça ayarlar.
 os.environ.setdefault("ENTRY_SHADOW_ENABLED", "0")
+# Canlı varsayılan enforce; eski giriş testleri filtre öncesi davranışı doğrular.
+os.environ.setdefault("ENTRY_VOLUME_FILTER_MODE", "off")
+os.environ.setdefault("ENTRY_CONFIRM_MODE", "off")
 
 
 @pytest.fixture(autouse=True)

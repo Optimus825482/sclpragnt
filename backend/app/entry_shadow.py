@@ -7,13 +7,16 @@ Giriş hacim oranı < 0,85 olan girişler iki ayrı zaman diliminde de en kötü
 
 Bu modül her otonom giriş adayı için şunları kaydeder (``entry_shadow_signals``):
 
+Varsayılanlar (2026-12-06, Erkan kararı): hacim bandı ve 1 dk teyit ENFORCE;
+gölge kayıt izlemeye devam eder.
+
 1. **Hacim filtresi** — ``entry_volume_ratio`` ve [0,85, 2,5] bandında olup olmadığı
    (``ENTRY_VOLUME_RATIO_MIN`` / ``ENTRY_VOLUME_RATIO_MAX``; MAX=0 üst sınırı kapatır).
    ``ENTRY_VOLUME_FILTER_MODE``: ``shadow`` (vars., yalnız kayıt), ``enforce``
    (eşik altını açmaz), ``off``.
-2. **1 dk teyit (yalnız gölge)** — sinyalden ~60 sn sonraki fiyat sinyal
-   fiyatının üstündeyse ``confirm_pass``. Gerçek girişi ertelemez; teyitli
-   girişin sonucunu aynı satırdaki fiyat yolundan hesaplamaya yarar.
+2. **1 dk teyit** — sinyalden ~60 sn sonraki fiyat sinyal fiyatının üstündeyse
+   ``confirm_pass``. ``ENTRY_CONFIRM_MODE=enforce`` (vars.) iken giriş 60 sn
+   ertelenir ve yalnız teyitte açılır (`auto_paper._confirm_entry_task`).
 3. **Fiyat yolu** — sinyalden sonra 15 dk boyunca dakikada bir son fiyat
    (``path``), buradan MFE/MAE ve 15 dk getiri.
 
@@ -51,8 +54,20 @@ def enabled() -> bool:
 
 
 def volume_filter_mode() -> str:
-    m = os.getenv("ENTRY_VOLUME_FILTER_MODE", "shadow").strip().lower()
-    return m if m in {"off", "shadow", "enforce"} else "shadow"
+    # 2026-12-06 (Erkan): binlerce örnekle zarar açık → varsayılan ENFORCE.
+    m = os.getenv("ENTRY_VOLUME_FILTER_MODE", "enforce").strip().lower()
+    return m if m in {"off", "shadow", "enforce"} else "enforce"
+
+
+def confirm_mode() -> str:
+    """1 dk teyit: ``enforce`` (vars.) → sinyalden ~60 sn sonra fiyat sinyal
+    fiyatının üstündeyse girer, değilse girmez; ``shadow`` → hemen girer, yalnız ölçer."""
+    m = os.getenv("ENTRY_CONFIRM_MODE", "enforce").strip().lower()
+    return m if m in {"off", "shadow", "enforce"} else "enforce"
+
+
+def confirm_wait_sec() -> float:
+    return max(5.0, _f(os.getenv("ENTRY_CONFIRM_WAIT_SEC", "60"), 60.0))
 
 
 def volume_ratio_min() -> float:
@@ -235,6 +250,16 @@ async def record(
     task.add_done_callback(_trackers.discard)
 
 
+def decision_label(result) -> str | None:
+    """`try_open` sonucunu kısa karar etiketine çevirir."""
+    if not isinstance(result, dict):
+        return None
+    status = result.get("status")
+    if status == "blocked":
+        return f"blocked:{result.get('reason')}"
+    return str(status) if status else None
+
+
 async def set_decision(symbol: str, signal_price: float, decision: str | None) -> None:
     """Giriş sonucunu (opened / pending_maker / blocked:...) son satıra yazar."""
     if not enabled() or not decision:
@@ -328,6 +353,7 @@ async def summary(days: float = 14.0) -> dict:
         "enabled": enabled(),
         "days": days,
         "volume_mode": volume_filter_mode(),
+        "confirm_mode": confirm_mode(),
         "volume_ratio_min": lo,
         "volume_ratio_max": hi,
         "buckets": buckets,

@@ -1702,7 +1702,7 @@ function AdminReportsPage() {
     { id: "daily_first", label: "🔔 Günün ilk bildirimi", icon: "🔔" },
     { id: "daily_rising", label: "🌅 Kombine Yükseliş", icon: "🌅" },
     ...(isAdmin ? [{ id: "meta_label", label: "🧪 Sinyal Filtre Modeli", icon: "🧪" }] : []),
-    ...(isAdmin ? [{ id: "entry_shadow", label: "🛡 Giriş Filtresi (Gölge)", icon: "🛡" }] : []),
+    ...(isAdmin ? [{ id: "entry_shadow", label: "🛡 Giriş Filtresi", icon: "🛡" }] : []),
     ...(isAdmin ? [{ id: "calibration_impact", label: "📐 Kalibrasyon Etkisi", icon: "📐" }] : []),
     ...(isAdmin ? [{ id: "advanced", label: "⚙️ Gelişmiş Teşhis", icon: "⚙️" }] : []),
   ];

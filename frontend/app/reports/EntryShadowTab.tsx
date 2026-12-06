@@ -47,6 +47,7 @@ type Summary = {
   enabled: boolean;
   days: number;
   volume_mode: "off" | "shadow" | "enforce";
+  confirm_mode?: "off" | "shadow" | "enforce";
   volume_ratio_min: number;
   volume_ratio_max: number;
   buckets: Bucket[];
@@ -189,8 +190,10 @@ export default function EntryShadowTab() {
     <div className="space-y-4">
       <div className="card bg-bunker-950 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="eyebrow text-neon-green">GÖLGE KAYIT · GİRİŞİ DEĞİŞTİRMEZ</p>
-          <h2 className="font-mono text-lg font-bold text-white mt-0.5">🛡 Giriş Filtresi (Gölge)</h2>
+          <p className="eyebrow text-neon-green">
+            {data.volume_mode === "enforce" || data.confirm_mode === "enforce" ? "CANLI FİLTRE · KAYIT SÜRÜYOR" : "GÖLGE KAYIT · GİRİŞİ DEĞİŞTİRMEZ"}
+          </p>
+          <h2 className="font-mono text-lg font-bold text-white mt-0.5">🛡 Giriş Filtresi</h2>
           <p className="text-xs text-bunker-muted mt-1">
             Her otonom giriş adayı için hacim bandı ({lo}–{hi}×) ve 1 dk teyit kaydı; sinyalden sonraki 15 dk fiyat yolu
             ve eşleşen gerçek işlemin sonucu.
@@ -207,6 +210,17 @@ export default function EntryShadowTab() {
             }`}
           >
             HACİM: {data.volume_mode === "enforce" ? "ELER" : data.volume_mode === "shadow" ? "GÖLGE" : "KAPALI"}
+          </span>
+          <span
+            className={`rounded-full border px-3 py-1 font-mono text-xs font-bold ${
+              data.confirm_mode === "enforce"
+                ? "border-neon-green/50 bg-neon-green/10 text-neon-green"
+                : data.confirm_mode === "shadow"
+                  ? "border-yellow-400/50 bg-yellow-400/10 text-yellow-300"
+                  : "border-bunker-700 text-bunker-muted"
+            }`}
+          >
+            TEYİT: {data.confirm_mode === "enforce" ? "ELER" : data.confirm_mode === "shadow" ? "GÖLGE" : "KAPALI"}
           </span>
           <select
             aria-label="Dönem"
@@ -334,9 +348,10 @@ export default function EntryShadowTab() {
       </section>
 
       <p className="font-mono text-[11px] text-bunker-muted">
-        Gerçek işlem, aynı sembolde sinyalden sonraki 5 dk içinde açılıp kapanmış otonom paper işlemdir. Hacim filtresini
-        devreye almak için <code className="text-white">ENTRY_VOLUME_FILTER_MODE=enforce</code>; 1 dk teyit şimdilik yalnız
-        ölçülür.
+        Gerçek işlem, aynı sembolde sinyalden sonraki 5 dk içinde açılıp kapanmış otonom paper işlemdir. Filtreler ELER
+        modundayken elenen adayların gerçek işlemi olmaz; onların sonucu yalnız 15 dk fiyat yolundan okunur. Kapatmak için{" "}
+        <code className="text-white">ENTRY_VOLUME_FILTER_MODE</code> / <code className="text-white">ENTRY_CONFIRM_MODE</code>{" "}
+        = shadow veya off.
       </p>
     </div>
   );
