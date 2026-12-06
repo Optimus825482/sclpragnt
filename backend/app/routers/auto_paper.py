@@ -1859,7 +1859,7 @@ async def _try_open_impl(notification: dict) -> dict | None:
             ]
         # 7b) Giriş gölge kaydı + hacim filtresi (2026-12-06, zarar analizi).
         # Varsayılan `shadow`: yalnız kaydeder; `ENTRY_VOLUME_FILTER_MODE=enforce`
-        # iken hacim oranı < ENTRY_VOLUME_RATIO_MIN (0,85) ise açmaz.
+        # iken hacim oranı [ENTRY_VOLUME_RATIO_MIN 0,85, ENTRY_VOLUME_RATIO_MAX 2,5] dışındaysa açmaz.
         volume_ratio_val = None
         try:
             volume_ratio_val = analyzer._entry_volume_ratio(symbol, None)
@@ -1880,6 +1880,7 @@ async def _try_open_impl(notification: dict) -> dict | None:
                 "entry_volume_ratio",
                 volume_ratio=volume_ratio_val,
                 min_ratio=entry_shadow.volume_ratio_min(),
+                max_ratio=entry_shadow.volume_ratio_max(),
                 price=current_price,
             )
 

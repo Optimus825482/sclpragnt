@@ -7,7 +7,8 @@ Giriş hacim oranı < 0,85 olan girişler iki ayrı zaman diliminde de en kötü
 
 Bu modül her otonom giriş adayı için şunları kaydeder (``entry_shadow_signals``):
 
-1. **Hacim filtresi** — ``entry_volume_ratio`` ve eşiği geçip geçmediği.
+1. **Hacim filtresi** — ``entry_volume_ratio`` ve [0,85, 2,5] bandında olup olmadığı
+   (``ENTRY_VOLUME_RATIO_MIN`` / ``ENTRY_VOLUME_RATIO_MAX``; MAX=0 üst sınırı kapatır).
    ``ENTRY_VOLUME_FILTER_MODE``: ``shadow`` (vars., yalnız kayıt), ``enforce``
    (eşik altını açmaz), ``off``.
 2. **1 dk teyit (yalnız gölge)** — sinyalden ~60 sn sonraki fiyat sinyal
@@ -58,11 +59,19 @@ def volume_ratio_min() -> float:
     return _f(os.getenv("ENTRY_VOLUME_RATIO_MIN", "0.85"), 0.85)
 
 
+def volume_ratio_max() -> float:
+    """Üst sınır (2026-12-06): aşırı hacim sıçraması (>2,5×) girişleri iki veri
+    setinde de en kötü kovaydı. 0 = üst sınır yok."""
+    return _f(os.getenv("ENTRY_VOLUME_RATIO_MAX", "2.5"), 2.5)
+
+
 def volume_pass(ratio: float | None) -> bool | None:
-    """Eşik kontrolü; oran bilinmiyorsa None (fail-open: engellenmez)."""
+    """Bant kontrolü [min, max]; oran bilinmiyorsa None (fail-open: engellenmez)."""
     if ratio is None:
         return None
-    return float(ratio) >= volume_ratio_min()
+    r = float(ratio)
+    hi = volume_ratio_max()
+    return r >= volume_ratio_min() and (hi <= 0 or r <= hi)
 
 
 def should_block_volume(ratio: float | None) -> bool:
@@ -293,5 +302,6 @@ async def summary(days: float = 14.0) -> dict:
         "days": days,
         "volume_mode": volume_filter_mode(),
         "volume_ratio_min": volume_ratio_min(),
+        "volume_ratio_max": volume_ratio_max(),
         "buckets": buckets,
     }

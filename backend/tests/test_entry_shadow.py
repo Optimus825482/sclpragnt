@@ -10,6 +10,12 @@ def test_volume_pass_and_modes(monkeypatch):
     assert entry_shadow.volume_pass(None) is None
     assert entry_shadow.volume_pass(0.84) is False
     assert entry_shadow.volume_pass(0.85) is True
+    monkeypatch.setenv("ENTRY_VOLUME_RATIO_MAX", "2.5")
+    assert entry_shadow.volume_pass(2.5) is True
+    assert entry_shadow.volume_pass(2.51) is False
+    monkeypatch.setenv("ENTRY_VOLUME_RATIO_MAX", "0")
+    assert entry_shadow.volume_pass(50.0) is True
+    monkeypatch.setenv("ENTRY_VOLUME_RATIO_MAX", "2.5")
 
     monkeypatch.setenv("ENTRY_VOLUME_FILTER_MODE", "shadow")
     assert entry_shadow.should_block_volume(0.5) is False
@@ -17,6 +23,7 @@ def test_volume_pass_and_modes(monkeypatch):
     assert entry_shadow.should_block_volume(0.5) is True
     assert entry_shadow.should_block_volume(None) is False  # bilinmiyorsa açık
     assert entry_shadow.should_block_volume(1.2) is False
+    assert entry_shadow.should_block_volume(9.0) is True
     monkeypatch.setenv("ENTRY_VOLUME_FILTER_MODE", "garbage")
     assert entry_shadow.volume_filter_mode() == "shadow"
 
