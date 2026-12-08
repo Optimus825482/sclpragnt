@@ -1336,6 +1336,10 @@ async def startup_services():
     from app.futures_ignition import run_background_loop
 
     _start_background(run_background_loop, "futures-ignition")
+    # 2026-12-08: TARAMA hedef modeli (pT ≥ %50, 5 dk bar başı) → otonom PAPER.
+    from app.tarama_target import run_background_loop as run_tarama_target_loop
+
+    _start_background(run_tarama_target_loop, "tarama-target")
     await asyncio.sleep(_yield)
     _start_background(macd_monitor_start_loop, "macd-monitor")
     await asyncio.sleep(_yield)

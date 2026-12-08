@@ -93,9 +93,10 @@ _RULE_SIGNAL_SOURCES = frozenset({"ma_buy", "n7", "kdj_dip", "supertrend", "ema_
 #: SUPER_SCAN_ONLY açıkken otonom giriş açabilen kaynaklar (izin listesi).
 #: 2026-12-06 (kullanıcı): Vadeli Ateşleme radarının KIVILCIM/ATEŞLEME
 #: geçişleri de paper açar (app/futures_ignition.py); tüm risk kapıları aynen.
-_SUPER_SCAN_ONLY_ALLOWED_SOURCES = frozenset({"super_scan", "futures_ignition", "large_move_confluence"})
+#: 2026-12-08 (kullanıcı): TARAMA hedef modeli (app/tarama_target.py) eklendi.
+_SUPER_SCAN_ONLY_ALLOWED_SOURCES = frozenset({"super_scan", "futures_ignition", "large_move_confluence", "tarama_target"})
 #: Kendi skor/aşama kapılarını taşıyan, radar `allowed_modes` kapısından muaf kaynaklar.
-_MODE_GATE_EXEMPT_SOURCES = frozenset({"super_scan", "futures_ignition", "large_move_confluence"})
+_MODE_GATE_EXEMPT_SOURCES = frozenset({"super_scan", "futures_ignition", "large_move_confluence", "tarama_target"})
 #: Kural sinyali kaynağının kendi otonom paper anahtarı (2026-10-28: N7 eklendi, 2026-10-31: KDJ ve SuperTrend eklendi).
 _RULE_SIGNAL_SWITCHES = {
     "ma_buy": "MA_BUY_AUTO_PAPER_ENABLED",
@@ -1880,7 +1881,7 @@ async def _try_open_impl(notification: dict) -> dict | None:
     try:
         # 1) Ayar + kimlik + skor/mod kapıları
         # Teşhis/kanıt kaydı (trade.diagnostics: source + scan_evidence + aşama).
-        if notification.get("source") in ("super_scan", "futures_ignition", "large_move_confluence"):
+        if notification.get("source") in ("super_scan", "futures_ignition", "large_move_confluence", "tarama_target"):
             notification = {**notification, "_paper_diagnostics": {"schema_version": 1}}
         settings, block, symbol, rule_signal = await _entry_context(notification)
         if block is not None:
@@ -4995,6 +4996,8 @@ def _entry_source_of(notification_key) -> tuple[str | None, str | None]:
     if key.startswith("lmc:"):
         parts = key.split(":")
         return "large_move_confluence", (parts[2] if len(parts) > 2 and parts[2] else None)
+    if key.startswith("tt:"):
+        return "tarama_target", None
     if key.startswith("super:"):
         return "super_scan", None
     return None, None
@@ -5067,6 +5070,14 @@ async def get_entry_shadow_summary(days: float = 14.0):
     15 dk fiyat yolu getirisi, "anında ölen" oranı ve eşleşen gerçek işlem PnL'i."""
     days = max(0.5, min(float(days), 90.0))
     return await entry_shadow.summary(days)
+
+
+@router.get("/api/auto-paper/tarama-target/status")
+async def get_tarama_target_status():
+    """TARAMA hedef modeli (pT) otonom paper döngüsünün durumu (2026-12-08)."""
+    from app import tarama_target
+
+    return tarama_target.snapshot()
 
 
 @router.get("/api/auto-paper/macd-exit-shadow/summary")
