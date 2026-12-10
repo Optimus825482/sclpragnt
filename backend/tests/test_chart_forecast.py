@@ -142,3 +142,60 @@ class ChartForecastFreshnessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChartForecastDeadSymbolTests(unittest.TestCase):
+    """2026-12-10: EOSTRY gibi borsadan kalkmış sembolde son mum aylar önce.
+    Eskiden kalıcı durum 503 dönüyor, grafik sayfası 3.5 sn'de bir sonsuz deniyordu."""
+
+    def _dead_rows(self):
+        old_ms = int(time.time() * 1000) - 200 * 86400 * 1000
+        return [[old_ms + i * 300_000, 30.0, 30.2, 29.8, 30.0, 10.0] for i in range(40)]
+
+    def test_dead_symbol_reason(self):
+        with patch.object(chart_forecast, "fetch_klines", new=_async_klines(self._dead_rows())):
+            feats, reason = _run(chart_forecast.collect_forecast_features_with_reason("EOSTRY"))
+        self.assertIsNone(feats)
+        self.assertEqual(reason, "dead")
+
+    def test_empty_klines_do_not_raise(self):
+        with patch.object(chart_forecast, "fetch_klines", new=_async_klines([])):
+            feats, reason = _run(chart_forecast.collect_forecast_features_with_reason("XTRY"))
+        self.assertIsNone(feats)
+        self.assertEqual(reason, "insufficient")
+
+    def test_endpoint_returns_404_not_503_for_dead_symbol(self):
+        from fastapi import HTTPException
+
+        async def no_cache(*args, **kwargs):
+            return None
+
+        async def no_sleep(*args, **kwargs):
+            raise AssertionError("ölü sembolde yeniden deneme beklemesi olmamalı")
+
+        with patch.object(chart_forecast, "fetch_klines", new=_async_klines(self._dead_rows())), \
+                patch.object(chart_forecast.database, "get_recent_chart_forecast", new=no_cache), \
+                patch.object(chart_forecast.asyncio, "sleep", new=no_sleep):
+            with self.assertRaises(HTTPException) as ctx:
+                _run(chart_forecast.create_chart_forecast("EOSTRY", {"timeframe": "5m"}))
+        self.assertEqual(ctx.exception.status_code, 404)
+        self.assertIn("işlem görmüyor", ctx.exception.detail)
+
+    def test_endpoint_keeps_503_for_transient_fetch_failure(self):
+        from fastapi import HTTPException
+
+        async def boom(*args, **kwargs):
+            raise RuntimeError("429")
+
+        async def no_cache(*args, **kwargs):
+            return None
+
+        async def fast_sleep(*args, **kwargs):
+            return None
+
+        with patch.object(chart_forecast, "fetch_klines", new=boom), \
+                patch.object(chart_forecast.database, "get_recent_chart_forecast", new=no_cache), \
+                patch.object(chart_forecast.asyncio, "sleep", new=fast_sleep):
+            with self.assertRaises(HTTPException) as ctx:
+                _run(chart_forecast.create_chart_forecast("BTCTRY", {"timeframe": "5m"}))
+        self.assertEqual(ctx.exception.status_code, 503)

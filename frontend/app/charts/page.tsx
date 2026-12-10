@@ -74,6 +74,8 @@ const pnlTryText = (v?: number | null) => {
 const isNarrowViewport = () => typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
 /** Mobilde ilk açılışta gösterilen son mum sayısı. */
 const MOBILE_VISIBLE_BARS = 80;
+// Üst tahmin 503 (geçici) yeniden deneme aralıkları: artan bekleme, en çok 4 deneme.
+const FORECAST_RETRY_DELAYS_MS = [4_000, 8_000, 16_000, 30_000];
 
 function CandleCountdown({ intervalMs }: { intervalMs: number }) {
     const [remaining, setRemaining] = useState(0);
@@ -532,7 +534,15 @@ export default function ChartsPage() {
     // (`kline` mesajları) ve HTTP fallback'ıyla (~10 sn) alır. WS açıkken backend
     // mum başına canlı günceller; kapalıysa HTTP güvencesi vardır — grafik donmaz.
     // Sembol/TF değişince taze çek; yenile butonu fresh=1 ile yeni tahmin üretir.
-    const loadForecast = useCallback(async (fresh: boolean) => {
+    // 2026-12-10: 503 yeniden denemesi SINIRLI ve iptal edilebilir. Eskiden 3.5 sn'de bir
+    // sonsuz deniyordu; sembol/TF değişince eski zamanlayıcı da yaşamaya devam ediyordu
+    // (kalıcı 503'te — ör. borsadan kalkmış sembol — onlarca istek birikiyordu).
+    const forecastRunRef = useRef(0);
+    const forecastRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const loadForecast = useCallback(async (fresh: boolean, attempt = 0) => {
+        if (attempt === 0) forecastRunRef.current += 1;
+        const run = forecastRunRef.current;
+        if (forecastRetryTimer.current) { clearTimeout(forecastRetryTimer.current); forecastRetryTimer.current = null; }
         if (!symbol) { setForecast(null); return; }
         setForecastLoading(true);
         try {
@@ -542,27 +552,37 @@ export default function ChartsPage() {
                 body: JSON.stringify({ timeframe: interval, fresh })
             });
             const data = await res.json();
+            if (run !== forecastRunRef.current) return;
             if (res.ok) {
                 setForecast(data);
                 setForecastError(null);
             } else {
                 // 2026-10-18: sunucunun nedenini göster (ısınma / model yok), yalnız HTTP kodu değil.
                 const detail = typeof data?.detail === "string" ? data.detail : "";
-                if (res.status === 503 && !fresh) {
+                if (!fresh) setForecast(null);
+                if (res.status === 503 && !fresh && attempt < FORECAST_RETRY_DELAYS_MS.length) {
                     setForecastError(`Üst tahmin hazırlanıyor… (${detail || "ısınma bekleniyor"})`);
-                    setTimeout(() => {
-                        loadForecast(false);
-                    }, 3500);
+                    forecastRetryTimer.current = setTimeout(() => {
+                        if (run === forecastRunRef.current) void loadForecast(false, attempt + 1);
+                    }, FORECAST_RETRY_DELAYS_MS[attempt]);
+                } else if (res.status === 404) {
+                    setForecastError(`Bu sembol için tahmin yok${detail ? ` — ${detail}` : ""}`);
                 } else {
                     setForecastError(`Üst tahmin alınamadı (HTTP ${res.status})${detail ? ` — ${detail}` : " — panel bayat olabilir."}`);
                 }
             }
         } catch {
+            if (run !== forecastRunRef.current) return;
             setForecast(null);
             setForecastError("Üst tahmin alınamadı (bağlantı hatası) — panel bayat olabilir.");
         } finally {
-            setForecastLoading(false);
+            if (run === forecastRunRef.current) setForecastLoading(false);
         }
+    }, [symbol, interval]);
+    // Sembol/TF değişince ya da sayfadan çıkınca bekleyen yeniden denemeyi iptal et.
+    useEffect(() => () => {
+        forecastRunRef.current += 1;
+        if (forecastRetryTimer.current) { clearTimeout(forecastRetryTimer.current); forecastRetryTimer.current = null; }
     }, [symbol, interval]);
 
     const loadForecastHistory = useCallback(async () => {

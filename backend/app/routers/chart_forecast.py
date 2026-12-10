@@ -45,6 +45,50 @@ INFERENCE_BAR_MS = 300_000
 FRESHNESS_GRACE_SEC = 600  # Düşük hacimli spot tahtalarda (ör. TRY) geçici mum boşlukları için tolerans 10 dk artırıldı
 
 
+# 2026-12-10: son kapanmış 5m mumu bundan eskiyse sembol "ölü" (borsadan kalkmış /
+# işlem durmuş) sayılır. Bu KALICI durumdur: 503 (geçici) yerine 404 döner ki
+# istemci yeniden denemesin (EOSTRY: son mum aylar önce → sonsuz 503 döngüsü).
+DEAD_SYMBOL_SEC = 24 * 3600
+
+
+async def collect_forecast_features_with_reason(symbol: str) -> tuple[dict | None, str | None]:
+    """Özellikleri toplar; üretilemezse (None, neden) döner.
+
+    neden: "fetch" (borsa yanıt vermedi, geçici) | "insufficient" (yeterli mum yok) |
+    "stale" (son mum biraz eski, geçici boşluk) | "dead" (son mum DEAD_SYMBOL_SEC'ten
+    eski, kalıcı) | "price" (geçersiz fiyat).
+    """
+    now_ms = int(time.time() * 1000)
+    try:
+        rows = await fetch_klines(symbol, "5m", 40)
+    except Exception:
+        return None, "fetch"
+    rows = list(rows or [])
+    # D-04: oluşmakta olan 5m mumunu düşür (kalibrasyon kapanmış mum).
+    if rows and int(rows[-1][0]) + INFERENCE_BAR_MS > now_ms:
+        rows = rows[:-1]
+    if rows:
+        # Güncel mum şartı: ölü/sembol dışı sembollerde tahmin üretme.
+        last_age_sec = (now_ms - (int(rows[-1][0]) + INFERENCE_BAR_MS - 1)) / 1000
+        if last_age_sec > DEAD_SYMBOL_SEC:
+            return None, "dead"
+        if last_age_sec > (INFERENCE_BAR_MS // 1000) + FRESHNESS_GRACE_SEC:
+            return None, "stale"
+    if len(rows) < 30:
+        return None, "insufficient"
+    closes = [float(r[4]) for r in rows]
+    highs = [float(r[2]) for r in rows]
+    lows = [float(r[3]) for r in rows]
+    vols = [float(r[5]) for r in rows]
+    price = closes[-1]
+    if price <= 0:
+        return None, "price"
+    feats = _velocity_ml_feature_dict(closes, highs, lows, vols)
+    feats["price"] = price
+    feats["timestamp"] = int(rows[-1][0])
+    return feats, None
+
+
 async def collect_forecast_features(symbol: str) -> dict | None:
     """Sembolün güncel 5m kapanış serisinden ML tahmin özelliklerini toplar.
 
@@ -53,30 +97,7 @@ async def collect_forecast_features(symbol: str) -> dict | None:
     dayanağı). Eski davranış 1m barlardı → aynı özellik adı farklı anlama geliyordu.
     Veri yetersiz/çok eski -> None (tahmin yapılamaz).
     """
-    now_ms = int(time.time() * 1000)
-    try:
-        rows = await fetch_klines(symbol, "5m", 40)
-    except Exception:
-        return None
-    # D-04: oluşmakta olan 5m mumunu düşür (kalibrasyon kapanmış mum).
-    if int(rows[-1][0]) + INFERENCE_BAR_MS > now_ms:
-        rows = rows[:-1]
-    if len(rows) < 30:
-        return None
-    # Güncel mum şartı: ölü/sembol dışı sembollerde tahmin üretme.
-    last_age_sec = (now_ms - (int(rows[-1][0]) + INFERENCE_BAR_MS - 1)) / 1000
-    if last_age_sec > (INFERENCE_BAR_MS // 1000) + FRESHNESS_GRACE_SEC:
-        return None
-    closes = [float(r[4]) for r in rows]
-    highs = [float(r[2]) for r in rows]
-    lows = [float(r[3]) for r in rows]
-    vols = [float(r[5]) for r in rows]
-    price = closes[-1]
-    if price <= 0:
-        return None
-    feats = _velocity_ml_feature_dict(closes, highs, lows, vols)
-    feats["price"] = price
-    feats["timestamp"] = int(rows[-1][0])
+    feats, _reason = await collect_forecast_features_with_reason(symbol)
     return feats
 
 
@@ -107,13 +128,18 @@ async def create_chart_forecast(symbol: str, payload: dict | None = None):
             return {"symbol": sym, "timeframe": timeframe,
                     "generated_at": cached["created_at"], "forecasts": [row], "cache": cache}
 
-    features = await collect_forecast_features(sym)
+    features, why = await collect_forecast_features_with_reason(sym)
+    if why == "dead":
+        # Kalıcı durum: yeniden deneme / bayat kayıt anlamsız → 404 (istemci tekrar denemez).
+        raise HTTPException(
+            status_code=404,
+            detail="sembol işlem görmüyor (son mum 24 saatten eski; borsadan kalkmış olabilir) — tahmin üretilmez")
     stale_reason: str | None = None
     if not features:
         # 2026-10-18: dağıtım sonrası ısınma/429 döneminde public kline alınamıyor → eskiden 503.
         # Bir kez kısa gecikmeyle yeniden dene; yine yoksa son kayıtlı tahmini "bayat" etiketiyle döndür.
         await asyncio.sleep(1.5)
-        features = await collect_forecast_features(sym)
+        features, why = await collect_forecast_features_with_reason(sym)
     if not features:
         stale_reason = "sembol için güncel mum alınamadı (veri ısınıyor / borsa yanıt vermedi)"
     else:
