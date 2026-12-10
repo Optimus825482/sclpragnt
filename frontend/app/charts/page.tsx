@@ -127,6 +127,9 @@ export default function ChartsPage() {
     const router = useRouter();
     const [symbol, setSymbol] = useState<string>("BTCTRY");
     const [symbols, setSymbols] = useState<string[]>(FALLBACK_SYMBOLS);
+    // 2026-12-10: borsada işlem gören (status=TRADING) TRY çiftleri. Yüklenince açılır
+    // liste yalnız bunları gösterir; borsadan kalkmış semboller (ör. EOSTRY) ayıklanır.
+    const [tradableSymbols, setTradableSymbols] = useState<Set<string> | null>(null);
     const [analysisOpen, setAnalysisOpen] = useState(false);
     const [assistantOpen, setAssistantOpen] = useState(false);
     // Mobilde asistan yüzen düğme yerine menüden açılır (`open-assistant` olayı).
@@ -213,6 +216,7 @@ export default function ChartsPage() {
             .then((d) => {
                 const marketList = d?.symbols;
                 if (Array.isArray(marketList) && marketList.length > 0) {
+                    setTradableSymbols(new Set<string>(marketList));
                     setSymbols((currentList) => {
                         const merged = new Set<string>([...currentList, ...marketList]);
                         if (querySymbol) merged.add(querySymbol);
@@ -1556,6 +1560,24 @@ export default function ChartsPage() {
         }
     };
 
+    // Ölü sembol ayıklama: liste yalnız işlem görenleri içerir. Seçili sembol URL ile
+    // (?symbol=) bilerek açıldıysa geçmiş grafiği için listede kalır; localStorage'dan
+    // gelen ölü seçim ise BTCTRY'ye döner.
+    const listedSymbols = useMemo(
+        () => (tradableSymbols ? symbols.filter((s) => tradableSymbols.has(s) || s === symbol) : symbols),
+        [symbols, tradableSymbols, symbol],
+    );
+    useEffect(() => {
+        if (!tradableSymbols || !symbol || tradableSymbols.has(symbol)) return;
+        const querySymbol = searchParams.get("symbol")?.replace(/_/g, "").toUpperCase() || "";
+        if (querySymbol === symbol) return;
+        const fallback = tradableSymbols.has("BTCTRY") ? "BTCTRY" : [...tradableSymbols].sort()[0];
+        if (!fallback) return;
+        setSymbol(fallback);
+        localStorage.setItem(LS_SYMBOL, JSON.stringify(fallback));
+        loadFromDb(fallback);
+    }, [tradableSymbols, symbol, searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
     const changeSymbol = (s: string) => {
         setSymbol(s);
         localStorage.setItem(LS_SYMBOL, JSON.stringify(s));
@@ -1813,7 +1835,7 @@ export default function ChartsPage() {
                     aria-label="Sembol seç"
                     className="chart-symbol-select bg-bunker-900 border border-bunker-700 rounded-lg px-3 py-2 font-mono text-sm text-white focus:border-neon-green/50 outline-none"
                 >
-                    {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
+                    {listedSymbols.map((s) => <option key={s} value={s}>{s}</option>)}
                 </select>
 
                 {/* DİNAMİK OCTOBOT VE QLIB ALPHA PUANLARI (SEMBOLÜN HEMEN YANINDA DAİMA GÖRÜNÜR) */}
