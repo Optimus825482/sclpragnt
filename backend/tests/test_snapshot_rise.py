@@ -8,16 +8,21 @@ from app import snapshot_rise as sr
 from app.routers import auto_paper
 
 
-def _klines(closes, vol_last=200.0):
+T0 = 1_700_000_000_000
+NOW_MS = T0 + 10_000 * 300_000
+
+
+def _klines(closes, qv_last=200.0, spread=0.001, taker=0.5):
     rows = []
     for i, c in enumerate(closes):
-        rows.append([1_700_000_000_000 + i * 300_000, c, c * 1.001, c * 0.999, c, 100.0])
-    rows[-1][5] = vol_last
+        t = T0 + i * 300_000
+        rows.append([t, c, c * (1 + spread), c * (1 - spread), c, 10.0, t + 299_999, 100.0, 5, 0, 100.0 * taker, 0])
+    rows[-1][7] = qv_last
     return rows
 
 
-RISING = [100.0 + i * 0.1 for i in range(60)]
-FALLING = [100.0 - i * 0.1 for i in range(60)]
+RISING = [100.0 + i * 0.1 for i in range(120)]
+FALLING = [100.0 - i * 0.1 for i in range(120)]
 
 
 @pytest.fixture(autouse=True)
@@ -25,40 +30,100 @@ def _reset(monkeypatch):
     sr._LAST_HIGH_AT.clear()
     sr._LAST_OPEN_AT.clear()
     monkeypatch.setattr(sr, "_WARMED", False)
-    for k in list(sr.STATS["blocked"]):
-        sr.STATS["blocked"].pop(k)
-    for name in ("SNAPSHOT_RISE_ENABLED", "SNAPSHOT_RISE_MIN_SCORE", "SNAPSHOT_RISE_CH24_MIN",
+    sr.STATS["blocked"].clear()
+    for name in ("SNAPSHOT_RISE_ENABLED", "SNAPSHOT_RISE_MIN_SCORE", "SNAPSHOT_RISE_REQUIRE_HIGH",
                  "SNAPSHOT_RISE_CH24_MAX", "SNAPSHOT_RISE_GAP_MIN", "SNAPSHOT_RISE_COOLDOWN_MIN"):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_evaluate_subscores():
-    up = sr.evaluate("XTRY", _klines(RISING), 8.0)
-    assert (up["s_trend"], up["s_mom"], up["s_high"], up["s_vol"]) == (2, 2, 2, 1)
-    assert up["score"] == 7 and sr.is_high(up)
-    down = sr.evaluate("XTRY", _klines(FALLING, vol_last=50.0), 8.0)
+# scan_snapshots.csv'den gerçek satırlar: (dist_ema, r15, r1h, r4h, g_buy, f_ratio, dist_high20, vol_ratio) → skor.
+REAL_ROWS = [
+    ((-0.58, -0.95, -0.39, -0.2, 39.2, 0.37, -1.17, 0.63), -4),   # HYPETRY 09.12 02:54
+    ((1.26, 0.0, 0.89, 3.51, 57.5, None, -2.93, 0.02), 6),        # CKBTRY 11.12 00:00
+    ((-0.57, -0.5, -0.5, -0.84, 4.7, None, -1.33, 0.0), -3),      # AIGENSYNTRY 11.12 00:00
+]
+
+
+@pytest.mark.parametrize("args,score", REAL_ROWS)
+def test_subscores_match_real_snapshots(args, score):
+    assert sr.subscores(*args)["score"] == score
+
+
+def test_subscore_thresholds():
+    base = dict(dist_ema=1.0, r15=1.0, r1h=1.0, r4h=1.0, g_buy=None, f_ratio=None, dist_high20=-1.0, vol_ratio=1.0)
+    full = sr.subscores(**base)
+    assert (full["s_trend"], full["s_mom"], full["s_high"], full["s_vol"], full["score"]) == (2, 2, 2, 1, 7)
+    assert sr.subscores(**{**base, "dist_ema": 5.0})["s_trend"] == 1
+    assert sr.subscores(**{**base, "dist_ema": 0.0})["s_trend"] == -1
+    assert sr.subscores(**{**base, "vol_ratio": 0.99})["s_vol"] == 0
+    assert [sr.subscores(**{**base, "g_buy": g})["s_global"] for g in (55, 45, 42, 38, 37.9)] == [2, 1, 0, -1, -2]
+    assert [sr.subscores(**{**base, "f_ratio": f})["s_fut"] for f in (1.6, 1.3, 0.8, 0.6, 0.59)] == [2, 1, 0, -1, -2]
+    assert sr.subscores(**{**base, "g_buy": 44.0, "f_ratio": 1.45})["s_trap"] == -2
+    assert sr.subscores(**{**base, "g_buy": 52.0, "f_ratio": 1.3})["s_trap"] == 2
+    assert [sr.subscores(**{**base, "dist_high20": h})["s_high"] for h in (-2.0, -5.0, -8.0)] == [1, 0, -1]
+
+
+def test_evaluate_and_flow_inputs():
+    usd = _klines([1.0] * 6, taker=0.6)
+    fut = _klines([1.0] * 6, taker=0.6)
+    now = usd[-1][6] - 1  # son mum açık → kapalı son 2 mum kullanılır
+    up = sr.evaluate("XTRY", _klines(RISING), 8.0, usd, fut, now)
+    assert up["g_buy"] == pytest.approx(60.0) and up["f_ratio"] == pytest.approx(1.5)
+    assert (up["s_trend"], up["s_mom"], up["s_global"], up["s_fut"], up["s_trap"], up["s_high"], up["s_vol"]) == (
+        2, 2, 2, 1, 2, 2, 1)
+    assert up["score"] == 12
+    bare = sr.evaluate("XTRY", _klines(RISING), 8.0)
+    assert bare["g_buy"] is None and bare["f_ratio"] is None and bare["score"] == 7
+    down = sr.evaluate("XTRY", _klines(FALLING, qv_last=50.0), 8.0)
     assert (down["s_trend"], down["s_mom"], down["s_vol"]) == (-1, -2, 0)
-    assert not sr.is_high(down)
-    assert sr.evaluate("XTRY", _klines(RISING[:30]), 8.0) is None
+    assert sr.evaluate("XTRY", _klines(RISING[:60]), 8.0) is None
 
 
-def test_overextended_trend_and_far_from_high():
-    closes = [100.0] * 59 + [110.0]
-    row = sr.evaluate("XTRY", _klines(closes), 8.0)
-    assert row["s_trend"] == 1  # EMA20'den ≥ %5 uzak
-    closes = [100.0] * 50 + [120.0] + [108.0] * 9
-    assert sr.evaluate("XTRY", _klines(closes), 8.0)["s_high"] == -1
+def test_vol_regime_percentiles():
+    calm = [100.0] * 150
+    quiet = sr.evaluate("XTRY", _klines(calm), 8.0)
+    assert quiet["vol_regime"] == "HIGH"  # sabit ATR: atr14 ≥ p66 (scanner ile aynı eşitlik kuralı)
+    rows = _klines(calm)
+    for r in rows[-10:]:
+        r[2], r[3] = 100.0 * 1.02, 100.0 * 0.98
+    assert sr.evaluate("XTRY", rows, 8.0)["vol_regime"] == "HIGH"
+    rows = _klines(calm, spread=0.02)
+    for r in rows[-40:]:
+        r[2], r[3] = 100.0 * 1.0005, 100.0 * 0.9995
+    assert sr.evaluate("XTRY", rows, 8.0)["vol_regime"] == "LOW"
 
 
-def test_ch24_band():
-    row = sr.evaluate("XTRY", _klines(RISING), 8.0)
+def test_is_high_rule(monkeypatch):
+    row = {"score": 6, "ch24": 12.0, "vol_regime": "HIGH"}
     assert sr.is_high(row)
-    assert not sr.is_high({**row, "ch24": 4.9})
+    assert not sr.is_high({**row, "score": 5})
     assert not sr.is_high({**row, "ch24": 20.0})
+    assert not sr.is_high({**row, "vol_regime": "NORMAL"})
+    monkeypatch.setenv("SNAPSHOT_RISE_REQUIRE_HIGH", "0")
+    assert sr.is_high({**row, "vol_regime": "NORMAL"})
+
+
+def test_universe_matches_scanner():
+    def t(sym, ch, qv):
+        return {"symbol": sym, "priceChangePercent": str(ch), "quoteVolume": str(qv)}
+
+    tickers = [t("ATRY", 30, 9e6), t("AUSDT", 1, 1), t("BTRY", 50, 4e6), t("BUSDT", 1, 1),
+               t("CTRY", 40, 9e6), t("USDTTRY", 1, 9e9), t("DUPTRY", 60, 9e6), t("DUPUSDT", 1, 1),
+               t("ETRY", -3, 9e6), t("EUSDT", 1, 1)]
+    assert sr.pick_universe(tickers) == [("ATRY", "AUSDT", 30.0), ("ETRY", "EUSDT", -3.0)]
+    many = [t(f"S{i}TRY", i, 9e6) for i in range(30)] + [t(f"S{i}USDT", 1, 1) for i in range(30)]
+    picked = sr.pick_universe(many)
+    assert len(picked) == 16 and picked[0][0] == "S29TRY"
+
+
+ROW = {"symbol": "ATRY", "price": 10.0, "ch24": 8.0, "score": 7, "vol_regime": "HIGH", "atr14_pct": 1.0,
+       "g_buy": None, "f_ratio": None, "r15": 0.3, "r1h": 1.0, "r4h": 2.0, "dist_ema": 1.0, "dist_high20": -0.5,
+       "vol_ratio": 1.2, "bar_ms": T0, "s_trend": 2, "s_mom": 2, "s_global": 0, "s_fut": 0, "s_trap": 0,
+       "s_high": 2, "s_vol": 1}
 
 
 def test_transitions_warmup_gap_and_new_symbol():
-    row = sr.evaluate("ATRY", _klines(RISING), 8.0)
+    row = dict(ROW)
     low = {**row, "score": 3}
     # İlk tarama yalnız tohumlar.
     assert sr.pick_transitions([row], now=1000.0) == []
@@ -83,7 +148,7 @@ def opener(monkeypatch):
 
 
 def test_dispatch_envelope_and_cooldown(opener):
-    row = sr.evaluate("ATRY", _klines(RISING), 8.0)
+    row = dict(ROW)
     assert asyncio.run(sr.dispatch([row])) == {"ATRY"}
     notif = opener.call_args.args[0]
     assert notif["source"] == "snapshot_rise" == auto_paper.UNGATED_SOURCE
@@ -95,7 +160,7 @@ def test_dispatch_envelope_and_cooldown(opener):
 
 def test_disabled_flag(opener, monkeypatch):
     monkeypatch.setenv("SNAPSHOT_RISE_ENABLED", "0")
-    row = sr.evaluate("ATRY", _klines(RISING), 8.0)
+    row = dict(ROW)
     assert asyncio.run(sr.dispatch([row])) == set()
     assert opener.await_count == 0
 

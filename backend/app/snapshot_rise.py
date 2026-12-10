@@ -1,22 +1,30 @@
 """Tarama snapshot "YÜKSELİR'e yeni geçiş" sinyali → KAPISIZ otonom PAPER (2026-12-10, Erkan).
 
-Kaynak: `scan_snapshots.csv` incelemesi (45 saat, 40.777 tekil satır;
-project-files `analiz/scan-snapshots-incelemesi_2026-12-10.md`). O taramanın
-skoru 7 alt skorun toplamıydı; s_global / s_fut / s_trap ölçümde ayırt edici
-çıkmadı ve girdileri (g_buy, f_ratio) burada yok. Bu modül yalnız mumdan
-yeniden üretilebilen 4 alt skoru kullanır (kurallar veriden %99,8+ doğrulukla
-geri çıkarıldı):
+BinanceTRMonitor masaüstü uygulamasının tarama skorunun birebir Python kopyası
+(`binance-tr-app/src/scanner.rs::run_scan` + `analyze_candidate`). Evren ve
+skor aynen:
 
-  trend  : fiyat EMA20 üstünde +2 (≥ %5 uzaksa +1), altında −1
+  Evren  : global Binance TRY çiftleri (stabil/kaldıraçlı hariç), 24s hacim
+           ≥ 5M TRY, USDT karşılığı olan; 24s değişime göre ilk 16.
+  Veri   : TRY 5 dk mum ×200 (son mum açık), USDT spot 5 dk ×6, vadeli 5 dk ×6.
+  trend  : fiyat EMA20 üstünde +2 (≥ %5 uzaksa +1), değilse −1
   mom    : r15 / r1h / r4h içinde pozitif sayısı 3→+2, 2→+1, 1→−1, 0→−2
+  global : g_buy (USDT spot son 2 kapalı mumda alıcı payı %) ≥55→+2, ≥45→+1,
+           ≥42→0, ≥38→−1, yoksa −2; veri yoksa 0
+  fut    : f_ratio (vadeli son kapalı mum alıcı/satıcı) ≥1,6→+2, ≥1,3→+1,
+           ≥0,8→0, ≥0,6→−1, yoksa −2; veri yoksa 0
+  trap   : f_ratio ≥1,45 ve g_buy <45 → −2; f_ratio ≥1,3 ve g_buy ≥52 → +2
   high   : 20 mum tepesine uzaklık > −%2 → +2, > −%5 → +1, > −%8 → 0, yoksa −1
-  vol    : son mum hacmi / 20 mum ortalaması > 1 → +1
+  vol    : son mum hacmi / önceki mum hacmi ≥ 1 → +1
+  skor   : toplam; ≥ 6 = YÜKSELİR
+  vol_regime : ATR14% son 100 mumun ATR% dağılımında ≥ p66 HIGH, ≤ p33 LOW
 
-Sinyal: toplam ≥ 6 (en fazla 7), 24s değişim %5–%20 arası ve sembol en az
-10 dk bu durumda DEĞİLKEN bu duruma geçiş. Aynı veride bu kural: 679 olay,
-60 dk ileri getiri ort. +%0,73 (saatlik blok t≈3,1; iki yarıda da artı;
-en iyi 7 coin hariç +%0,38). Komisyon/kayma hariç, tek piyasa dönemi.
-`vol_regime` alanı mumdan yeniden üretilemediği için KULLANILMADI.
+Sinyal (`scan_snapshots.csv` incelemesi, 45 saat, 40.777 tekil satır;
+project-files `analiz/scan-snapshots-incelemesi_2026-12-10.md`): skor ≥ 6,
+vol_regime = HIGH, 24s değişim < %20 ve sembol en az 10 dk bu durumda
+DEĞİLKEN bu duruma geçiş. Aynı veride: 407 olay, 60 dk ileri getiri ort.
++%1,08 (saatlik blok t≈3,8; iki yarıda da artı; en iyi 7 coin hariç +%0,54).
+Komisyon/kayma hariç, tek piyasa dönemi.
 
 Erkan'ın isteği: hiçbir giriş kapısına takılmadan paper açsın. Bu kaynak
 `auto_paper.try_open_from_notification` içinde `_open_ungated` yoluna gider:
@@ -29,28 +37,28 @@ Yalnız PAPER — gerçek emir göndermez.
 Bayraklar (os.getenv):
   SNAPSHOT_RISE_ENABLED         vars. 1
   SNAPSHOT_RISE_MIN_SCORE       vars. 6
-  SNAPSHOT_RISE_CH24_MIN        vars. 5    (24s değişim tabanı, %)
+  SNAPSHOT_RISE_REQUIRE_HIGH    vars. 1    (vol_regime = HIGH şartı)
   SNAPSHOT_RISE_CH24_MAX        vars. 20   (24s değişim tavanı, %)
   SNAPSHOT_RISE_GAP_MIN         vars. 10   ("yeni geçiş" için sinyalsiz süre)
   SNAPSHOT_RISE_COOLDOWN_MIN    vars. 60   (sembol başına, açılış sonrası)
-  SNAPSHOT_RISE_MIN_QUOTE_TRY   vars. 5e6  (24s TRY hacim tabanı)
-  SNAPSHOT_RISE_MAX_SYMBOLS     vars. 24   (tarama başına en fazla sembol)
   SNAPSHOT_RISE_TARGET_PCT      vars. 2.0  (paper TP hedefi)
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
+import urllib.request
 
 logger = logging.getLogger("scalper.snapshot_rise")
 
 SOURCE = "snapshot_rise"
 SCAN_INTERVAL_SEC = 60.0
-KLINE_LIMIT = 60
-MIN_BARS = 50
+KLINE_LIMIT = 200
+MIN_BARS = 65
 CONCURRENCY = 4
 
 _LAST_HIGH_AT: dict[str, float] = {}
@@ -75,8 +83,12 @@ def min_score() -> float:
     return _env_float("SNAPSHOT_RISE_MIN_SCORE", 6.0)
 
 
-def ch24_band() -> tuple[float, float]:
-    return _env_float("SNAPSHOT_RISE_CH24_MIN", 5.0), _env_float("SNAPSHOT_RISE_CH24_MAX", 20.0)
+def ch24_max() -> float:
+    return _env_float("SNAPSHOT_RISE_CH24_MAX", 20.0)
+
+
+def require_high() -> bool:
+    return str(os.getenv("SNAPSHOT_RISE_REQUIRE_HIGH", "1")).strip().lower() not in {"0", "false", "no", "off", ""}
 
 
 def gap_sec() -> float:
@@ -88,9 +100,10 @@ def cooldown_sec() -> float:
 
 
 # ---------------------------------------------------------------------------
-# Skor (saf fonksiyonlar)
+# Skor (scanner.rs birebir; saf fonksiyonlar)
 # ---------------------------------------------------------------------------
-def _ema(values: list[float], period: int) -> float:
+def _ema_last(values: list[float], period: int) -> float:
+    """scanner.rs::ema_series son değeri (ilk değer tohum)."""
     k = 2.0 / (period + 1)
     e = values[0]
     for x in values[1:]:
@@ -98,36 +111,108 @@ def _ema(values: list[float], period: int) -> float:
     return e
 
 
-def evaluate(symbol: str, klines: list, ch24: float) -> dict | None:
-    """5 dk mumlardan (son mum açık/canlı) 4 alt skor. Yetersiz veri → None."""
+def _atr_series(hi: list[float], lo: list[float], cl: list[float], period: int = 14) -> list[float]:
+    """scanner.rs::compute_atr_and_adx ATR serisi (Wilder toplamı)."""
+    n = len(cl)
+    atr = [0.0] * n
+    if n < period + 2:
+        return atr
+    tr = [0.0] * n
+    for i in range(1, n):
+        tr[i] = max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1]))
+    s_tr = sum(tr[1:period + 1])
+    atr[period] = s_tr / period
+    for i in range(period + 1, n):
+        s_tr = s_tr - (s_tr / period) + tr[i]
+        atr[i] = s_tr / period
+    return atr
+
+
+def vol_regime(atr: list[float], cl: list[float]) -> tuple[str, float]:
+    """ATR14% ve son 100 mumun ATR% dağılımına göre rejim. Dönüş: (rejim, atr14_pct)."""
+    n = len(cl)
+    atr14_pct = atr[-1] / cl[-1] * 100.0 if cl[-1] > 0 else 0.0
+    pcts = sorted(atr[i] / cl[i] * 100.0 for i in range(max(0, n - 100), n) if cl[i] > 0 and atr[i] > 0)
+    if len(pcts) < 20:
+        return "NORMAL", atr14_pct
+    p33, p66 = pcts[len(pcts) // 3], pcts[(len(pcts) * 2) // 3]
+    return ("HIGH" if atr14_pct >= p66 else "LOW" if atr14_pct <= p33 else "NORMAL"), atr14_pct
+
+
+def subscores(dist_ema: float, r15: float, r1h: float, r4h: float, g_buy: float | None,
+              f_ratio: float | None, dist_high20: float, vol_ratio: float) -> dict:
+    """7 alt skor + toplam (scanner.rs satır 1377–1398 birebir)."""
+    s_trend = (2 if dist_ema < 5.0 else 1) if dist_ema > 0.0 else -1
+    s_mom = {3: 2, 2: 1, 1: -1}.get((r15 > 0.0) + (r1h > 0.0) + (r4h > 0.0), -2)
+    s_global = 0 if g_buy is None else (2 if g_buy >= 55.0 else 1 if g_buy >= 45.0 else 0 if g_buy >= 42.0
+                                        else -1 if g_buy >= 38.0 else -2)
+    s_fut = 0 if f_ratio is None else (2 if f_ratio >= 1.6 else 1 if f_ratio >= 1.3 else 0 if f_ratio >= 0.8
+                                       else -1 if f_ratio >= 0.6 else -2)
+    s_trap = 0
+    if g_buy is not None and f_ratio is not None:
+        s_trap = -2 if (f_ratio >= 1.45 and g_buy < 45.0) else 2 if (f_ratio >= 1.3 and g_buy >= 52.0) else 0
+    s_high = 2 if dist_high20 > -2.0 else 1 if dist_high20 > -5.0 else 0 if dist_high20 > -8.0 else -1
+    s_vol = 1 if vol_ratio >= 1.0 else 0
+    return {"s_trend": s_trend, "s_mom": s_mom, "s_global": s_global, "s_fut": s_fut, "s_trap": s_trap,
+            "s_high": s_high, "s_vol": s_vol,
+            "score": s_trend + s_mom + s_global + s_fut + s_trap + s_high + s_vol}
+
+
+def g_buy_from(usd_klines: list | None, now_ms: float) -> float | None:
+    """USDT spot son 2 KAPALI 5 dk mumda alıcı (taker buy) payı ortalaması, %."""
+    closed = [k for k in (usd_klines or []) if float(k[6]) < now_ms]
+    if len(closed) < 2:
+        return None
+    vals = []
+    for k in closed[-2:]:
+        q, tb = float(k[7]), float(k[10])
+        vals.append(tb / q * 100.0 if q > 0 else 0.0)
+    return sum(vals) / 2.0
+
+
+def f_ratio_from(fut_klines: list | None, now_ms: float) -> float | None:
+    """Vadeli son KAPALI 5 dk mumda alıcı / satıcı hacim oranı."""
+    closed = [k for k in (fut_klines or []) if float(k[6]) < now_ms]
+    if not closed:
+        return None
+    qv, t = float(closed[-1][7]), float(closed[-1][10])
+    return t / (qv - t) if qv > t else None
+
+
+def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = None,
+             fut_klines: list | None = None, now_ms: float | None = None) -> dict | None:
+    """Tek sembol: 5 dk TRY mumları (son mum açık) + USDT spot + vadeli mumlar. Yetersiz veri → None."""
     if not klines or len(klines) < MIN_BARS:
         return None
+    now_ms = time.time() * 1000 if now_ms is None else now_ms
     try:
-        close = [float(k[4]) for k in klines]
-        high = [float(k[2]) for k in klines]
-        vol = [float(k[5]) for k in klines]
+        hi = [float(k[2]) for k in klines]
+        lo = [float(k[3]) for k in klines]
+        cl = [float(k[4]) for k in klines]
+        qv = [float(k[7]) for k in klines]
+        g_buy = g_buy_from(usd_klines, now_ms)
+        f_ratio = f_ratio_from(fut_klines, now_ms)
     except (TypeError, ValueError, IndexError):
         return None
-    price = close[-1]
-    if price <= 0 or min(close[-MIN_BARS:]) <= 0:
+    n = len(cl)
+    s0 = cl[-1]
+    if s0 <= 0:
         return None
 
     def ret(back: int) -> float:
-        return (price / close[-1 - back] - 1) * 100
+        prev = cl[n - 1 - back] if n > back else 0.0
+        return (s0 - prev) / prev * 100.0 if prev > 0 else 0.0
 
     r15, r1h, r4h = ret(3), ret(12), ret(48)
-    ema20 = _ema(close, 20)
-    dist_ema = (price / ema20 - 1) * 100 if ema20 > 0 else 0.0
-    dist_high20 = (price / max(high[-20:]) - 1) * 100
-    avg_vol = sum(vol[-21:-1]) / 20
-    vol_ratio = vol[-1] / avg_vol if avg_vol > 0 else 0.0
-
-    s_trend = (1 if dist_ema >= 5 else 2) if dist_ema > 0 else -1
-    s_mom = {3: 2, 2: 1, 1: -1, 0: -2}[(r15 > 0) + (r1h > 0) + (r4h > 0)]
-    s_high = 2 if dist_high20 > -2 else 1 if dist_high20 > -5 else 0 if dist_high20 > -8 else -1
-    s_vol = 1 if vol_ratio > 1 else 0
-    return {"symbol": symbol, "price": price, "ch24": float(ch24), "score": s_trend + s_mom + s_high + s_vol,
-            "s_trend": s_trend, "s_mom": s_mom, "s_high": s_high, "s_vol": s_vol,
+    e20 = _ema_last(cl, 20)
+    dist_ema = (s0 - e20) / e20 * 100.0 if e20 > 0 else 0.0
+    high20 = max(hi[-20:])
+    dist_high20 = (s0 - high20) / high20 * 100.0 if high20 > 0 else 0.0
+    vol_ratio = qv[-1] / qv[-2] if qv[-2] > 0 else 0.0
+    regime, atr14_pct = vol_regime(_atr_series(hi, lo, cl, 14), cl)
+    sub = subscores(dist_ema, r15, r1h, r4h, g_buy, f_ratio, dist_high20, vol_ratio)
+    return {"symbol": symbol, "price": s0, "ch24": float(ch24), **sub, "vol_regime": regime,
+            "atr14_pct": atr14_pct, "g_buy": g_buy, "f_ratio": f_ratio,
             "r15": r15, "r1h": r1h, "r4h": r4h, "dist_ema": dist_ema, "dist_high20": dist_high20,
             "vol_ratio": vol_ratio, "bar_ms": int(float(klines[-1][0]))}
 
@@ -135,8 +220,9 @@ def evaluate(symbol: str, klines: list, ch24: float) -> dict | None:
 def is_high(row: dict | None) -> bool:
     if not row:
         return False
-    lo, hi = ch24_band()
-    return row["score"] >= min_score() and lo <= row["ch24"] < hi
+    if require_high() and row.get("vol_regime") != "HIGH":
+        return False
+    return row["score"] >= min_score() and row["ch24"] < ch24_max()
 
 
 def pick_transitions(rows: list[dict], now: float | None = None) -> list[dict]:
@@ -159,49 +245,91 @@ def pick_transitions(rows: list[dict], now: float | None = None) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Veri
+# Veri (scanner.rs::run_scan evreni)
 # ---------------------------------------------------------------------------
-async def _universe() -> list[tuple[str, float]]:
-    """24s değişimi bantta, hacmi tabanın üstünde TRY çiftleri (ch24 azalan)."""
-    from app import binance_public
+_STABLE = frozenset({"USDT", "FDUSD", "USDC", "TUSD", "EUR", "EURI", "AEUR", "TRY", "BRL", "GBP", "BIDR",
+                     "IDRT", "BKRW", "USDP", "DAI"})
+MIN_QUOTE_TRY = 5_000_000.0
+TOP_N = 16
 
-    lo, hi = ch24_band()
-    floor = _env_float("SNAPSHOT_RISE_MIN_QUOTE_TRY", 5e6)
+
+def pick_universe(tickers: list[dict]) -> list[tuple[str, str, float]]:
+    """(TRY sembolü, USDT sembolü, ch24) — 24s değişime göre ilk 16."""
+    all_syms = {str(t.get("symbol") or "") for t in tickers or []}
     out = []
-    for t in await binance_public.ticker_24h() or []:
+    for t in tickers or []:
         sym = str(t.get("symbol") or "")
-        if not sym.endswith("TRY"):
+        if not sym.endswith("TRY") or len(sym) <= 3:
+            continue
+        base = sym[:-3]
+        if base in _STABLE or base.endswith(("UP", "DOWN", "BULL", "BEAR")):
             continue
         try:
             ch = float(t.get("priceChangePercent") or 0)
             qv = float(t.get("quoteVolume") or 0)
         except (TypeError, ValueError):
             continue
-        if lo <= ch < hi and qv >= floor:
-            out.append((sym, ch))
-    out.sort(key=lambda x: x[1], reverse=True)
-    return out[: max(1, int(_env_float("SNAPSHOT_RISE_MAX_SYMBOLS", 24)))]
+        usd = f"{base}USDT"
+        if qv < MIN_QUOTE_TRY or usd not in all_syms:
+            continue
+        out.append((sym, usd, ch))
+    out.sort(key=lambda x: x[2], reverse=True)
+    return out[:TOP_N]
+
+
+def _fut_get_sync(path: str):
+    req = urllib.request.Request(f"https://fapi.binance.com{path}", headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=8.0) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+_FUT_SYMS: dict = {"at": 0.0, "syms": set()}
+
+
+async def _futures_symbols() -> set[str]:
+    """Vadeli karşılığı olan USDT sembolleri (premiumIndex, 60 sn önbellek)."""
+    if time.time() - _FUT_SYMS["at"] > 60.0:
+        try:
+            rows = await asyncio.to_thread(_fut_get_sync, "/fapi/v1/premiumIndex")
+            _FUT_SYMS.update(at=time.time(), syms={str(r.get("symbol")) for r in rows or []})
+        except Exception as exc:  # noqa: BLE001 — vadeli yoksa s_fut/s_trap 0 (scanner ile aynı)
+            logger.debug("snapshot_rise premiumIndex okunamadı: %s", exc)
+    return _FUT_SYMS["syms"]
 
 
 async def scan_once() -> list[dict]:
     """Evreni bir kez puanlar; yeni geçiş satırlarını döndürür."""
     from app import binance_public
 
-    universe = await _universe()
+    universe = pick_universe(await binance_public.ticker_24h())
+    fut_syms = await _futures_symbols()
     sem = asyncio.Semaphore(CONCURRENCY)
 
-    async def one(sym: str, ch: float):
+    async def one(sym: str, usd: str, ch: float):
         async with sem:
             try:
-                return evaluate(sym, await binance_public.klines(sym, "5m", KLINE_LIMIT), ch)
+                kl = await binance_public.klines(sym, "5m", KLINE_LIMIT)
+                usd_kl = fut_kl = None
+                try:
+                    usd_kl = await binance_public.klines(usd, "5m", 6)
+                except Exception:  # noqa: BLE001 — g_buy yoksa s_global 0
+                    usd_kl = None
+                if usd in fut_syms:
+                    try:
+                        fut_kl = await asyncio.to_thread(
+                            _fut_get_sync, f"/fapi/v1/klines?symbol={usd}&interval=5m&limit=6")
+                    except Exception:  # noqa: BLE001 — f_ratio yoksa s_fut 0
+                        fut_kl = None
+                return evaluate(sym, kl, ch, usd_kl, fut_kl)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("snapshot_rise %s puanlanamadı: %s", sym, exc)
                 return None
 
-    scored = [r for r in await asyncio.gather(*(one(s, c) for s, c in universe)) if r]
+    scored = [r for r in await asyncio.gather(*(one(*u) for u in universe)) if r]
     STATS["scored"] = len(scored)
     STATS["high"] = sum(1 for r in scored if is_high(r))
-    STATS["top"] = [{"symbol": r["symbol"], "score": r["score"], "ch24": round(r["ch24"], 2)}
+    STATS["top"] = [{"symbol": r["symbol"], "score": r["score"], "vol_regime": r["vol_regime"],
+                     "ch24": round(r["ch24"], 2)}
                     for r in sorted(scored, key=lambda r: r["score"], reverse=True)[:5]]
     sig = pick_transitions(scored)
     STATS["signals"] += len(sig)
@@ -227,11 +355,11 @@ def build_envelope(row: dict) -> dict:
                 **{k: (round(v, 4) if isinstance(v, float) else v) for k, v in row.items() if k != "symbol"}}
     return {
         "symbol": sym,
-        "title": f"📈 YÜKSELİR geçişi · skor {row['score']}/7 · {sym}",
+        "title": f"📈 YÜKSELİR geçişi · skor {row['score']} · {sym}",
         "message": f"24s %{row['ch24']:.1f} · 15dk %{row['r15']:.2f} · 1sa %{row['r1h']:.2f} · 4sa %{row['r4h']:.2f}",
         "tag": f"snapshot-rise-{sym}",
         "url": f"/symbol-analysis?symbol={sym}",
-        "score": round(80.0 + 20.0 * row["score"] / 7.0, 1),
+        "score": round(min(100.0, 80.0 + 20.0 * row["score"] / 13.0), 1),
         "scan_evidence": evidence,
         "target_pct": target,
         "horizon_minutes": 60,
@@ -306,7 +434,7 @@ async def run_background_loop() -> None:
 
 
 def snapshot() -> dict:
-    lo, hi = ch24_band()
-    return {"enabled": enabled(), "ungated": True, "min_score": min_score(), "ch24_min": lo, "ch24_max": hi,
+    return {"enabled": enabled(), "ungated": True, "min_score": min_score(), "require_high": require_high(),
+            "ch24_max": ch24_max(),
             "gap_min": gap_sec() / 60.0, "cooldown_min": cooldown_sec() / 60.0, "warmed": _WARMED,
             "tracked": len(_LAST_HIGH_AT), **{k: STATS[k] for k in STATS}}
