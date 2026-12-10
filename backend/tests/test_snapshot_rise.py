@@ -29,6 +29,8 @@ FALLING = [100.0 - i * 0.1 for i in range(120)]
 def _reset(monkeypatch):
     sr._LAST_HIGH_AT.clear()
     sr._LAST_OPEN_AT.clear()
+    sr._RECENT.clear()
+    sr._LAST_ROWS.clear()
     monkeypatch.setattr(sr, "_WARMED", False)
     sr.STATS["blocked"].clear()
     for name in ("SNAPSHOT_RISE_ENABLED", "SNAPSHOT_RISE_MIN_SCORE", "SNAPSHOT_RISE_REQUIRE_HIGH",
@@ -218,3 +220,49 @@ def test_other_sources_still_gated(monkeypatch):
     monkeypatch.setattr(auto_paper, "_note_scan_log", lambda n, r: None)
     asyncio.run(auto_paper.try_open_from_notification({**NOTIF, "source": "tarama_target"}))
     assert seen == ["push"]
+
+
+def test_monitor_snapshot_lists_recent_signals(opener):
+    asyncio.run(sr.dispatch([dict(ROW)]))
+    asyncio.run(sr.dispatch([dict(ROW)]))  # ikinci deneme bekleme süresine takılır
+    snap = sr.monitor_snapshot()
+    assert snap["rows"] == []
+    assert [(s["symbol"], s["status"], s["reason"]) for s in snap["recent_signals"]] == [
+        ("ATRY", "blocked", "cooldown"), ("ATRY", "opened", "opened")]
+
+
+def test_report_filters_source_and_summarises(monkeypatch):
+    seen = {}
+
+    class Conn:
+        def execute(self, sql, args):
+            seen["sql"], seen["args"] = sql, list(args)
+            return self
+
+        def fetchall(self):
+            base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0}
+            return [
+                {**base, "id": 1, "status": "closed", "pnl": 20.0, "pnl_pct": 2.0, "exit_reason": "take_profit"},
+                {**base, "id": 2, "status": "closed", "pnl": -10.0, "pnl_pct": -1.0, "exit_reason": "stop_loss"},
+                {**base, "id": 3, "status": "open", "pnl": None, "pnl_pct": None, "exit_reason": None},
+            ]
+
+    async def run_db(op):
+        return op(Conn())
+
+    monkeypatch.setattr(sr_database(), "_run_db", run_db)
+    monkeypatch.setattr(sr_database(), "_report_floor_sync", lambda conn: 100.0)
+    rep = asyncio.run(sr.report())
+    assert seen["args"][0] == "sr:%" and "notification_key LIKE ?" in seen["sql"]
+    assert 100.0 in seen["args"]
+    s = rep["summary"]
+    assert (s["total"], s["open"], s["closed"], s["wins"]) == (3, 1, 2, 1)
+    assert s["win_rate"] == 50.0 and s["net_pnl_try"] == 10.0 and s["profit_factor"] == 2.0
+    assert {b["reason"] for b in rep["by_exit_reason"]} == {"take_profit", "stop_loss"}
+    assert len(rep["trades"]) == 3
+
+
+def sr_database():
+    from app import database
+
+    return database

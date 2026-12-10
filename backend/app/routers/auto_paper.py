@@ -5137,6 +5137,14 @@ async def get_snapshot_rise_status():
     return snapshot_rise.snapshot()
 
 
+@router.get("/api/auto-paper/snapshot-rise/monitor")
+async def get_snapshot_rise_monitor():
+    """Radar taraması sekmesi: son taramanın tüm satırları + son geçiş sinyalleri."""
+    from app import snapshot_rise
+
+    return snapshot_rise.monitor_snapshot()
+
+
 @router.get("/api/auto-paper/macd-exit-shadow/summary")
 async def get_macd_exit_shadow_summary(days: float = 14.0):
     """Gölge M1 MACD çıkışı (tepe +%1,5 sonrası kırmızı dönüş) vs gerçek çıkış (2026-12-06)."""

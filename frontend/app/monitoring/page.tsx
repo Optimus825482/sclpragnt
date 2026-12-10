@@ -15,6 +15,7 @@ import UserRadar from "../components/user/UserRadar";
 import { RadarScanLogButton } from "../components/admin/RadarScanLogModal";
 import SuperScanList from "../components/SuperScanList";
 import { useIsUserView } from "../lib/adminView";
+import SnapshotRiseMonitorTab from "./SnapshotRiseMonitorTab";
 import FuturesIgnitionTab from "./FuturesIgnitionTab";
 
 type NotificationSettings = {
@@ -661,8 +662,8 @@ function AdminMonitoringPage() {
   }, []);
   const savedTab = savedUi.activeTab;
   // 2026-11-25 (kullanıcı isteği): MA kesişim gösterimleri kaldırıldı.
-  const [activeTab, setActiveTab] = useState<"candidates" | "watchlist" | "notifications" | "overview" | "super" | "futures_ignition">(
-    savedTab === "watchlist" || savedTab === "notifications" || savedTab === "overview" || savedTab === "super" || savedTab === "futures_ignition" ? savedTab : "candidates");
+  const [activeTab, setActiveTab] = useState<"candidates" | "watchlist" | "notifications" | "overview" | "super" | "futures_ignition" | "snapshot_rise">(
+    savedTab === "watchlist" || savedTab === "notifications" || savedTab === "overview" || savedTab === "super" || savedTab === "futures_ignition" || savedTab === "snapshot_rise" ? savedTab : "candidates");
 
   // Filtreleme / sıralama
   const savedMode = savedUi.filterMode;
@@ -1247,6 +1248,18 @@ function AdminMonitoringPage() {
 
           <button
             type="button"
+            onClick={() => setActiveTab("snapshot_rise")}
+            className={`rounded-xl px-4 py-2 font-mono text-xs sm:text-sm font-bold transition-colors active:scale-[0.97] flex items-center gap-2 whitespace-nowrap ${
+              activeTab === "snapshot_rise"
+                ? "bg-lime-500/15 text-lime-200 border border-lime-400/40 shadow-sm"
+                : "text-bunker-muted hover:text-white hover:bg-bunker-900"
+            }`}
+          >
+            <span>📈</span> YÜKSELİR Geçişi
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab("overview")}
             className={`rounded-xl px-4 py-2 font-mono text-xs sm:text-sm font-bold transition-all flex items-center gap-2 whitespace-nowrap ${
               activeTab === "overview"
@@ -1305,6 +1318,7 @@ function AdminMonitoringPage() {
       )}
 
       {activeTab === "futures_ignition" && <FuturesIgnitionTab />}
+      {activeTab === "snapshot_rise" && <SnapshotRiseMonitorTab />}
       {(activeTab === "candidates" || activeTab === "overview") && (
         <FuturesIgnitionTab compact onOpenTab={() => setActiveTab("futures_ignition")} />
       )}

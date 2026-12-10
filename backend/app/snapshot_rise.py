@@ -47,6 +47,7 @@ Bayraklar (os.getenv):
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
 import logging
 import os
@@ -331,6 +332,8 @@ async def scan_once() -> list[dict]:
     STATS["top"] = [{"symbol": r["symbol"], "score": r["score"], "vol_regime": r["vol_regime"],
                      "ch24": round(r["ch24"], 2)}
                     for r in sorted(scored, key=lambda r: r["score"], reverse=True)[:5]]
+    # Radar taraması sekmesi için son taramanın tüm satırları (skora göre).
+    _LAST_ROWS[:] = [{**r, "is_high": is_high(r)} for r in sorted(scored, key=lambda r: r["score"], reverse=True)]
     sig = pick_transitions(scored)
     STATS["signals"] += len(sig)
     return sig
@@ -374,6 +377,11 @@ def build_envelope(row: dict) -> dict:
     }
 
 
+#: Son taramanın satırları ve son geçiş sinyalleri (Radar taraması sekmesi; bellek içi).
+_LAST_ROWS: list[dict] = []
+_RECENT: deque = deque(maxlen=50)
+
+
 def _bump(reason: str) -> None:
     STATS["blocked"][reason] = STATS["blocked"].get(reason, 0) + 1
 
@@ -391,6 +399,8 @@ async def dispatch(rows: list[dict]) -> set[str]:
         last = _LAST_OPEN_AT.get(sym)
         if last is not None and now - last < cooldown_sec():
             _bump("cooldown")
+            _RECENT.appendleft({"symbol": sym, "score": row["score"], "ch24": row["ch24"], "price": row["price"],
+                                "vol_regime": row["vol_regime"], "status": "blocked", "reason": "cooldown", "at": now})
             continue
         STATS["attempted"] += 1
         try:
@@ -401,6 +411,8 @@ async def dispatch(rows: list[dict]) -> set[str]:
         status = (result or {}).get("status")
         reason = (result or {}).get("reason") or ("opened" if status == "opened" else "paper_not_opened")
         STATS["last"] = {"symbol": sym, "score": row["score"], "status": status, "reason": reason, "at": now}
+        _RECENT.appendleft({"symbol": sym, "score": row["score"], "ch24": row["ch24"], "price": row["price"],
+                            "vol_regime": row["vol_regime"], "status": status, "reason": reason, "at": now})
         if status == "opened":
             STATS["opened"] += 1
             _LAST_OPEN_AT[sym] = now
@@ -438,3 +450,67 @@ def snapshot() -> dict:
             "ch24_max": ch24_max(),
             "gap_min": gap_sec() / 60.0, "cooldown_min": cooldown_sec() / 60.0, "warmed": _WARMED,
             "tracked": len(_LAST_HIGH_AT), **{k: STATS[k] for k in STATS}}
+
+
+def monitor_snapshot() -> dict:
+    """Radar taraması sekmesi: durum + son taramanın tüm satırları + son geçiş sinyalleri."""
+    return {**snapshot(), "rows": list(_LAST_ROWS), "recent_signals": list(_RECENT)}
+
+
+async def report(day: str | None = None, include_archived: bool = False) -> dict:
+    """Raporlar sekmesi: bu kaynağın açtığı otonom paper işlemleri (`notification_key` öneki `sr:`)."""
+    from app import database
+
+    since, until = database._resolve_time_bounds(day=day, default_to_today=False)
+
+    def op(conn):
+        floor = 0.0 if include_archived else float(database._report_floor_sync(conn) or 0.0)
+        lower = max(floor, since or 0.0)
+        clauses = ["notification_key LIKE ?"]
+        args: list = ["sr:%"]
+        if not include_archived:
+            clauses.append("COALESCE(exit_reason, '') <> 'reset'")
+        if lower > 0:
+            clauses.append("COALESCE(exit_time, entry_time) >= ?")
+            args.append(lower)
+        if until is not None:
+            clauses.append("COALESCE(exit_time, entry_time) < ?")
+            args.append(until)
+        sql = f"SELECT * FROM auto_paper_trades WHERE {' AND '.join(clauses)} ORDER BY entry_time DESC LIMIT 500"
+        return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+    rows = await database._run_db(op)
+    closed = [r for r in rows if r.get("status") == "closed"]
+    open_rows = [r for r in rows if r.get("status") == "open"]
+    pnls = [float(r.get("pnl") or 0.0) for r in closed]
+    pcts = [float(r.get("pnl_pct") or 0.0) for r in closed]
+    wins = sum(1 for x in pnls if x > 0)
+    gain = sum(x for x in pnls if x > 0)
+    loss = -sum(x for x in pnls if x < 0)
+    by_reason: dict[str, dict] = {}
+    for r in closed:
+        b = by_reason.setdefault(str(r.get("exit_reason") or "-"), {"n": 0, "pnl": 0.0})
+        b["n"] += 1
+        b["pnl"] += float(r.get("pnl") or 0.0)
+    keep = ("id", "symbol", "status", "entry_price", "exit_price", "entry_time", "exit_time", "order_value_try",
+            "pnl", "pnl_pct", "exit_reason", "stop_loss", "take_profit", "notification_score",
+            "max_favorable_pct", "max_adverse_pct")
+    return {
+        "paper_only": True,
+        "source": SOURCE,
+        "status": snapshot(),
+        "summary": {
+            "total": len(rows),
+            "open": len(open_rows),
+            "closed": len(closed),
+            "wins": wins,
+            "win_rate": (wins / len(closed) * 100.0) if closed else 0.0,
+            "net_pnl_try": sum(pnls),
+            "avg_pnl_pct": (sum(pcts) / len(pcts)) if pcts else 0.0,
+            "best_pct": max(pcts) if pcts else 0.0,
+            "worst_pct": min(pcts) if pcts else 0.0,
+            "profit_factor": (gain / loss) if loss > 0 else None,
+        },
+        "by_exit_reason": [{"reason": k, **v} for k, v in sorted(by_reason.items(), key=lambda kv: -kv[1]["n"])],
+        "trades": [{k: r.get(k) for k in keep} for r in rows],
+    }

@@ -1,0 +1,252 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import SymbolLink from "../components/SymbolLink";
+import { API_BASE, apiRequest } from "../lib/api";
+import { fmtDateTime, formatFixed, formatPrice } from "../lib/format";
+
+type ScanRow = {
+  symbol: string;
+  price: number;
+  ch24: number;
+  score: number;
+  vol_regime: string;
+  atr14_pct: number | null;
+  g_buy: number | null;
+  f_ratio: number | null;
+  r15: number;
+  r1h: number;
+  r4h: number;
+  dist_ema: number;
+  dist_high20: number;
+  vol_ratio: number;
+  is_high: boolean;
+};
+
+type RecentSignal = {
+  symbol: string;
+  score: number;
+  ch24: number;
+  price: number;
+  vol_regime: string;
+  status: string | null;
+  reason: string | null;
+  at: number;
+};
+
+type Monitor = {
+  enabled: boolean;
+  min_score: number;
+  require_high: boolean;
+  ch24_max: number;
+  gap_min: number;
+  cooldown_min: number;
+  warmed: boolean;
+  scans?: number;
+  scored?: number;
+  high?: number;
+  signals?: number;
+  opened?: number;
+  last_scan?: number | null;
+  rows: ScanRow[];
+  recent_signals: RecentSignal[];
+};
+
+const REASON_LABELS: Record<string, string> = {
+  opened: "Paper açıldı",
+  cooldown: "Sembol bekleme süresinde",
+  position_already_open: "Sembolde açık pozisyon var",
+  paper_error: "Paper hatası",
+  paper_not_opened: "Paper açılmadı",
+};
+
+function pctCls(v: number | null | undefined): string {
+  if (v == null) return "text-bunker-muted";
+  return v > 0 ? "text-neon-green" : v < 0 ? "text-neon-red" : "text-white";
+}
+
+function pct(v: number | null | undefined, digits = 2): string {
+  return v == null ? "—" : `%${formatFixed(v, digits)}`;
+}
+
+export default function SnapshotRiseMonitorTab() {
+  const [data, setData] = useState<Monitor | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const res = await apiRequest(`${API_BASE}/api/auto-paper/snapshot-rise/monitor`, { cache: "no-store" });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.detail || "YÜKSELİR geçişi tarama verisi alınamadı");
+      setData(body as Monitor);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "YÜKSELİR geçişi tarama verisi alınamadı");
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(), 15000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  const rows = data?.rows ?? [];
+  const recent = data?.recent_signals ?? [];
+
+  return (
+    <section className="space-y-4">
+      <div className="card p-5 rounded-2xl border border-bunker-800 bg-bunker-950/60 shadow-xl space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-bunker-800/80 pb-3">
+          <div>
+            <h2 className="font-mono text-lg font-black text-lime-300 flex items-center gap-2">
+              <span>📈</span> YÜKSELİR GEÇİŞİ TARAMASI
+              {data && !data.enabled && (
+                <span className="rounded border border-neon-red/40 bg-neon-red/10 px-2 py-0.5 text-[10px] text-neon-red">KAPALI</span>
+              )}
+            </h2>
+            <p className="text-xs text-bunker-muted mt-1">
+              24s değişime göre ilk 16 TRY çifti dakikada bir puanlanır. Skor ≥ {data?.min_score ?? 6}
+              {data?.require_high ? ", volatilite rejimi HIGH" : ""} ve 24s değişim &lt; %{data?.ch24_max ?? 20} durumuna
+              yeni geçen semboller kapısız otonom paper işlem açar.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Link
+              href="/reports"
+              className="px-3 py-1.5 rounded-lg border border-lime-400/40 text-lime-200 hover:bg-lime-400/10 font-mono text-xs transition-colors"
+            >
+              Raporlar →
+            </Link>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="px-3 py-1.5 rounded-lg border border-bunker-700 text-white hover:border-bunker-500 font-mono text-xs active:scale-[0.97] transition-transform"
+            >
+              YENİLE
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <p role="alert" className="rounded-lg border border-neon-red/40 bg-neon-red/10 px-3 py-2 text-xs text-neon-red font-mono">
+            {error}
+          </p>
+        )}
+
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 font-mono tabular-nums">
+          <div className="rounded-lg border border-bunker-800 bg-bunker-900/50 p-3">
+            <p className="text-[10px] text-bunker-muted">PUANLANAN SEMBOL</p>
+            <p className="text-lg font-bold text-white mt-0.5">{data?.scored ?? 0}</p>
+          </div>
+          <div className="rounded-lg border border-bunker-800 bg-bunker-900/50 p-3">
+            <p className="text-[10px] text-bunker-muted">ŞU AN YÜKSELİR</p>
+            <p className="text-lg font-bold text-neon-green mt-0.5">{data?.high ?? 0}</p>
+          </div>
+          <div className="rounded-lg border border-bunker-800 bg-bunker-900/50 p-3">
+            <p className="text-[10px] text-bunker-muted">GEÇİŞ SİNYALİ</p>
+            <p className="text-lg font-bold text-yellow-300 mt-0.5">{data?.signals ?? 0}</p>
+          </div>
+          <div className="rounded-lg border border-bunker-800 bg-bunker-900/50 p-3">
+            <p className="text-[10px] text-bunker-muted">AÇILAN PAPER</p>
+            <p className="text-lg font-bold text-lime-300 mt-0.5">{data?.opened ?? 0}</p>
+          </div>
+          <div className="rounded-lg border border-bunker-800 bg-bunker-900/50 p-3">
+            <p className="text-[10px] text-bunker-muted">SON TARAMA</p>
+            <p className="text-xs font-semibold text-white mt-1.5">
+              {data?.last_scan ? fmtDateTime(data.last_scan) : "Bekleniyor..."}
+            </p>
+          </div>
+        </div>
+        <p className="text-[10px] text-bunker-muted font-mono">Sayaçlar sunucunun son yeniden başlatılmasından itibarendir.</p>
+      </div>
+
+      <div className="card p-5 rounded-2xl border border-bunker-800 bg-bunker-950/60 space-y-3">
+        <h3 className="font-mono text-sm font-bold text-white">SON TARAMA SATIRLARI</h3>
+        {rows.length === 0 ? (
+          <p className="text-xs text-bunker-muted font-mono py-3">Henüz tarama sonucu yok.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono tabular-nums">
+              <thead>
+                <tr className="border-b border-bunker-800 text-bunker-muted">
+                  <th className="py-2 pr-3">SEMBOL</th>
+                  <th className="py-2 pr-3">SKOR</th>
+                  <th className="py-2 pr-3">DURUM</th>
+                  <th className="py-2 pr-3">FİYAT</th>
+                  <th className="py-2 pr-3">24S</th>
+                  <th className="py-2 pr-3">15DK</th>
+                  <th className="py-2 pr-3">1SA</th>
+                  <th className="py-2 pr-3">4SA</th>
+                  <th className="py-2 pr-3">REJİM</th>
+                  <th className="py-2 pr-3">ALICI PAYI</th>
+                  <th className="py-2">VADELİ ORAN</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-bunker-900">
+                {rows.map((r) => (
+                  <tr key={r.symbol} className={r.is_high ? "bg-lime-500/5" : ""}>
+                    <td className="py-2 pr-3 font-bold"><SymbolLink symbol={r.symbol} /></td>
+                    <td className={`py-2 pr-3 font-bold ${r.score >= (data?.min_score ?? 6) ? "text-neon-green" : "text-white"}`}>{r.score}</td>
+                    <td className="py-2 pr-3">
+                      {r.is_high ? (
+                        <span className="rounded border border-lime-400/50 bg-lime-500/15 px-1.5 py-0.5 text-[10px] font-bold text-lime-300">YÜKSELİR</span>
+                      ) : (
+                        <span className="text-bunker-muted">—</span>
+                      )}
+                    </td>
+                    <td className="py-2 pr-3 text-white">{formatPrice(r.price)}</td>
+                    <td className={`py-2 pr-3 ${pctCls(r.ch24)}`}>{pct(r.ch24, 1)}</td>
+                    <td className={`py-2 pr-3 ${pctCls(r.r15)}`}>{pct(r.r15)}</td>
+                    <td className={`py-2 pr-3 ${pctCls(r.r1h)}`}>{pct(r.r1h)}</td>
+                    <td className={`py-2 pr-3 ${pctCls(r.r4h)}`}>{pct(r.r4h)}</td>
+                    <td className={`py-2 pr-3 ${r.vol_regime === "HIGH" ? "text-orange-300" : "text-bunker-muted"}`}>{r.vol_regime}</td>
+                    <td className="py-2 pr-3 text-white">{pct(r.g_buy, 1)}</td>
+                    <td className="py-2 text-white">{r.f_ratio == null ? "—" : formatFixed(r.f_ratio, 2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="card p-5 rounded-2xl border border-bunker-800 bg-bunker-950/60 space-y-3">
+        <h3 className="font-mono text-sm font-bold text-white">SON GEÇİŞ SİNYALLERİ</h3>
+        {recent.length === 0 ? (
+          <p className="text-xs text-bunker-muted font-mono py-3">Sunucu açıldığından beri geçiş sinyali yok.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono tabular-nums">
+              <thead>
+                <tr className="border-b border-bunker-800 text-bunker-muted">
+                  <th className="py-2 pr-3">ZAMAN</th>
+                  <th className="py-2 pr-3">SEMBOL</th>
+                  <th className="py-2 pr-3">SKOR</th>
+                  <th className="py-2 pr-3">FİYAT</th>
+                  <th className="py-2 pr-3">24S</th>
+                  <th className="py-2">SONUÇ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-bunker-900">
+                {recent.map((s) => (
+                  <tr key={`${s.symbol}-${s.at}`}>
+                    <td className="py-2 pr-3 text-bunker-muted">{fmtDateTime(s.at)}</td>
+                    <td className="py-2 pr-3 font-bold"><SymbolLink symbol={s.symbol} /></td>
+                    <td className="py-2 pr-3 text-white">{s.score}</td>
+                    <td className="py-2 pr-3 text-white">{formatPrice(s.price)}</td>
+                    <td className={`py-2 pr-3 ${pctCls(s.ch24)}`}>{pct(s.ch24, 1)}</td>
+                    <td className={`py-2 ${s.status === "opened" ? "text-neon-green" : "text-yellow-300"}`}>
+                      {REASON_LABELS[s.reason ?? ""] ?? s.reason ?? "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

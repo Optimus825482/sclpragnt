@@ -55,6 +55,16 @@ async def get_a5_multi_factor_paper_report(request: Request, day: date | None = 
     return await report(day, include_archived)
 
 
+@router.get("/api/reports/snapshot-rise")
+async def get_snapshot_rise_report(request: Request, day: date | None = None, include_archived: bool = False):
+    """YÜKSELİR geçişi (snapshot_rise) otonom paper işlemleri raporu."""
+    from app.api_common import require_admin
+    from app.snapshot_rise import report
+
+    require_admin(request)
+    return await report(day.isoformat() if day else None, include_archived)
+
+
 # ---------------------------------------------------------------------------
 # SİNYAL FİLTRE MODELİ (meta-label, R7) hazırlık durumu — 2026-12-05
 # ---------------------------------------------------------------------------
