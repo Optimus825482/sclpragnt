@@ -1176,7 +1176,7 @@ function AdminMonitoringPage() {
 
       {/* 4. SEKME NAVİGASYON ÇUBUĞU */}
       <div className="flex items-center justify-between border-b border-bunker-800 pb-2">
-        <div className="flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar tab-scroll-fade">
+        <div className="flex flex-wrap items-center gap-1 sm:gap-2">
           <button
             type="button"
             onClick={() => setActiveTab("candidates")}
@@ -2043,7 +2043,7 @@ export default function MonitoringPage() {
   return (
     <>
       <div className="page-shell px-4 sm:px-0 pt-3 pb-2 border-b border-bunker-800" role="tablist" aria-label="Radar sayfası sekmeleri">
-        <div className="flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar">
+        <div className="flex flex-wrap items-center gap-1 sm:gap-2">
           <button type="button" role="tab" aria-selected={topTab === "radar"} onClick={() => pickTab("radar")} className={tabCls(topTab === "radar")}>
             🎯 RADAR
           </button>
