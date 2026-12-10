@@ -773,12 +773,59 @@ async def try_open_from_notification(notification: dict) -> dict | None:
     burada bir kez Radar tarama loguna işlenir; çağıranlar ayrıca kapı/log uygulamaz."""
     result = None
     try:
+        if (notification or {}).get("source") == UNGATED_SOURCE:
+            result = await _open_ungated(notification)
+            return result
         result = await _push_gate(notification)
         if result is None:
             result = await _try_open_impl(notification)
         return result
     finally:
         _note_scan_log(notification, result)
+
+
+#: 2026-12-10 (Erkan: "herhangi bir gate'e takılmadan"): tarama snapshot
+#: "YÜKSELİR'e yeni geçiş" kaynağı (app/snapshot_rise.py) giriş kapılarının
+#: TAMAMINI atlar. Yalnız bu kaynak; başka kaynak bu yola giremez.
+UNGATED_SOURCE = "snapshot_rise"
+
+
+async def _open_ungated(notification: dict) -> dict | None:
+    """Kapısız PAPER açılışı — yalnız yapısal sınırlar: ana şalter, sembolde
+    açık/bekleyen pozisyon, min emir tutarı (`_open_new_trade` içinde).
+
+    Skor, ATR, dedup, rejim, LLM, sessiz saat, cooldown, küme freni, tazelik,
+    MTF, max açık pozisyon, likidite, hacim bandı, 1 dk teyit ve maker bekleme
+    UYGULANMAZ; giriş anında taker dolumla açılır. Gerçek emir gönderilmez."""
+    symbol = str(notification.get("symbol") or "").upper()
+    try:
+        settings = await get_auto_paper_settings()
+        if not settings.get("enabled", True):
+            return _blocked(symbol or "?", "auto_paper_disabled")
+        if not symbol:
+            return None
+        if symbol in _PENDING_MAKER or await database.get_open_auto_paper_trade(symbol):
+            return _blocked(symbol, "already_open")
+        price = 0.0
+        try:
+            price = float((market.get_ticker(symbol) or {}).get("last_price") or 0.0)
+        except Exception:  # noqa: BLE001 — canlı fiyat yoksa sinyal fiyatı kullanılır
+            price = 0.0
+        if price <= 0:
+            price = float(notification.get("price") or 0.0)
+        if price <= 0:
+            return _blocked(symbol, "no_price")
+        notification = {**notification, "_paper_diagnostics": {"schema_version": 1, "ungated": True}}
+        # max açık pozisyon tavanı DB işleminde de uygulanır → bu kaynak için 0 (sınırsız).
+        result = await _open_new_trade(symbol, notification, price, {**settings, "max_open_positions": 0})
+        if not isinstance(result, dict):
+            return _blocked(symbol, "open_rejected", price=price)
+        if result.get("status") not in ("opened", "blocked"):
+            return _blocked(symbol, "already_open")
+        return result
+    except Exception as exc:
+        logger.exception("auto_paper ungated: %s", exc)
+        return _blocked(symbol or "?", f"exception:{type(exc).__name__}", error=str(exc)[:160])
 
 
 # ---------------------------------------------------------------------------
@@ -4998,6 +5045,8 @@ def _entry_source_of(notification_key) -> tuple[str | None, str | None]:
         return "large_move_confluence", (parts[2] if len(parts) > 2 and parts[2] else None)
     if key.startswith("tt:"):
         return "tarama_target", None
+    if key.startswith("sr:"):
+        return "snapshot_rise", None
     if key.startswith("super:"):
         return "super_scan", None
     return None, None
@@ -5078,6 +5127,14 @@ async def get_tarama_target_status():
     from app import tarama_target
 
     return tarama_target.snapshot()
+
+
+@router.get("/api/auto-paper/snapshot-rise/status")
+async def get_snapshot_rise_status():
+    """Tarama snapshot "YÜKSELİR'e yeni geçiş" kapısız paper döngüsünün durumu (2026-12-10)."""
+    from app import snapshot_rise
+
+    return snapshot_rise.snapshot()
 
 
 @router.get("/api/auto-paper/macd-exit-shadow/summary")

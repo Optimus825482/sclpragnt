@@ -92,13 +92,25 @@ const SOURCE_BADGE_META: Record<string, { label: string; cls: string }> = {
   large_move_confluence: { label: "BH KONSENSÜS", cls: "border-fuchsia-400/50 bg-fuchsia-500/15 text-fuchsia-300" },
   // 2026-12-08: TARAMA hedef modeli (pT, 60 dk +%1,65) otonom paper girişi.
   tarama_target: { label: "TARAMA", cls: "border-cyan-400/50 bg-cyan-500/15 text-cyan-300" },
+  // 2026-12-10: tarama snapshot "YÜKSELİR'e yeni geçiş" kapısız otonom paper girişi.
+  snapshot_rise: { label: "YÜKSELİR GEÇİŞ", cls: "border-lime-400/50 bg-lime-500/15 text-lime-300" },
 };
 // Otonom paper girişinde Vadeli Ateşleme aşaması (backend `entry_stage`) → UI etiketi.
 const IGNITION_STAGE_LABEL: Record<string, string> = { IGNITION: "ATEŞLEME", BUILDING: "KIVILCIM" };
 
 function EntrySourceBadge({ source, stage }: { source?: string | null; stage?: string | null }) {
-  if (!source || !["futures_ignition", "large_move_confluence", "tarama_target"].includes(source)) return null;
+  if (!source || !["futures_ignition", "large_move_confluence", "tarama_target", "snapshot_rise"].includes(source)) return null;
   const meta = SOURCE_BADGE_META[source];
+  if (source === "snapshot_rise") {
+    return (
+      <span
+        className={`inline-flex items-center rounded border px-1.5 py-0.2 font-mono text-[10px] font-bold ${meta.cls}`}
+        title="Tarama snapshot: YÜKSELİR'e yeni geçiş (skor ≥ 6/7, 24s %5–20) — kapısız otonom paper girişi"
+      >
+        📈 {meta.label}
+      </span>
+    );
+  }
   if (source === "tarama_target") {
     return (
       <span
@@ -134,6 +146,7 @@ const SOURCE_BADGE_COMPACT: Record<string, string> = {
   futures_ignition: "V.ATEŞ",
   large_move_confluence: "BH.KONS",
   tarama_target: "TARAMA",
+  snapshot_rise: "YÜKS.GEÇİŞ",
 };
 
 function SourceBadges({ sources, compact = false }: { sources?: string[] | null; compact?: boolean }) {

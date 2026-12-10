@@ -1340,6 +1340,10 @@ async def startup_services():
     from app.tarama_target import run_background_loop as run_tarama_target_loop
 
     _start_background(run_tarama_target_loop, "tarama-target")
+    # 2026-12-10: tarama snapshot "YÜKSELİR'e yeni geçiş" → KAPISIZ otonom PAPER.
+    from app.snapshot_rise import run_background_loop as run_snapshot_rise_loop
+
+    _start_background(run_snapshot_rise_loop, "snapshot-rise")
     await asyncio.sleep(_yield)
     _start_background(macd_monitor_start_loop, "macd-monitor")
     await asyncio.sleep(_yield)
