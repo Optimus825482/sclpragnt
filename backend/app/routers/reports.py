@@ -55,24 +55,6 @@ async def get_a5_multi_factor_paper_report(request: Request, day: date | None = 
     return await report(day, include_archived)
 
 
-@router.get("/api/reports/m5-squeeze-monitor")
-async def get_m5_squeeze_monitor(request: Request):
-    from app.api_common import require_admin
-    from app.m5_squeeze_paper import monitor_snapshot
-
-    require_admin(request)
-    return await monitor_snapshot(market)
-
-
-@router.get("/api/reports/m5-squeeze-paper")
-async def get_m5_squeeze_paper_report(request: Request, day: date | None = None, include_archived: bool = False):
-    from app.api_common import require_admin
-    from app.m5_squeeze_paper import report
-
-    require_admin(request)
-    return await report(day, include_archived)
-
-
 # ---------------------------------------------------------------------------
 # SİNYAL FİLTRE MODELİ (meta-label, R7) hazırlık durumu — 2026-12-05
 # ---------------------------------------------------------------------------

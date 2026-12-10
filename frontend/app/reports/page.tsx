@@ -22,7 +22,6 @@ const MacdMtfTab = lazy(() => import("./MacdMtfTab"));
 const DailyFirstNotificationTab = lazy(() => import("./DailyFirstNotificationTab"));
 const CombinedRisingTab = lazy(() => import("./CombinedRisingTab"));
 const A5MultiFactorPaperTab = lazy(() => import("./A5MultiFactorPaperTab"));
-const M5SqueezePaperTab = lazy(() => import("./M5SqueezePaperTab"));
 const MetaLabelStatusTab = lazy(() => import("./MetaLabelStatusTab"));
 const EntryShadowTab = lazy(() => import("./EntryShadowTab"));
 const MacdExitShadowTab = lazy(() => import("./MacdExitShadowTab"));
@@ -1698,7 +1697,7 @@ function SelfLearningTab() {
 function AdminReportsPage() {
   const { role } = useAuth();
   const isAdmin = role === "admin";
-  const [tab, setTab] = useState<"overview" | "radar" | "positions" | "symbols" | "mtf" | "daily_first" | "daily_rising" | "a5_multi_factor" | "m5_squeeze_paper" | "meta_label" | "entry_shadow" | "macd_exit_shadow" | "calibration_impact" | "advanced">("overview");
+  const [tab, setTab] = useState<"overview" | "radar" | "positions" | "symbols" | "mtf" | "daily_first" | "daily_rising" | "a5_multi_factor" | "meta_label" | "entry_shadow" | "macd_exit_shadow" | "calibration_impact" | "advanced">("overview");
   const [advancedSubTab, setAdvancedSubTab] = useState("velocity");
   // VARSAYILAN: "bu deploy" görünümü. `day=all` + arşiv kapalı = yalnız rapor
   // başlangıcı (2026-10-07 11:30) SONRASI veri. `selectedDay` bir güne
@@ -1723,7 +1722,6 @@ function AdminReportsPage() {
     { id: "radar", label: "🎯 Sinyal & Hedef Başarısı", icon: "🎯" },
     { id: "positions", label: "💼 Otonom Pozisyonlar", icon: "💼" },
     { id: "a5_multi_factor", label: "⚡ A5 Çoklu-Faktör 1s", icon: "⚡" },
-    { id: "m5_squeeze_paper", label: "🌀 M5 Squeeze Paper", icon: "🌀" },
     { id: "symbols", label: "📈 Sembol Başarısı", icon: "📈" },
     { id: "mtf", label: "🧠 MTF Konfluans", icon: "🧠" },
     { id: "daily_first", label: "🔔 Günün ilk bildirimi", icon: "🔔" },
@@ -1872,7 +1870,6 @@ function AdminReportsPage() {
         {tab === "daily_first" && <DailyFirstNotificationTab />}
         {tab === "daily_rising" && <CombinedRisingTab includeArchived={includeArchived} />}
         {tab === "a5_multi_factor" && isAdmin && <A5MultiFactorPaperTab day={selectedDay} includeArchived={includeArchived} />}
-        {tab === "m5_squeeze_paper" && isAdmin && <M5SqueezePaperTab day={selectedDay} includeArchived={includeArchived} />}
         {tab === "meta_label" && isAdmin && <MetaLabelStatusTab />}
         {tab === "entry_shadow" && isAdmin && <EntryShadowTab />}
         {tab === "macd_exit_shadow" && isAdmin && <MacdExitShadowTab />}

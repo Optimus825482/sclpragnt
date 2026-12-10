@@ -1328,9 +1328,6 @@ async def startup_services():
     from app.a5_multi_factor_paper import run as run_a5_multi_factor_paper
 
     _start_background(lambda: run_a5_multi_factor_paper(market), "a5-multi-factor-paper")
-    from app.m5_squeeze_paper import run as run_m5_squeeze_paper
-
-    _start_background(lambda: run_m5_squeeze_paper(market, analyzer), "m5-squeeze-paper")
     # 2026-12-06: takma adsız başlatma — kablolama testi (`test_loop_wiring`) gerçek
     # döngü adını görsün. Bu döngü KIVILCIM/ATEŞLEME otonom paper girişlerini de üretir.
     from app.futures_ignition import run_background_loop
