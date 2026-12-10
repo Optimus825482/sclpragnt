@@ -15,6 +15,8 @@ type ScanRow = {
   atr14_pct: number | null;
   g_buy: number | null;
   f_ratio: number | null;
+  r1?: number | null;
+  r5?: number | null;
   r15: number;
   r1h: number;
   r4h: number;
@@ -208,10 +210,12 @@ export default function SnapshotRiseMonitorTab() {
                   <th className="py-2 pr-3">SKOR</th>
                   <th className="py-2 pr-3">ROZET</th>
                   <th className="py-2 pr-3">FİYAT</th>
-                  <th className="py-2 pr-3">24S</th>
+                  <th className="py-2 pr-3" title="Önceki taramaya göre değişim (yaklaşık 1 dakika)">1DK</th>
+                  <th className="py-2 pr-3">5DK</th>
                   <th className="py-2 pr-3">15DK</th>
                   <th className="py-2 pr-3">1SA</th>
                   <th className="py-2 pr-3">4SA</th>
+                  <th className="py-2 pr-3" title="Son 24 saatlik değişim">1G</th>
                   <th className="py-2 pr-3">1SA OLASILIK</th>
                   <th className="py-2 pr-3">REJİM</th>
                   <th className="py-2 pr-3">ALICI PAYI</th>
@@ -225,10 +229,12 @@ export default function SnapshotRiseMonitorTab() {
                     <td className={`py-2 pr-3 font-bold ${r.score >= 6 ? "text-neon-green" : "text-white"}`}>{r.score}</td>
                     <td className="py-2 pr-3"><RowBadge badge={r.badge} label={r.badge_label} warn={r.warn} /></td>
                     <td className="py-2 pr-3 text-white">{formatPrice(r.price)}</td>
-                    <td className={`py-2 pr-3 ${pctCls(r.ch24)}`}>{pct(r.ch24, 1)}</td>
+                    <td className={`py-2 pr-3 ${pctCls(r.r1)}`}>{pct(r.r1)}</td>
+                    <td className={`py-2 pr-3 ${pctCls(r.r5)}`}>{pct(r.r5)}</td>
                     <td className={`py-2 pr-3 ${pctCls(r.r15)}`}>{pct(r.r15)}</td>
                     <td className={`py-2 pr-3 ${pctCls(r.r1h)}`}>{pct(r.r1h)}</td>
                     <td className={`py-2 pr-3 ${pctCls(r.r4h)}`}>{pct(r.r4h)}</td>
+                    <td className={`py-2 pr-3 ${pctCls(r.ch24)}`}>{pct(r.ch24, 1)}</td>
                     <td className="py-2 pr-3 text-white">{pct(r.h60_prob, 0)}</td>
                     <td className={`py-2 pr-3 ${r.vol_regime === "HIGH" ? "text-orange-300" : "text-bunker-muted"}`}>{r.vol_regime}</td>
                     <td className="py-2 pr-3 text-white">{pct(r.g_buy, 1)}</td>

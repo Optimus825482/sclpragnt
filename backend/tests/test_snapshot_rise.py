@@ -377,3 +377,18 @@ def test_stale_klines_detected():
     assert not sr.klines_stale(fresh, now_ms)
     assert sr.klines_stale(dead, now_ms)
     assert sr.klines_stale([], now_ms)
+
+
+def test_r5_and_r1_display_fields():
+    row = sr.evaluate("XTRY", _klines(RISING), 8.0)
+    assert row["r5"] == pytest.approx((RISING[-1] / RISING[-2] - 1) * 100)
+    sr._PREV_PRICE.clear()
+    rows = [{"symbol": "ATRY", "price": 100.0}]
+    sr.stamp_r1(rows, now=1000.0)
+    assert rows[0]["r1"] is None  # ilk tarama: önceki fiyat yok
+    rows = [{"symbol": "ATRY", "price": 101.0}]
+    sr.stamp_r1(rows, now=1060.0)
+    assert rows[0]["r1"] == pytest.approx(1.0)
+    rows = [{"symbol": "ATRY", "price": 102.0}]
+    sr.stamp_r1(rows, now=2000.0)
+    assert rows[0]["r1"] is None  # önceki fiyat bayat

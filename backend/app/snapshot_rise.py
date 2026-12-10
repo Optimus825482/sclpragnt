@@ -388,7 +388,7 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
         prev = cl[n - 1 - back] if n > back else 0.0
         return (s0 - prev) / prev * 100.0 if prev > 0 else 0.0
 
-    r15, r1h, r4h = ret(3), ret(12), ret(48)
+    r5, r15, r1h, r4h = ret(1), ret(3), ret(12), ret(48)
     e9, e20, e50 = _ema_last(cl, 9), _ema_last(cl, 20), _ema_last(cl, 50)
     sma99 = sum(cl[-99:]) / 99.0 if n >= 99 else sum(cl) / n
     dist_ema = (s0 - e20) / e20 * 100.0 if e20 > 0 else 0.0
@@ -425,8 +425,24 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
         "is_trap": g_buy is not None and f_ratio is not None and f_ratio >= 1.45 and g_buy < 45.0,
     }
     return {"symbol": symbol, "price": s0, **sub, "vol_regime": regime, "g_buy": g_buy, "f_ratio": f_ratio,
-            "r15": r15, "r1h": r1h, "r4h": r4h, "dist_ema": dist_ema, "dist_high20": dist_high20,
+            "r5": r5, "r15": r15, "r1h": r1h, "r4h": r4h, "dist_ema": dist_ema, "dist_high20": dist_high20,
             "vol_ratio": vol_ratio, **feats, **classify(feats), "bar_ms": int(float(klines[-1][0]))}
+
+
+#: sembol → (zaman, fiyat): önceki taramadaki fiyat (yalnız gösterim; 1 dk değişim).
+_PREV_PRICE: dict[str, tuple[float, float]] = {}
+
+
+def stamp_r1(rows: list[dict], now: float | None = None) -> None:
+    """Her satıra `r1` (önceki taramaya göre ~1 dk değişim, %) yazar. Önceki fiyat 30–150 sn
+    aralığında değilse None. Skoru ve rozeti etkilemez."""
+    now = time.time() if now is None else now
+    for row in rows:
+        prev = _PREV_PRICE.get(row["symbol"])
+        row["r1"] = None
+        if prev and 30.0 <= now - prev[0] <= 150.0 and prev[1] > 0:
+            row["r1"] = (row["price"] / prev[1] - 1.0) * 100.0
+        _PREV_PRICE[row["symbol"]] = (now, row["price"])
 
 
 def is_high(row: dict | None) -> bool:
@@ -586,6 +602,7 @@ async def scan_once() -> list[dict]:
                 return None
 
     scored = [r for r in await asyncio.gather(*(one(*u) for u in universe)) if r]
+    stamp_r1(scored)
     STATS["scored"] = len(scored)
     STATS["high"] = sum(1 for r in scored if is_high(r))
     STATS["top"] = [{"symbol": r["symbol"], "score": r["score"], "badge": r.get("badge_label"),
