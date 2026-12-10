@@ -1255,7 +1255,7 @@ function AdminMonitoringPage() {
                 : "text-bunker-muted hover:text-white hover:bg-bunker-900"
             }`}
           >
-            <span>📈</span> YÜKSELİR Geçişi
+            <span>📈</span> Rozet Taraması
           </button>
 
           <button

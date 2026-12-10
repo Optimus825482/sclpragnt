@@ -19,10 +19,12 @@ type Trade = {
   exit_reason: string | null;
   max_favorable_pct: number | null;
   max_adverse_pct: number | null;
+  badge?: string | null;
+  badge_label?: string | null;
 };
 
 type Report = {
-  status: { enabled: boolean; min_score: number; ch24_max: number; cooldown_min: number };
+  status: { enabled: boolean; cooldown_min: number };
   summary: {
     total: number;
     open: number;
@@ -35,6 +37,7 @@ type Report = {
     worst_pct: number;
     profit_factor: number | null;
   };
+  by_badge?: { badge: string | null; label: string; total: number; closed: number; wins: number; win_rate: number; pnl: number; avg_pnl_pct: number }[];
   by_exit_reason: { reason: string; n: number; pnl: number }[];
   trades: Trade[];
 };
@@ -98,14 +101,14 @@ export default function SnapshotRiseTab({
       <div className="card p-5 rounded-2xl border border-bunker-800 bg-bunker-950/60 space-y-4">
         <div>
           <h2 className="font-mono text-lg font-black text-lime-300 flex items-center gap-2">
-            <span>📈</span> YÜKSELİR GEÇİŞİ — OTONOM PAPER
+            <span>📈</span> ROZET SİNYALLERİ — OTONOM PAPER
             {!data.status.enabled && (
               <span className="rounded border border-neon-red/40 bg-neon-red/10 px-2 py-0.5 text-[10px] text-neon-red">KAPALI</span>
             )}
           </h2>
           <p className="text-xs text-bunker-muted mt-1">
-            Tarama skoru ≥ {data.status.min_score} ve 24s değişim &lt; %{data.status.ch24_max} durumuna yeni geçen sembollerde
-            giriş kapıları uygulanmadan açılan paper işlemler. Kâr/zarar komisyon dahil nettir.
+            TEMİZ A++, ERKEN ROKET, A+ ROKET, ROKET ya da A+ YÜKSELİR rozetine yeni geçen sembollerde giriş kapıları
+            uygulanmadan açılan paper işlemler. Kâr/zarar komisyon dahil nettir.
           </p>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-6 gap-3 font-mono tabular-nums">
@@ -137,6 +140,34 @@ export default function SnapshotRiseTab({
             <p className="text-lg font-bold text-white mt-0.5">{s.profit_factor == null ? "—" : formatFixed(s.profit_factor, 2)}</p>
           </div>
         </div>
+        {(data.by_badge?.length ?? 0) > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono tabular-nums">
+              <thead>
+                <tr className="border-b border-bunker-800 text-bunker-muted">
+                  <th className="py-2 pr-3">ROZET</th>
+                  <th className="py-2 pr-3">İŞLEM</th>
+                  <th className="py-2 pr-3">KAPALI</th>
+                  <th className="py-2 pr-3">KAZANMA</th>
+                  <th className="py-2 pr-3">ORT. NET %</th>
+                  <th className="py-2">NET K/Z</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-bunker-900">
+                {data.by_badge!.map((b) => (
+                  <tr key={b.badge ?? "eski"}>
+                    <td className="py-2 pr-3 font-bold text-lime-300">{b.label}</td>
+                    <td className="py-2 pr-3 text-white">{b.total}</td>
+                    <td className="py-2 pr-3 text-white">{b.closed}</td>
+                    <td className="py-2 pr-3 text-white">{b.closed ? `%${formatFixed(b.win_rate, 1)}` : "—"}</td>
+                    <td className={`py-2 pr-3 ${cls(b.avg_pnl_pct)}`}>{b.closed ? `%${formatFixed(b.avg_pnl_pct, 2)}` : "—"}</td>
+                    <td className={`py-2 ${cls(b.pnl)}`}>{formatSignedTL(b.pnl)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
         {data.by_exit_reason.length > 0 && (
           <div className="flex flex-wrap gap-2 font-mono text-[11px]">
             {data.by_exit_reason.map((b) => (
@@ -151,13 +182,14 @@ export default function SnapshotRiseTab({
       <div className="card p-5 rounded-2xl border border-bunker-800 bg-bunker-950/60 space-y-3">
         <h3 className="font-mono text-sm font-bold text-white">İŞLEMLER ({data.trades.length})</h3>
         {data.trades.length === 0 ? (
-          <p className="text-xs text-bunker-muted font-mono py-3">Bu dönemde YÜKSELİR geçişi işlemi yok.</p>
+          <p className="text-xs text-bunker-muted font-mono py-3">Bu dönemde rozet sinyali işlemi yok.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs font-mono tabular-nums">
               <thead>
                 <tr className="border-b border-bunker-800 text-bunker-muted">
                   <th className="py-2 pr-3">SEMBOL</th>
+                  <th className="py-2 pr-3">ROZET</th>
                   <th className="py-2 pr-3">DURUM</th>
                   <th className="py-2 pr-3">GİRİŞ</th>
                   <th className="py-2 pr-3">ÇIKIŞ</th>
@@ -173,6 +205,7 @@ export default function SnapshotRiseTab({
                 {data.trades.map((t) => (
                   <tr key={t.id}>
                     <td className="py-2 pr-3 font-bold"><SymbolLink symbol={t.symbol} /></td>
+                    <td className="py-2 pr-3 text-lime-300 whitespace-nowrap">{t.badge_label ?? "—"}</td>
                     <td className={`py-2 pr-3 ${t.status === "open" ? "text-yellow-300" : "text-bunker-muted"}`}>
                       {t.status === "open" ? "AÇIK" : "KAPALI"}
                     </td>

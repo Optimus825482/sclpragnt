@@ -1,4 +1,4 @@
-"""Tarama snapshot "YÜKSELİR'e yeni geçiş" sinyali → KAPISIZ otonom PAPER (2026-12-10, Erkan).
+"""Tarama snapshot rozet sinyali (TEMİZ A++ / ROKET / A+) → KAPISIZ otonom PAPER (2026-12-10, Erkan).
 
 BinanceTRMonitor masaüstü uygulamasının tarama skorunun birebir Python kopyası
 (`binance-tr-app/src/scanner.rs::run_scan` + `analyze_candidate`). Evren ve
@@ -19,12 +19,29 @@ skor aynen:
   skor   : toplam; ≥ 6 = YÜKSELİR
   vol_regime : ATR14% son 100 mumun ATR% dağılımında ≥ p66 HIGH, ≤ p33 LOW
 
-Sinyal (`scan_snapshots.csv` incelemesi, 45 saat, 40.777 tekil satır;
-project-files `analiz/scan-snapshots-incelemesi_2026-12-10.md`): skor ≥ 6,
-vol_regime = HIGH, 24s değişim < %20 ve sembol en az 10 dk bu durumda
-DEĞİLKEN bu duruma geçiş. Aynı veride: 407 olay, 60 dk ileri getiri ort.
-+%1,08 (saatlik blok t≈3,8; iki yarıda da artı; en iyi 7 coin hariç +%0,54).
-Komisyon/kayma hariç, tek piyasa dönemi.
+Giriş (2026-12-11, Erkan: "bunlarda otonom işlem açılsın, YÜKSELİR'lerde
+değil"): yalnız masaüstü uygulamasının rozet kuralları (scanner.rs satır
+1565–1601, `main.rs` rozet sırası) paper açar; düz YÜKSELİR açmaz.
+
+  uyarı        : ŞİŞMİŞ  = ch24 ≥ 15 ve chop14 < 42 ve atr14% ≥ 1,2
+                 TESTERE = chop14 ≥ 62            → uyarılı satır HİÇ açmaz
+  ERKEN ROKET  : ROKET ve ch24 < 18 ve Ichimoku ABOVE ve −DI14 < 20 ve
+                 BTC'ye göre 4 sa fark ≥ %3
+  TEMİZ A++    : uyarı yok, tuzak yok, VPVR ABOVE_VA, baz > −%0,1 ve
+                 (ch24 < 12 veya h60 olasılık ≥ %58)
+  A+ ROKET     : A+ ve ROKET birlikte
+  ROKET        : uyarı yok, tuzak yok, atr14% ≥ 1,4, VPVR ABOVE_VA, EMA
+                 dizilimi boğa (9>20>50>SMA99), baz > −%0,1
+  A+ YÜKSELİR  : uyarı yok, YÜKSELİR, h60 olasılık ≥ %60, h60 yukarı ≥ %1,5,
+                 RSI14 ≥ 62, CVD20 > 0, SuperTrend boğa, Ichimoku INSIDE değil
+
+h60 (1 sa ufuk): scanner 16.000 yollu Monte Carlo koşturur; burada aynı
+GBM'in kapalı formu kullanılır (aynı beklenti, örnekleme gürültüsü yok).
+Sembol en az 10 dk rozetsizken rozete geçince paper açılır. Rozet
+`notification_key` (`sr:<SEMBOL>:<ROZET>:<ms>`) ve kanıtta saklanır.
+`scan_snapshots.csv` (45 saat) üzerinde: 333 rozet geçişi, 60 dk ileri getiri
+ort. +%0,90 (TEMİZ 171 olay +%0,74; A+ 136 olay +%1,35; ROKET 19 ve ERKEN 7
+olay eksi, örnek çok küçük). Komisyon/kayma hariç, tek piyasa dönemi.
 
 Erkan'ın isteği: hiçbir giriş kapısına takılmadan paper açsın. Bu kaynak
 `auto_paper.try_open_from_notification` içinde `_open_ungated` yoluna gider:
@@ -36,9 +53,6 @@ Yalnız PAPER — gerçek emir göndermez.
 
 Bayraklar (os.getenv):
   SNAPSHOT_RISE_ENABLED         vars. 1
-  SNAPSHOT_RISE_MIN_SCORE       vars. 6
-  SNAPSHOT_RISE_REQUIRE_HIGH    vars. 1    (vol_regime = HIGH şartı)
-  SNAPSHOT_RISE_CH24_MAX        vars. 20   (24s değişim tavanı, %)
   SNAPSHOT_RISE_GAP_MIN         vars. 10   ("yeni geçiş" için sinyalsiz süre)
   SNAPSHOT_RISE_COOLDOWN_MIN    vars. 60   (sembol başına, açılış sonrası)
   SNAPSHOT_RISE_TARGET_PCT      vars. 2.0  (paper TP hedefi)
@@ -50,7 +64,9 @@ import asyncio
 from collections import deque
 import json
 import logging
+import math
 import os
+from statistics import NormalDist
 import time
 import urllib.request
 
@@ -78,18 +94,6 @@ def _env_float(name: str, default: float) -> float:
 
 def enabled() -> bool:
     return str(os.getenv("SNAPSHOT_RISE_ENABLED", "1")).strip().lower() not in {"0", "false", "no", "off", ""}
-
-
-def min_score() -> float:
-    return _env_float("SNAPSHOT_RISE_MIN_SCORE", 6.0)
-
-
-def ch24_max() -> float:
-    return _env_float("SNAPSHOT_RISE_CH24_MAX", 20.0)
-
-
-def require_high() -> bool:
-    return str(os.getenv("SNAPSHOT_RISE_REQUIRE_HIGH", "1")).strip().lower() not in {"0", "false", "no", "off", ""}
 
 
 def gap_sec() -> float:
@@ -180,9 +184,188 @@ def f_ratio_from(fut_klines: list | None, now_ms: float) -> float | None:
     return t / (qv - t) if qv > t else None
 
 
+# ---------------------------------------------------------------------------
+# Rozet göstergeleri (scanner.rs birebir)
+# ---------------------------------------------------------------------------
+def _ema_series(values: list[float], period: int) -> list[float]:
+    k = 2.0 / (period + 1)
+    e = values[0]
+    out = [e]
+    for x in values[1:]:
+        e = x * k + e * (1 - k)
+        out.append(e)
+    return out
+
+
+def rsi_last(cl: list[float], period: int = 14) -> float:
+    """scanner.rs::rsi_series son değeri (Wilder)."""
+    if len(cl) <= period:
+        return 50.0
+    gain = loss = 0.0
+    for i in range(1, period + 1):
+        d = cl[i] - cl[i - 1]
+        if d > 0:
+            gain += d
+        else:
+            loss -= d
+    avg_g, avg_l = gain / period, loss / period
+    for i in range(period + 1, len(cl)):
+        d = cl[i] - cl[i - 1]
+        avg_g = (avg_g * (period - 1) + (d if d > 0 else 0.0)) / period
+        avg_l = (avg_l * (period - 1) + (-d if d < 0 else 0.0)) / period
+    return 100.0 if avg_l == 0 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
+
+
+def minus_di_last(hi: list[float], lo: list[float], cl: list[float], period: int = 14) -> float:
+    """scanner.rs::compute_atr_and_adx içindeki son −DI."""
+    n = len(cl)
+    if n < period + 2:
+        return 0.0
+    tr, mdm = [0.0] * n, [0.0] * n
+    for i in range(1, n):
+        tr[i] = max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1]))
+        up, dn = hi[i] - hi[i - 1], lo[i - 1] - lo[i]
+        if dn > up and dn > 0:
+            mdm[i] = dn
+    s_tr, s_mdm = sum(tr[1:period + 1]), sum(mdm[1:period + 1])
+    last = 0.0
+    for i in range(period + 1, n):
+        s_tr = s_tr - (s_tr / period) + tr[i]
+        s_mdm = s_mdm - (s_mdm / period) + mdm[i]
+        if s_tr > 0:
+            last = 100.0 * s_mdm / s_tr
+    return last
+
+
+def supertrend_bull(hi: list[float], lo: list[float], cl: list[float], atr: list[float], mult: float = 3.0) -> bool:
+    n = len(cl)
+    if n < 15:
+        return True
+    bull = True
+    final_upper = (hi[14] + lo[14]) / 2.0 + mult * atr[14]
+    final_lower = (hi[14] + lo[14]) / 2.0 - mult * atr[14]
+    for i in range(15, n):
+        hl2 = (hi[i] + lo[i]) / 2.0
+        basic_upper, basic_lower = hl2 + mult * atr[i], hl2 - mult * atr[i]
+        if basic_upper < final_upper or cl[i - 1] > final_upper:
+            final_upper = basic_upper
+        if basic_lower > final_lower or cl[i - 1] < final_lower:
+            final_lower = basic_lower
+        if bull and cl[i] < final_lower:
+            bull = False
+        elif not bull and cl[i] > final_upper:
+            bull = True
+    return bull
+
+
+def ichimoku_cloud_pos(hi: list[float], lo: list[float], cl: list[float]) -> str:
+    def mid(period: int) -> float:
+        return (max(hi[-period:]) + min(lo[-period:])) / 2.0
+
+    span_a, span_b = (mid(9) + mid(26)) / 2.0, mid(52)
+    price = cl[-1]
+    return "ABOVE" if price > max(span_a, span_b) else "BELOW" if price < min(span_a, span_b) else "INSIDE"
+
+
+def vpvr_pos(hi: list[float], lo: list[float], cl: list[float], qv: list[float], bins_n: int = 24) -> str:
+    """Hacim profili (24 kova, POC çevresinde %70 değer alanı) → fiyatın konumu."""
+    n = len(cl)
+    p_min, p_max = min(lo), max(hi)
+    if n < 10 or p_max <= p_min:
+        return "IN_VA"
+    step = (p_max - p_min) / bins_n
+    bins = [0.0] * bins_n
+    for i in range(n):
+        tp = (hi[i] + lo[i] + cl[i]) / 3.0
+        bins[min(bins_n - 1, max(0, int(math.floor((tp - p_min) / step))))] += qv[i]
+    poc = 0
+    for i, v in enumerate(bins):
+        if v > bins[poc]:
+            poc = i
+    target = sum(bins) * 0.70
+    acc, lo_i, hi_i = bins[poc], poc, poc
+    while acc < target and (lo_i > 0 or hi_i + 1 < bins_n):
+        left_v = bins[lo_i - 1] if lo_i > 0 else -1.0
+        right_v = bins[hi_i + 1] if hi_i + 1 < bins_n else -1.0
+        if right_v >= left_v and hi_i + 1 < bins_n:
+            hi_i += 1
+            acc += bins[hi_i]
+        elif lo_i > 0:
+            lo_i -= 1
+            acc += bins[lo_i]
+        else:
+            break
+    vah, val = p_min + (hi_i + 1.0) * step, p_min + lo_i * step
+    return "ABOVE_VA" if cl[-1] > vah else "BELOW_VA" if cl[-1] < val else "IN_VA"
+
+
+def choppiness(hi: list[float], lo: list[float], cl: list[float], period: int = 14) -> float:
+    n = len(cl)
+    if n <= period:
+        return 50.0
+    sum_tr = sum(max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1])) for i in range(n - period, n))
+    rng = max(hi[-period:]) - min(lo[-period:])
+    if rng <= 0 or sum_tr <= 0:
+        return 50.0
+    return min(100.0, max(0.0, 100.0 * math.log10(sum_tr / rng) / math.log10(period)))
+
+
+_NORM = NormalDist()
+
+
+def horizon_stat(sd: float, mu: float, steps: int) -> tuple[float, float]:
+    """scanner.rs::horizon'un kapalı formu: (pozitif kapanış olasılığı %, pozitifken ort. getiri %).
+
+    Log-getiri ~ N(steps·(mu − sd²/2), sd²·steps)."""
+    if sd <= 0:
+        r = (math.exp(steps * mu) - 1.0) * 100.0
+        return (100.0, r) if r > 0 else (0.0, 0.0)
+    m, s = steps * (mu - 0.5 * sd * sd), sd * math.sqrt(steps)
+    p = _NORM.cdf(m / s)
+    if p <= 0:
+        return 0.0, 0.0
+    return p * 100.0, (math.exp(m + s * s / 2.0) * _NORM.cdf((m + s * s) / s) / p - 1.0) * 100.0
+
+
+#: Rozet anahtarı → etiket (main.rs rozet sırası: uyarılar, ERKEN, TEMİZ, A+ ROKET, ROKET, A+).
+BADGE_LABELS = {"ERKEN_ROKET": "ERKEN ROKET", "TEMIZ": "TEMİZ A++", "A_PLUS_ROKET": "A+ ROKET",
+                "ROKET": "ROKET", "A_PLUS": "A+ YÜKSELİR"}
+WARN_LABELS = {"SISMIS": "ŞİŞMİŞ", "TESTERE": "TESTERE"}
+
+
+def classify(f: dict) -> dict:
+    """Rozet bayrakları (scanner.rs 1565–1601) + gösterilecek rozet (main.rs sırası)."""
+    basis = f.get("basis_pct")
+    basis_ok = True if basis is None else basis > -0.1
+    overextended = f["ch24"] >= 15.0 and f["chop14"] < 42.0 and f["atr14_pct"] >= 1.2
+    chop_trap = f["chop14"] >= 62.0
+    has_warn = overextended or chop_trap
+    is_trap = bool(f.get("is_trap"))
+    a_plus = (not has_warn and f["score"] >= 6 and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5
+              and f["rsi14"] >= 62.0 and f["cvd_20_pct"] > 0.0 and f["supertrend_bull"]
+              and f["ichi_cloud_pos"] != "INSIDE")
+    rocket = (not has_warn and f["atr14_pct"] >= 1.4 and f["vpvr_pos"] == "ABOVE_VA" and f["ema_ribbon_bull"]
+              and not is_trap and basis_ok)
+    early = (rocket and f["ch24"] < 18.0 and f["ichi_cloud_pos"] == "ABOVE" and f["minus_di14"] < 20.0
+             and f["btc_ratio_4h_pct"] >= 3.0)
+    clean = (not has_warn and not is_trap and f["vpvr_pos"] == "ABOVE_VA" and basis_ok
+             and (f["ch24"] < 12.0 or f["h60_prob"] >= 58.0))
+    warn = "SISMIS" if overextended else "TESTERE" if chop_trap else None
+    badge = None
+    if not has_warn:
+        badge = ("ERKEN_ROKET" if early else "TEMIZ" if clean else "A_PLUS_ROKET" if (rocket and a_plus)
+                 else "ROKET" if rocket else "A_PLUS" if a_plus else None)
+    return {"is_a_plus": bool(a_plus), "is_rocket": bool(rocket), "is_early_ignition": bool(early),
+            "is_clean_trend": bool(clean), "warn": warn, "badge": badge,
+            "badge_label": BADGE_LABELS.get(badge) if badge else WARN_LABELS.get(warn) if warn else None}
+
+
 def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = None,
-             fut_klines: list | None = None, now_ms: float | None = None) -> dict | None:
-    """Tek sembol: 5 dk TRY mumları (son mum açık) + USDT spot + vadeli mumlar. Yetersiz veri → None."""
+             fut_klines: list | None = None, now_ms: float | None = None,
+             basis_pct: float | None = None, btc_r4h: float = 0.0) -> dict | None:
+    """Tek sembol: 5 dk TRY mumları (son mum açık) + USDT spot + vadeli mumlar. Yetersiz veri → None.
+
+    `basis_pct`: vadeli mark fiyatının USDT spot fiyatına farkı (%); `btc_r4h`: BTCUSDT 4 sa getirisi (%)."""
     if not klines or len(klines) < MIN_BARS:
         return None
     now_ms = time.time() * 1000 if now_ms is None else now_ms
@@ -191,6 +374,7 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
         lo = [float(k[3]) for k in klines]
         cl = [float(k[4]) for k in klines]
         qv = [float(k[7]) for k in klines]
+        tbq = [float(k[10]) for k in klines]
         g_buy = g_buy_from(usd_klines, now_ms)
         f_ratio = f_ratio_from(fut_klines, now_ms)
     except (TypeError, ValueError, IndexError):
@@ -205,25 +389,49 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
         return (s0 - prev) / prev * 100.0 if prev > 0 else 0.0
 
     r15, r1h, r4h = ret(3), ret(12), ret(48)
-    e20 = _ema_last(cl, 20)
+    e9, e20, e50 = _ema_last(cl, 9), _ema_last(cl, 20), _ema_last(cl, 50)
+    sma99 = sum(cl[-99:]) / 99.0 if n >= 99 else sum(cl) / n
     dist_ema = (s0 - e20) / e20 * 100.0 if e20 > 0 else 0.0
     high20 = max(hi[-20:])
     dist_high20 = (s0 - high20) / high20 * 100.0 if high20 > 0 else 0.0
     vol_ratio = qv[-1] / qv[-2] if qv[-2] > 0 else 0.0
-    regime, atr14_pct = vol_regime(_atr_series(hi, lo, cl, 14), cl)
+    atr = _atr_series(hi, lo, cl, 14)
+    regime, atr14_pct = vol_regime(atr, cl)
     sub = subscores(dist_ema, r15, r1h, r4h, g_buy, f_ratio, dist_high20, vol_ratio)
-    return {"symbol": symbol, "price": s0, "ch24": float(ch24), **sub, "vol_regime": regime,
-            "atr14_pct": atr14_pct, "g_buy": g_buy, "f_ratio": f_ratio,
+
+    # 1 sa ufuk (scanner: sd = son 60 log-getiri, mu = 0,25 × son 12 ortalaması).
+    lr = [math.log(cl[i] / cl[i - 1]) for i in range(1, n) if cl[i] > 0 and cl[i - 1] > 0]
+    if len(lr) < 60:
+        return None
+    samp = lr[-60:]
+    mean = sum(samp) / 60.0
+    sd = math.sqrt(sum((x - mean) ** 2 for x in samp) / 60.0)
+    mu = 0.25 * (sum(lr[-12:]) / 12.0)
+    h60_prob, h60_up = horizon_stat(sd, mu, 12)
+
+    sum_qv20 = sum(qv[-20:])
+    feats = {
+        "ch24": float(ch24), "score": sub["score"], "atr14_pct": atr14_pct,
+        "chop14": choppiness(hi, lo, cl, 14), "rsi14": rsi_last(cl, 14),
+        "minus_di14": minus_di_last(hi, lo, cl, 14),
+        "supertrend_bull": supertrend_bull(hi, lo, cl, atr, 3.0),
+        "ichi_cloud_pos": ichimoku_cloud_pos(hi, lo, cl),
+        "vpvr_pos": vpvr_pos(hi, lo, cl, qv),
+        "ema_ribbon_bull": e9 > e20 > e50 > sma99,
+        "cvd_20_pct": (2.0 * sum(tbq[-20:]) - sum_qv20) / sum_qv20 * 100.0 if sum_qv20 > 0 else 0.0,
+        "h60_prob": h60_prob, "h60_up": h60_up,
+        "basis_pct": None if basis_pct is None else round(basis_pct, 4),
+        "btc_ratio_4h_pct": r4h - float(btc_r4h or 0.0),
+        "is_trap": g_buy is not None and f_ratio is not None and f_ratio >= 1.45 and g_buy < 45.0,
+    }
+    return {"symbol": symbol, "price": s0, **sub, "vol_regime": regime, "g_buy": g_buy, "f_ratio": f_ratio,
             "r15": r15, "r1h": r1h, "r4h": r4h, "dist_ema": dist_ema, "dist_high20": dist_high20,
-            "vol_ratio": vol_ratio, "bar_ms": int(float(klines[-1][0]))}
+            "vol_ratio": vol_ratio, **feats, **classify(feats), "bar_ms": int(float(klines[-1][0]))}
 
 
 def is_high(row: dict | None) -> bool:
-    if not row:
-        return False
-    if require_high() and row.get("vol_regime") != "HIGH":
-        return False
-    return row["score"] >= min_score() and row["ch24"] < ch24_max()
+    """Giriş durumu: uyarısız bir rozet taşıyor mu (düz YÜKSELİR yetmez)."""
+    return bool(row and row.get("badge"))
 
 
 def pick_transitions(rows: list[dict], now: float | None = None) -> list[dict]:
@@ -304,7 +512,7 @@ def _fut_get_sync(path: str):
         return json.loads(resp.read().decode("utf-8"))
 
 
-_FUT_SYMS: dict = {"at": 0.0, "syms": set()}
+_FUT_SYMS: dict = {"at": 0.0, "syms": set(), "mark": {}}
 
 
 async def _futures_symbols() -> set[str]:
@@ -312,7 +520,13 @@ async def _futures_symbols() -> set[str]:
     if time.time() - _FUT_SYMS["at"] > 60.0:
         try:
             rows = await asyncio.to_thread(_fut_get_sync, "/fapi/v1/premiumIndex")
-            _FUT_SYMS.update(at=time.time(), syms={str(r.get("symbol")) for r in rows or []})
+            mark = {}
+            for r in rows or []:
+                try:
+                    mark[str(r.get("symbol"))] = float(r.get("markPrice") or 0)
+                except (TypeError, ValueError):
+                    continue
+            _FUT_SYMS.update(at=time.time(), syms={str(r.get("symbol")) for r in rows or []}, mark=mark)
         except Exception as exc:  # noqa: BLE001 — vadeli yoksa s_fut/s_trap 0 (scanner ile aynı)
             logger.debug("snapshot_rise premiumIndex okunamadı: %s", exc)
     return _FUT_SYMS["syms"]
@@ -329,8 +543,22 @@ async def scan_once() -> list[dict]:
     except Exception as exc:  # noqa: BLE001 — liste yoksa mum tazeliği kapısı yine korur
         logger.debug("snapshot_rise işlem gören sembol listesi alınamadı: %s", exc)
         tradable = None
-    universe = pick_universe(await binance_public.ticker_24h(), tradable)
+    tickers = await binance_public.ticker_24h()
+    universe = pick_universe(tickers, tradable)
     fut_syms = await _futures_symbols()
+    usd_last: dict[str, float] = {}
+    for t in tickers or []:
+        try:
+            usd_last[str(t.get("symbol") or "")] = float(t.get("lastPrice") or 0)
+        except (TypeError, ValueError):
+            continue
+    btc_r4h = 0.0
+    try:  # scanner: BTCUSDT 5 dk ×70, 4 sa getiri (48 mum)
+        bcl = [float(k[4]) for k in await binance_public.klines("BTCUSDT", "5m", 70)]
+        if len(bcl) >= 50 and bcl[-1] > 0 and bcl[-49] > 0:
+            btc_r4h = (bcl[-1] - bcl[-49]) / bcl[-49] * 100.0
+    except Exception as exc:  # noqa: BLE001 — yoksa fark 4 sa getirinin kendisi (scanner ile aynı)
+        logger.debug("snapshot_rise BTC mumları alınamadı: %s", exc)
     sem = asyncio.Semaphore(CONCURRENCY)
 
     async def one(sym: str, usd: str, ch: float):
@@ -350,7 +578,9 @@ async def scan_once() -> list[dict]:
                             _fut_get_sync, f"/fapi/v1/klines?symbol={usd}&interval=5m&limit=6")
                     except Exception:  # noqa: BLE001 — f_ratio yoksa s_fut 0
                         fut_kl = None
-                return evaluate(sym, kl, ch, usd_kl, fut_kl)
+                mark, spot = _FUT_SYMS["mark"].get(usd), usd_last.get(usd, 0.0)
+                basis = (mark - spot) / spot * 100.0 if mark and mark > 0 and spot > 0 else None
+                return evaluate(sym, kl, ch, usd_kl, fut_kl, basis_pct=basis, btc_r4h=btc_r4h)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("snapshot_rise %s puanlanamadı: %s", sym, exc)
                 return None
@@ -358,11 +588,12 @@ async def scan_once() -> list[dict]:
     scored = [r for r in await asyncio.gather(*(one(*u) for u in universe)) if r]
     STATS["scored"] = len(scored)
     STATS["high"] = sum(1 for r in scored if is_high(r))
-    STATS["top"] = [{"symbol": r["symbol"], "score": r["score"], "vol_regime": r["vol_regime"],
+    STATS["top"] = [{"symbol": r["symbol"], "score": r["score"], "badge": r.get("badge_label"),
                      "ch24": round(r["ch24"], 2)}
                     for r in sorted(scored, key=lambda r: r["score"], reverse=True)[:5]]
     # Radar taraması sekmesi için son taramanın tüm satırları (skora göre).
-    _LAST_ROWS[:] = [{**r, "is_high": is_high(r)} for r in sorted(scored, key=lambda r: r["score"], reverse=True)]
+    _LAST_ROWS[:] = [{**r, "is_high": is_high(r)}
+                     for r in sorted(scored, key=lambda r: (not r.get("badge"), -r["score"]))]
     sig = pick_transitions(scored)
     STATS["signals"] += len(sig)
     return sig
@@ -387,7 +618,7 @@ def build_envelope(row: dict) -> dict:
                 **{k: (round(v, 4) if isinstance(v, float) else v) for k, v in row.items() if k != "symbol"}}
     return {
         "symbol": sym,
-        "title": f"📈 YÜKSELİR geçişi · skor {row['score']} · {sym}",
+        "title": f"📈 {row.get('badge_label') or 'Rozet'} · skor {row['score']} · {sym}",
         "message": f"24s %{row['ch24']:.1f} · 15dk %{row['r15']:.2f} · 1sa %{row['r1h']:.2f} · 4sa %{row['r4h']:.2f}",
         "tag": f"snapshot-rise-{sym}",
         "url": f"/symbol-analysis?symbol={sym}",
@@ -398,7 +629,7 @@ def build_envelope(row: dict) -> dict:
         "price": price,
         "source": SOURCE,
         "mode": SOURCE,
-        "notification_key": f"sr:{sym}:{row['bar_ms']}",
+        "notification_key": f"sr:{sym}:{row.get('badge') or 'ROZET'}:{row['bar_ms']}",
         "detected_at": now,
         "sent_via_push": False,
         "push_skipped_reason": "snapshot_rise_no_push",
@@ -429,7 +660,9 @@ async def dispatch(rows: list[dict]) -> set[str]:
         if last is not None and now - last < cooldown_sec():
             _bump("cooldown")
             _RECENT.appendleft({"symbol": sym, "score": row["score"], "ch24": row["ch24"], "price": row["price"],
-                                "vol_regime": row["vol_regime"], "status": "blocked", "reason": "cooldown", "at": now})
+                                "vol_regime": row["vol_regime"], "badge": row.get("badge"),
+                                "badge_label": row.get("badge_label"), "status": "blocked", "reason": "cooldown",
+                                "at": now})
             continue
         STATS["attempted"] += 1
         try:
@@ -441,12 +674,14 @@ async def dispatch(rows: list[dict]) -> set[str]:
         reason = (result or {}).get("reason") or ("opened" if status == "opened" else "paper_not_opened")
         STATS["last"] = {"symbol": sym, "score": row["score"], "status": status, "reason": reason, "at": now}
         _RECENT.appendleft({"symbol": sym, "score": row["score"], "ch24": row["ch24"], "price": row["price"],
-                            "vol_regime": row["vol_regime"], "status": status, "reason": reason, "at": now})
+                            "vol_regime": row["vol_regime"], "badge": row.get("badge"),
+                            "badge_label": row.get("badge_label"), "status": status, "reason": reason, "at": now})
         if status == "opened":
             STATS["opened"] += 1
             _LAST_OPEN_AT[sym] = now
             opened.add(sym)
-            logger.info("SNAPSHOT_RISE paper AÇILDI %s (skor %s, 24s %%%.1f)", sym, row["score"], row["ch24"])
+            logger.info("SNAPSHOT_RISE paper AÇILDI %s (%s, skor %s, 24s %%%.1f)", sym, row.get("badge_label"),
+                        row["score"], row["ch24"])
         else:
             _bump(reason)
     return opened
@@ -475,10 +710,15 @@ async def run_background_loop() -> None:
 
 
 def snapshot() -> dict:
-    return {"enabled": enabled(), "ungated": True, "min_score": min_score(), "require_high": require_high(),
-            "ch24_max": ch24_max(),
+    return {"enabled": enabled(), "ungated": True, "entry": "badge", "badges": BADGE_LABELS,
             "gap_min": gap_sec() / 60.0, "cooldown_min": cooldown_sec() / 60.0, "warmed": _WARMED,
             "tracked": len(_LAST_HIGH_AT), **{k: STATS[k] for k in STATS}}
+
+
+def badge_of_key(notification_key) -> str | None:
+    """`sr:<SEMBOL>:<ROZET>:<ms>` → rozet anahtarı (eski `sr:<SEMBOL>:<ms>` kayıtlarında None)."""
+    parts = str(notification_key or "").split(":")
+    return parts[2] if len(parts) >= 4 and parts[0] == "sr" and parts[2] in BADGE_LABELS else None
 
 
 def monitor_snapshot() -> dict:
@@ -521,9 +761,25 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
         b = by_reason.setdefault(str(r.get("exit_reason") or "-"), {"n": 0, "pnl": 0.0})
         b["n"] += 1
         b["pnl"] += float(r.get("pnl") or 0.0)
+    by_badge: dict[str, dict] = {}
+    for r in rows:
+        key = badge_of_key(r.get("notification_key"))
+        r["badge"] = key
+        r["badge_label"] = BADGE_LABELS.get(key) if key else "YÜKSELİR geçişi (eski kural)"
+        b = by_badge.setdefault(key or "ESKI", {"badge": key, "label": r["badge_label"], "total": 0, "closed": 0,
+                                                "wins": 0, "pnl": 0.0, "pct_sum": 0.0})
+        b["total"] += 1
+        if r.get("status") == "closed":
+            b["closed"] += 1
+            b["wins"] += 1 if float(r.get("pnl") or 0.0) > 0 else 0
+            b["pnl"] += float(r.get("pnl") or 0.0)
+            b["pct_sum"] += float(r.get("pnl_pct") or 0.0)
+    for b in by_badge.values():
+        b["win_rate"] = (b["wins"] / b["closed"] * 100.0) if b["closed"] else 0.0
+        b["avg_pnl_pct"] = (b.pop("pct_sum") / b["closed"]) if b["closed"] else b.pop("pct_sum") * 0.0
     keep = ("id", "symbol", "status", "entry_price", "exit_price", "entry_time", "exit_time", "order_value_try",
             "pnl", "pnl_pct", "exit_reason", "stop_loss", "take_profit", "notification_score",
-            "max_favorable_pct", "max_adverse_pct")
+            "max_favorable_pct", "max_adverse_pct", "badge", "badge_label")
     return {
         "paper_only": True,
         "source": SOURCE,
@@ -540,6 +796,7 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
             "worst_pct": min(pcts) if pcts else 0.0,
             "profit_factor": (gain / loss) if loss > 0 else None,
         },
+        "by_badge": sorted(by_badge.values(), key=lambda b: -b["total"]),
         "by_exit_reason": [{"reason": k, **v} for k, v in sorted(by_reason.items(), key=lambda kv: -kv[1]["n"])],
         "trades": [{k: r.get(k) for k in keep} for r in rows],
     }

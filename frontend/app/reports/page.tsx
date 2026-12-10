@@ -93,9 +93,13 @@ const SOURCE_BADGE_META: Record<string, { label: string; cls: string }> = {
   // 2026-12-08: TARAMA hedef modeli (pT, 60 dk +%1,65) otonom paper girişi.
   tarama_target: { label: "TARAMA", cls: "border-cyan-400/50 bg-cyan-500/15 text-cyan-300" },
   // 2026-12-10: tarama snapshot "YÜKSELİR'e yeni geçiş" kapısız otonom paper girişi.
-  snapshot_rise: { label: "YÜKSELİR GEÇİŞ", cls: "border-lime-400/50 bg-lime-500/15 text-lime-300" },
+  snapshot_rise: { label: "ROZET", cls: "border-lime-400/50 bg-lime-500/15 text-lime-300" },
 };
 // Otonom paper girişinde Vadeli Ateşleme aşaması (backend `entry_stage`) → UI etiketi.
+// Rozet taraması girişinde rozet anahtarı (backend `entry_stage`) → UI etiketi.
+const SNAPSHOT_BADGE_LABEL: Record<string, string> = {
+  ERKEN_ROKET: "ERKEN ROKET", TEMIZ: "TEMİZ A++", A_PLUS_ROKET: "A+ ROKET", ROKET: "ROKET", A_PLUS: "A+ YÜKSELİR",
+};
 const IGNITION_STAGE_LABEL: Record<string, string> = { IGNITION: "ATEŞLEME", BUILDING: "KIVILCIM" };
 
 function EntrySourceBadge({ source, stage }: { source?: string | null; stage?: string | null }) {
@@ -105,9 +109,9 @@ function EntrySourceBadge({ source, stage }: { source?: string | null; stage?: s
     return (
       <span
         className={`inline-flex items-center rounded border px-1.5 py-0.2 font-mono text-[10px] font-bold ${meta.cls}`}
-        title="Tarama snapshot: YÜKSELİR'e yeni geçiş (skor ≥ 6/7, 24s %5–20) — kapısız otonom paper girişi"
+        title="Rozet taraması (TEMİZ A++ / ERKEN ROKET / A+ ROKET / ROKET / A+ YÜKSELİR) — kapısız otonom paper girişi"
       >
-        📈 {meta.label}
+        📈 {stage ? SNAPSHOT_BADGE_LABEL[String(stage)] || meta.label : "YÜKSELİR GEÇİŞ"}
       </span>
     );
   }
@@ -146,7 +150,7 @@ const SOURCE_BADGE_COMPACT: Record<string, string> = {
   futures_ignition: "V.ATEŞ",
   large_move_confluence: "BH.KONS",
   tarama_target: "TARAMA",
-  snapshot_rise: "YÜKS.GEÇİŞ",
+  snapshot_rise: "ROZET",
 };
 
 function SourceBadges({ sources, compact = false }: { sources?: string[] | null; compact?: boolean }) {
@@ -1723,7 +1727,7 @@ function AdminReportsPage() {
     { id: "radar", label: "🎯 Sinyal & Hedef Başarısı", icon: "🎯" },
     { id: "positions", label: "💼 Otonom Pozisyonlar", icon: "💼" },
     { id: "a5_multi_factor", label: "⚡ A5 Çoklu-Faktör 1s", icon: "⚡" },
-    { id: "snapshot_rise", label: "📈 YÜKSELİR Geçişi", icon: "📈" },
+    { id: "snapshot_rise", label: "📈 Rozet Sinyalleri", icon: "📈" },
     { id: "symbols", label: "📈 Sembol Başarısı", icon: "📈" },
     { id: "mtf", label: "🧠 MTF Konfluans", icon: "🧠" },
     { id: "daily_first", label: "🔔 Günün ilk bildirimi", icon: "🔔" },

@@ -33,8 +33,7 @@ def _reset(monkeypatch):
     sr._LAST_ROWS.clear()
     monkeypatch.setattr(sr, "_WARMED", False)
     sr.STATS["blocked"].clear()
-    for name in ("SNAPSHOT_RISE_ENABLED", "SNAPSHOT_RISE_MIN_SCORE", "SNAPSHOT_RISE_REQUIRE_HIGH",
-                 "SNAPSHOT_RISE_CH24_MAX", "SNAPSHOT_RISE_GAP_MIN", "SNAPSHOT_RISE_COOLDOWN_MIN"):
+    for name in ("SNAPSHOT_RISE_ENABLED", "SNAPSHOT_RISE_GAP_MIN", "SNAPSHOT_RISE_COOLDOWN_MIN"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -95,14 +94,105 @@ def test_vol_regime_percentiles():
     assert sr.evaluate("XTRY", rows, 8.0)["vol_regime"] == "LOW"
 
 
-def test_is_high_rule(monkeypatch):
-    row = {"score": 6, "ch24": 12.0, "vol_regime": "HIGH"}
-    assert sr.is_high(row)
-    assert not sr.is_high({**row, "score": 5})
-    assert not sr.is_high({**row, "ch24": 20.0})
-    assert not sr.is_high({**row, "vol_regime": "NORMAL"})
-    monkeypatch.setenv("SNAPSHOT_RISE_REQUIRE_HIGH", "0")
-    assert sr.is_high({**row, "vol_regime": "NORMAL"})
+FEATS = {"ch24": 9.0, "score": 7, "atr14_pct": 1.5, "chop14": 50.0, "rsi14": 65.0, "minus_di14": 15.0,
+         "supertrend_bull": True, "ichi_cloud_pos": "ABOVE", "vpvr_pos": "ABOVE_VA", "ema_ribbon_bull": True,
+         "cvd_20_pct": 5.0, "h60_prob": 61.0, "h60_up": 1.6, "basis_pct": 0.0, "btc_ratio_4h_pct": 3.5,
+         "is_trap": False}
+
+
+def _badge(**over):
+    return sr.classify({**FEATS, **over})["badge"]
+
+
+def test_badges_follow_scanner_priority():
+    # main.rs sırası: ERKEN ROKET > TEMİZ A++ > A+ ROKET > ROKET > A+ YÜKSELİR
+    assert _badge() == "ERKEN_ROKET"
+    assert _badge(btc_ratio_4h_pct=2.9) == "TEMIZ"
+    assert _badge(minus_di14=20.0) == "TEMIZ"
+    # TEMİZ değil (ch24 ≥ 12 ve h60 < 58) ama ROKET + A+
+    assert _badge(ch24=14.0, btc_ratio_4h_pct=0.0, h60_prob=57.0) == "ROKET"
+    assert _badge(ch24=14.0, btc_ratio_4h_pct=0.0, vpvr_pos="IN_VA") == "A_PLUS"
+    assert _badge(ch24=14.0, btc_ratio_4h_pct=0.0, vpvr_pos="IN_VA", rsi14=61.9) is None
+    # TEMİZ, ROKET'ten önce gelir; ikisi de yoksa A+ ROKET görünmez (TEMİZ kapsar)
+    both = sr.classify({**FEATS, "btc_ratio_4h_pct": 0.0})
+    assert both["is_rocket"] and both["is_a_plus"] and both["is_clean_trend"] and both["badge"] == "TEMIZ"
+
+
+def test_plain_yukselir_is_not_a_signal():
+    plain = sr.classify({**FEATS, "vpvr_pos": "IN_VA", "h60_prob": 55.0})
+    assert plain["badge"] is None and plain["warn"] is None
+    assert not sr.is_high({"score": 9, "badge": None})
+    assert sr.is_high({"score": 2, "badge": "TEMIZ"})
+
+
+def test_warnings_block_every_badge():
+    over = sr.classify({**FEATS, "ch24": 15.0, "chop14": 41.9, "atr14_pct": 1.2})
+    assert (over["warn"], over["badge"], over["badge_label"]) == ("SISMIS", None, "ŞİŞMİŞ")
+    assert not (over["is_a_plus"] or over["is_rocket"] or over["is_clean_trend"] or over["is_early_ignition"])
+    chop = sr.classify({**FEATS, "chop14": 62.0})
+    assert (chop["warn"], chop["badge"]) == ("TESTERE", None)
+
+
+def test_trap_and_basis_rules():
+    assert _badge(is_trap=True) == "A_PLUS"  # A+ tuzak şartı taşımaz (scanner ile aynı)
+    assert _badge(basis_pct=-0.1) == "A_PLUS"
+    assert _badge(basis_pct=None) == "ERKEN_ROKET"  # vadeli yoksa baz şartı geçer
+    assert _badge(is_trap=True, score=5) is None
+
+
+def test_horizon_closed_form():
+    prob, up = sr.horizon_stat(0.01, 0.0, 12)
+    assert prob == pytest.approx(49.31, abs=0.05)
+    assert up == pytest.approx(2.76, abs=0.05)
+    prob_up, _ = sr.horizon_stat(0.01, 0.002, 12)
+    assert prob_up > 70.0
+    assert sr.horizon_stat(0.0, 0.001, 12)[0] == 100.0 and sr.horizon_stat(0.0, -0.001, 12) == (0.0, 0.0)
+
+
+def test_indicator_ports():
+    up = _klines(RISING)
+    hi, lo, cl, qv = ([float(k[i]) for k in up] for i in (2, 3, 4, 7))
+    assert sr.rsi_last(cl) == 100.0 and sr.rsi_last(cl[:10]) == 50.0
+    assert sr.rsi_last(FALLING) == pytest.approx(0.0)
+    assert sr.minus_di_last(hi, lo, cl) == 0.0
+    assert sr.supertrend_bull(hi, lo, cl, sr._atr_series(hi, lo, cl)) is True
+    dn = _klines(FALLING)
+    dhi, dlo, dcl = ([float(k[i]) for k in dn] for i in (2, 3, 4))
+    assert sr.supertrend_bull(dhi, dlo, dcl, sr._atr_series(dhi, dlo, dcl)) is False
+    assert sr.minus_di_last(dhi, dlo, dcl) > 20.0
+    assert sr.ichimoku_cloud_pos(hi, lo, cl) == "ABOVE" and sr.ichimoku_cloud_pos(dhi, dlo, dcl) == "BELOW"
+    assert sr.choppiness(hi, lo, cl) < 42.0  # düz trend
+    flat = _klines([100.0, 100.3] * 60)
+    fhi, flo, fcl = ([float(k[i]) for k in flat] for i in (2, 3, 4))
+    assert sr.choppiness(fhi, flo, fcl) >= 62.0  # testere
+    # Hacmin tamamı dipte, fiyat tepede → değer alanının üstü
+    base = [100.0] * 110 + [100.0 + i for i in range(1, 11)]
+    rows = _klines(base)
+    for r in rows[-10:]:
+        r[7] = 0.001
+    bhi, blo, bcl, bqv = ([float(k[i]) for k in rows] for i in (2, 3, 4, 7))
+    assert sr.vpvr_pos(bhi, blo, bcl, bqv) == "ABOVE_VA"
+    assert sr.vpvr_pos(hi, lo, cl[:-1] + [cl[0]], qv) == "BELOW_VA"
+
+
+def test_evaluate_carries_badge_fields():
+    row = sr.evaluate("XTRY", _klines(RISING, taker=0.7), 8.0, basis_pct=0.02, btc_r4h=0.5)
+    for key in ("badge", "badge_label", "warn", "chop14", "rsi14", "vpvr_pos", "h60_prob", "h60_up",
+                "ema_ribbon_bull", "cvd_20_pct", "btc_ratio_4h_pct", "is_trap", "ichi_cloud_pos"):
+        assert key in row
+    assert row["cvd_20_pct"] == pytest.approx(100.0 / 3.0)
+    assert row["btc_ratio_4h_pct"] == pytest.approx(row["r4h"] - 0.5)
+    assert row["ema_ribbon_bull"] is True and row["basis_pct"] == 0.02
+
+
+def test_badge_in_key_and_source(opener):
+    row = {**ROW, "badge": "TEMIZ", "badge_label": "TEMİZ A++"}
+    asyncio.run(sr.dispatch([row]))
+    notif = opener.call_args.args[0]
+    assert notif["notification_key"] == f"sr:ATRY:TEMIZ:{T0}"
+    assert "TEMİZ A++" in notif["title"] and notif["scan_evidence"]["badge"] == "TEMIZ"
+    assert auto_paper._entry_source_of(notif["notification_key"]) == ("snapshot_rise", "TEMIZ")
+    assert sr.badge_of_key("sr:ATRY:1700000000000") is None  # eski anahtar
 
 
 def test_universe_matches_scanner():
@@ -121,12 +211,12 @@ def test_universe_matches_scanner():
 ROW = {"symbol": "ATRY", "price": 10.0, "ch24": 8.0, "score": 7, "vol_regime": "HIGH", "atr14_pct": 1.0,
        "g_buy": None, "f_ratio": None, "r15": 0.3, "r1h": 1.0, "r4h": 2.0, "dist_ema": 1.0, "dist_high20": -0.5,
        "vol_ratio": 1.2, "bar_ms": T0, "s_trend": 2, "s_mom": 2, "s_global": 0, "s_fut": 0, "s_trap": 0,
-       "s_high": 2, "s_vol": 1}
+       "s_high": 2, "s_vol": 1, "badge": "A_PLUS", "badge_label": "A+ YÜKSELİR"}
 
 
 def test_transitions_warmup_gap_and_new_symbol():
     row = dict(ROW)
-    low = {**row, "score": 3}
+    low = {**row, "badge": None}
     # İlk tarama yalnız tohumlar.
     assert sr.pick_transitions([row], now=1000.0) == []
     # Kesintisiz yüksek → geçiş değil.

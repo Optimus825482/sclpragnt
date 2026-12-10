@@ -5046,7 +5046,9 @@ def _entry_source_of(notification_key) -> tuple[str | None, str | None]:
     if key.startswith("tt:"):
         return "tarama_target", None
     if key.startswith("sr:"):
-        return "snapshot_rise", None
+        from app import snapshot_rise
+
+        return "snapshot_rise", snapshot_rise.badge_of_key(key)
     if key.startswith("super:"):
         return "super_scan", None
     return None, None
