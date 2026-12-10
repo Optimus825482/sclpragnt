@@ -254,8 +254,26 @@ MIN_QUOTE_TRY = 5_000_000.0
 TOP_N = 16
 
 
-def pick_universe(tickers: list[dict]) -> list[tuple[str, str, float]]:
-    """(TRY sembolü, USDT sembolü, ch24) — 24s değişime göre ilk 16."""
+# Son 5 dk mumunun açılışı bundan eskiyse sembol işlem görmüyor sayılır (3 mum).
+STALE_BAR_MS = 15 * 60 * 1000
+
+
+def klines_stale(klines: list | None, now_ms: float | None = None) -> bool:
+    """Son mum bayat mı? Borsadan kalkmış sembollerde mumlar aylar önce biter."""
+    if not klines:
+        return True
+    now_ms = time.time() * 1000 if now_ms is None else now_ms
+    try:
+        return now_ms - float(klines[-1][0]) > STALE_BAR_MS
+    except (TypeError, ValueError, IndexError):
+        return True
+
+
+def pick_universe(tickers: list[dict], tradable: set[str] | None = None) -> list[tuple[str, str, float]]:
+    """(TRY sembolü, USDT sembolü, ch24) — 24s değişime göre ilk 16.
+
+    `tradable` verilirse yalnız borsada işlem gören (status=TRADING) semboller alınır:
+    kalkmış semboller 24s ticker'da donmuş hacim/değişimle kalıp evrende yer tutuyordu."""
     all_syms = {str(t.get("symbol") or "") for t in tickers or []}
     out = []
     for t in tickers or []:
@@ -264,6 +282,8 @@ def pick_universe(tickers: list[dict]) -> list[tuple[str, str, float]]:
             continue
         base = sym[:-3]
         if base in _STABLE or base.endswith(("UP", "DOWN", "BULL", "BEAR")):
+            continue
+        if tradable is not None and sym not in tradable:
             continue
         try:
             ch = float(t.get("priceChangePercent") or 0)
@@ -302,7 +322,14 @@ async def scan_once() -> list[dict]:
     """Evreni bir kez puanlar; yeni geçiş satırlarını döndürür."""
     from app import binance_public
 
-    universe = pick_universe(await binance_public.ticker_24h())
+    try:
+        # /api/market-symbols ile aynı kaynak: Binance TR exchangeInfo, status=TRADING (10 dk önbellek).
+        from app import binance_tr_public
+        tradable: set[str] | None = set(await binance_tr_public.trading_symbols("TRY")) or None
+    except Exception as exc:  # noqa: BLE001 — liste yoksa mum tazeliği kapısı yine korur
+        logger.debug("snapshot_rise işlem gören sembol listesi alınamadı: %s", exc)
+        tradable = None
+    universe = pick_universe(await binance_public.ticker_24h(), tradable)
     fut_syms = await _futures_symbols()
     sem = asyncio.Semaphore(CONCURRENCY)
 
@@ -310,6 +337,8 @@ async def scan_once() -> list[dict]:
         async with sem:
             try:
                 kl = await binance_public.klines(sym, "5m", KLINE_LIMIT)
+                if klines_stale(kl):
+                    return None
                 usd_kl = fut_kl = None
                 try:
                     usd_kl = await binance_public.klines(usd, "5m", 6)

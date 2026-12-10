@@ -266,3 +266,24 @@ def sr_database():
     from app import database
 
     return database
+
+
+# 2026-12-10: borsadan kalkmış semboller (EOSTRY/MKRTRY/BAKETRY, status=BREAK) 24s ticker'da
+# donmuş hacim/değişimle duruyor; evrene girip YÜKSELİR sayılıyordu.
+def test_universe_drops_non_trading_symbols():
+    def t(sym, ch, qv):
+        return {"symbol": sym, "priceChangePercent": str(ch), "quoteVolume": str(qv)}
+
+    tickers = [t("ATRY", 30, 9e6), t("AUSDT", 1, 1), t("EOSTRY", 40, 9e6), t("EOSUSDT", 1, 1)]
+    assert sr.pick_universe(tickers, {"ATRY"}) == [("ATRY", "AUSDT", 30.0)]
+    # işlem listesi alınamadıysa (None) eski davranış: süzme yok
+    assert [u[0] for u in sr.pick_universe(tickers, None)] == ["EOSTRY", "ATRY"]
+
+
+def test_stale_klines_detected():
+    now_ms = 1_800_000_000_000
+    fresh = [[now_ms - 60_000, 1, 1, 1, 1, 1, 0, 1]]
+    dead = [[now_ms - 200 * 86_400_000, 1, 1, 1, 1, 1, 0, 1]]
+    assert not sr.klines_stale(fresh, now_ms)
+    assert sr.klines_stale(dead, now_ms)
+    assert sr.klines_stale([], now_ms)
