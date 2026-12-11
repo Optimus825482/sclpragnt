@@ -349,18 +349,18 @@ def test_badge_in_key_and_source(opener):
     row = {**ROW, "badge": "TEMIZ", "badge_label": "TEMİZ A++"}
     asyncio.run(sr.dispatch([row]))
     notif = opener.call_args.args[0]
-    assert notif["notification_key"] == f"sr:ATRY:V3.4.TEMIZ:{T0}"
+    assert notif["notification_key"] == f"sr:ATRY:V3.5.TEMIZ:{T0}"
     assert "TEMİZ A++" in notif["title"] and notif["scan_evidence"]["badge"] == "TEMIZ"
     assert auto_paper._entry_source_of(notif["notification_key"]) == ("snapshot_rise", "TEMIZ")
     assert sr.badge_of_key("sr:ATRY:1700000000000") is None  # eski anahtar
     assert sr.badge_of_key("sr:ATRY:TEMIZ:1700000000000") is None  # V3 öncesi rozet anahtarı
-    assert sr.badge_of_key("sr:ATRY:V3.4.ELIT:1700000000000") == "ELIT"
+    assert sr.badge_of_key("sr:ATRY:V3.5.ELIT:1700000000000") == "ELIT"
     assert sr.badge_of_key("sr:ATRY:V3.TEMIZ:1700000000000") is None  # V3.0 (hareketlilik şartı öncesi)
     assert sr.badge_of_key("sr:ATRY:V3.1.TEMIZ:1700000000000") is None  # 2. DALGA öncesi
-    assert sr.badge_of_key("sr:ATRY:V3.4.DALGA2:1700000000000") == "DALGA2"
+    assert sr.badge_of_key("sr:ATRY:V3.5.DALGA2:1700000000000") == "DALGA2"
     assert sr.badge_of_key("sr:ATRY:V3.2.DALGA2:1700000000000") is None  # PARABOLİK öncesi
-    assert sr.badge_of_key("sr:ATRY:V3.4.PARABOLIK:1700000000000") == "PARABOLIK"
-    assert sr.badge_of_key("sr:ATRY:V3.4.ROKET:1700000000000") is None  # sade ROKET artık yok
+    assert sr.badge_of_key("sr:ATRY:V3.5.PARABOLIK:1700000000000") == "PARABOLIK"
+    assert sr.badge_of_key("sr:ATRY:V3.5.ROKET:1700000000000") is None  # sade ROKET artık yok
 
 
 def test_universe_matches_scanner():
@@ -528,7 +528,7 @@ def test_report_filters_source_and_summarises(monkeypatch):
 
         def fetchall(self):
             base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0,
-                    "notification_key": "sr:ATRY:V3.4.TEMIZ:1700000000000"}
+                    "notification_key": "sr:ATRY:V3.5.TEMIZ:1700000000000"}
             return [
                 # eski kural (rozetsiz anahtar) rapora ve toplamlara girmez
                 {**base, "id": 9, "status": "closed", "pnl": -50.0, "pnl_pct": -5.0, "exit_reason": "time_stop",
@@ -654,4 +654,20 @@ def test_adx_last_matches_scanner_formula():
     hi, lo = [c + 0.5 for c in cl], [c - 0.5 for c in cl]
     assert sr.adx_last(hi, lo, cl) == pytest.approx(100.0)  # tek yönlü trend: DX hep 100
     assert sr.adx_last(hi[:10], lo[:10], cl[:10]) == 0.0
-    assert sr.KEY_TAG == "V3.4."
+
+
+def test_v35_reversal_start_blocks_every_badge():
+    cases = (PARA, {}, WAVE, {"btc_ratio_4h_pct": 0.0}, {"score": 84, "vpvr_pos": "IN_VA"}, {"vpvr_pos": "IN_VA"})
+    for over in cases:
+        assert _badge(**over) is not None, over
+        assert _badge(**over, upper_wick_pct=35.0) is None, over  # uzun üst fitil
+        assert _badge(**over, upper_wick_pct=34.9) is not None, over
+    pulled = {"dist_high20": -2.5}  # tepeden geri çekilmiş
+    for over in ({}, {"btc_ratio_4h_pct": 0.0}, {"score": 84, "vpvr_pos": "IN_VA"}, PARA):
+        assert _badge(**over, **pulled, macd_hist_rising=True, taker_buy_pct_last=40.0) is not None, over
+        assert _badge(**over, **pulled, macd_hist_rising=False, taker_buy_pct_last=60.0) is None, over
+        assert _badge(**over, **pulled, macd_hist_rising=True, taker_buy_pct_last=39.9) is None, over
+    # tepeye yakınken (> −%2,5) zayıf MACD/taker tek başına engellemez
+    assert _badge(dist_high20=-2.49, macd_hist_rising=False, taker_buy_pct_last=10.0) is not None
+    assert sr.classify({**FEATS, **PARA, "upper_wick_pct": 35.0})["warn"] == "SISMIS"
+    assert sr.KEY_TAG == "V3.5."

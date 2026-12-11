@@ -50,7 +50,7 @@ V3.1: TEMİZ A++, ELİT SKOR ve ham roket için 1 sa hedef (h60 yukarı) ≥ %1,
 h60 (1 sa ufuk): scanner 16.000 yollu Monte Carlo koşturur; burada aynı
 GBM'in kapalı formu kullanılır (aynı beklenti, örnekleme gürültüsü yok).
 Sembol en az 10 dk rozetsizken rozete geçince paper açılır. Rozet
-`notification_key` (`sr:<SEMBOL>:V3.4.<ROZET>:<ms>`) ve kanıtta saklanır.
+`notification_key` (`sr:<SEMBOL>:V3.5.<ROZET>:<ms>`) ve kanıtta saklanır.
 `scan_snapshots.csv` (45 saat) üzerinde: 333 rozet geçişi, 60 dk ileri getiri
 ort. +%0,90 (TEMİZ 171 olay +%0,74; A+ 136 olay +%1,35; ROKET 19 ve ERKEN 7
 olay eksi, örnek çok küçük). Komisyon/kayma hariç, tek piyasa dönemi.
@@ -553,14 +553,15 @@ WARN_LABELS = {"SISMIS": "ŞİŞMİŞ", "TESTERE": "TESTERE"}
 ELITE_SCORE = 84
 #: 1 sa hedef (h60 yukarı) tabanı: altındaki ölü/yavaş coinler TEMİZ, ELİT ve roket rozeti alamaz (V3.1).
 ACTIVE_MOVE_PCT = 1.2
-#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.4.<ROZET>:<ms>`).
-KEY_TAG = "V3.4."
+#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.5.<ROZET>:<ms>`).
+KEY_TAG = "V3.5."
 
 
 def classify(f: dict) -> dict:
-    """V3.4 tek çatı rozet sistemi (scanner.rs birebir) + gösterilecek rozet (main.rs sırası).
+    """V3.5 tek çatı rozet sistemi (scanner.rs birebir) + gösterilecek rozet (main.rs sırası).
 
-    Tüm rozetler emir defteri dengesi > −%10 ister; PARABOLİK dışındakiler ADR kullanımı < %130,
+    Tüm rozetler "dönüş başladı" durumunda verilmez (üst fitil ≥ %35 ya da 20 mum tepesine ≤ −%2,5
+    uzaklıkta MACD histogramı düşüyor / son mum taker alış < %40) ve emir defteri dengesi > −%10 ister; PARABOLİK dışındakiler ADR kullanımı < %130,
     TEMİZ ve PARABOLİK dışındakiler ADX ≥ 25 (veri yoksa defter/ADR şartı geçer).
     Giriş rozetleri uyarısız, tuzaksız, baz > −%1 (basis_safe) ve Skor V2.5 ≥ 70 ister; TEMİZ, ELİT,
     2. DALGA ve ham roket ayrıca 1 sa hedef ≥ %1,2. Şişmiş koşulu alıcı akışı güçlüyken PARABOLİK
@@ -568,21 +569,27 @@ def classify(f: dict) -> dict:
     basis = f.get("basis_pct")
     basis_ok = True if basis is None else basis > -0.1
     basis_safe = True if basis is None else basis > -1.0
-    # V3.4 başarısızlık önleme kapıları: L2 satış duvarı, ADR tüketimi, trend gücü
+    # V3.5 başarısızlık önleme kapıları: L2 satış duvarı, ADR tüketimi, trend gücü
     obi, used = f.get("ob_imbalance_20"), f.get("adr_used_pct")
     ob_ok = True if obi is None else obi > -10.0
     adr_fresh = True if used is None else used < 130.0
     adx_active = f["adx14"] >= 25.0
+    # V3.5 dönüş başladı engeli: uzun üst fitil ya da tepeden geri çekilmişken zayıf MACD/taker
+    reversal = (f.get("upper_wick_pct", 0.0) >= 35.0
+                or (f["dist_high20"] <= -2.5
+                    and (not f.get("macd_hist_rising", True) or f.get("taker_buy_pct_last", 50.0) < 40.0)))
+    no_reversal = not reversal
     is_trap = bool(f.get("is_trap"))
     raw_over = f["ch24"] >= 15.0 and f["chop14"] < 42.0 and f["atr14_pct"] >= 1.2
     g_buy = f.get("g_buy")
-    parabolic = (raw_over and not is_trap and basis_safe and ob_ok and f["supertrend_bull"] and f["cvd_20_pct"] > 0.0
+    parabolic = (raw_over and not is_trap and basis_safe and ob_ok and no_reversal
+                 and f["supertrend_bull"] and f["cvd_20_pct"] > 0.0
                  and g_buy is not None and g_buy >= 55.0)
     overextended = raw_over and not parabolic
     chop_trap = f["chop14"] >= 62.0
     has_warn = overextended or chop_trap
     # TEMİZ A++ düşük ADX'li kırılım öncesi sıkışmayı korur: yalnız ob_ok + adr_fresh
-    safe = not has_warn and not is_trap and basis_safe and ob_ok and adr_fresh
+    safe = not has_warn and not is_trap and basis_safe and ob_ok and adr_fresh and no_reversal
     trend = safe and adx_active
     a_plus = (trend and f["score"] >= RISE_SCORE and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5 and f["rsi14"] >= 62.0
               and f["cvd_20_pct"] > 0.0 and f["supertrend_bull"] and f["ichi_cloud_pos"] != "INSIDE")
@@ -669,6 +676,7 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
     lr_slope, lr_r2 = linreg(cl, 20)
     feats = {
         "r4h": r4h, "macd_hist_rising": macd_hist_rising(cl),
+        "taker_buy_pct_last": tbq[-1] / qv[-1] * 100.0 if qv[-1] > 0 else 50.0,
         "btc_ratio_1h_pct": r1h - float(btc_r1h or 0.0), "linreg_slope_20_pct": lr_slope, "linreg_r2_20": lr_r2,
         "kc_squeeze": kc_squeeze(cl, e20, atr[-1]),
         "adr14_pct": None if adr14_pct is None else round(adr14_pct, 2),
@@ -1102,7 +1110,7 @@ def snapshot() -> dict:
 
 
 def badge_of_key(notification_key) -> str | None:
-    """`sr:<SEMBOL>:V3.4.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
+    """`sr:<SEMBOL>:V3.5.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
     parts = str(notification_key or "").split(":")
     if len(parts) < 4 or parts[0] != "sr" or not parts[2].startswith(KEY_TAG):
         return None
@@ -1137,7 +1145,7 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
         sql = f"SELECT * FROM auto_paper_trades WHERE {' AND '.join(clauses)} ORDER BY entry_time DESC LIMIT 500"
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
-    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.4) rozet sistemiyle açılan işlemler;
+    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.5) rozet sistemiyle açılan işlemler;
     # eski kurallarla açılanlar (V3 işaretsiz anahtar) veritabanında kalır, rapora ve toplamlara girmez.
     rows = [r for r in await database._run_db(op) if badge_of_key(r.get("notification_key"))]
     closed = [r for r in rows if r.get("status") == "closed"]
