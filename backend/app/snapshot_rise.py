@@ -27,6 +27,7 @@ cezaları + devamlılık katmanı (BTC'ye göre 1 sa güç, LinReg R², sıkış
 Giriş: yalnız masaüstü uygulamasının V3 tek çatı rozet kuralları (scanner.rs
 "V3 Unified Badge System", `main.rs` rozet sırası) paper açar; düz YÜKSELİR açmaz.
 Her rozet: uyarı yok, tuzak yok, Skor V2.5 ≥ 70. Sade ROKET kaldırıldı.
+V3.1: TEMİZ A++, ELİT SKOR ve ham roket için 1 sa hedef (h60 yukarı) ≥ %1,2 şartı.
 
   uyarı        : ŞİŞMİŞ  = ch24 ≥ 15 ve chop14 < 42 ve atr14% ≥ 1,2
                  TESTERE = chop14 ≥ 62            → uyarılı satır HİÇ açmaz
@@ -42,7 +43,7 @@ Her rozet: uyarı yok, tuzak yok, Skor V2.5 ≥ 70. Sade ROKET kaldırıldı.
 h60 (1 sa ufuk): scanner 16.000 yollu Monte Carlo koşturur; burada aynı
 GBM'in kapalı formu kullanılır (aynı beklenti, örnekleme gürültüsü yok).
 Sembol en az 10 dk rozetsizken rozete geçince paper açılır. Rozet
-`notification_key` (`sr:<SEMBOL>:V3.<ROZET>:<ms>`) ve kanıtta saklanır.
+`notification_key` (`sr:<SEMBOL>:V3.1.<ROZET>:<ms>`) ve kanıtta saklanır.
 `scan_snapshots.csv` (45 saat) üzerinde: 333 rozet geçişi, 60 dk ileri getiri
 ort. +%0,90 (TEMİZ 171 olay +%0,74; A+ 136 olay +%1,35; ROKET 19 ve ERKEN 7
 olay eksi, örnek çok küçük). Komisyon/kayma hariç, tek piyasa dönemi.
@@ -503,14 +504,17 @@ BADGE_LABELS = {"ERKEN_ROKET": "ERKEN ROKET", "TEMIZ": "TEMİZ A++", "A_PLUS_ROK
                 "ELIT": "ELİT SKOR", "A_PLUS": "A+ YÜKSELİR"}
 WARN_LABELS = {"SISMIS": "ŞİŞMİŞ", "TESTERE": "TESTERE"}
 ELITE_SCORE = 84
-#: V3 rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.<ROZET>:<ms>`).
-KEY_TAG = "V3."
+#: 1 sa hedef (h60 yukarı) tabanı: altındaki ölü/yavaş coinler TEMİZ, ELİT ve roket rozeti alamaz (V3.1).
+ACTIVE_MOVE_PCT = 1.2
+#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.1.<ROZET>:<ms>`).
+KEY_TAG = "V3.1."
 
 
 def classify(f: dict) -> dict:
     """V3 tek çatı rozet sistemi (scanner.rs birebir) + gösterilecek rozet (main.rs sırası).
 
-    Her rozet uyarısız, tuzaksız ve Skor V2.5 ≥ 70 ister; sade ROKET rozeti yoktur."""
+    Her rozet uyarısız, tuzaksız ve Skor V2.5 ≥ 70 ister; sade ROKET rozeti yoktur.
+    V3.1: TEMİZ, ELİT ve ham roket ayrıca 1 sa hedef ≥ %1,2 ister (A+ zaten ≥ %1,5)."""
     basis = f.get("basis_pct")
     basis_ok = True if basis is None else basis > -0.1
     overextended = f["ch24"] >= 15.0 and f["chop14"] < 42.0 and f["atr14_pct"] >= 1.2
@@ -519,14 +523,15 @@ def classify(f: dict) -> dict:
     base = not has_warn and not f.get("is_trap") and f["score"] >= RISE_SCORE
     a_plus = (base and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5 and f["rsi14"] >= 62.0
               and f["cvd_20_pct"] > 0.0 and f["supertrend_bull"] and f["ichi_cloud_pos"] != "INSIDE")
-    raw_rocket = (base and f["atr14_pct"] >= 1.4 and f["vpvr_pos"] == "ABOVE_VA" and f["ema_ribbon_bull"]
+    active = f["h60_up"] >= ACTIVE_MOVE_PCT
+    raw_rocket = (base and active and f["atr14_pct"] >= 1.4 and f["vpvr_pos"] == "ABOVE_VA" and f["ema_ribbon_bull"]
                   and basis_ok)
     rocket = raw_rocket and a_plus
     early = (raw_rocket and f["ch24"] < 18.0 and f["ichi_cloud_pos"] == "ABOVE" and f["minus_di14"] < 20.0
              and f["btc_ratio_4h_pct"] >= 3.0)
-    clean = (base and f["vpvr_pos"] == "ABOVE_VA" and basis_ok
+    clean = (base and active and f["vpvr_pos"] == "ABOVE_VA" and basis_ok
              and (f["ch24"] < 12.0 or f["h60_prob"] >= 58.0))
-    elite = not has_warn and not f.get("is_trap") and f["score"] >= ELITE_SCORE
+    elite = not has_warn and not f.get("is_trap") and f["score"] >= ELITE_SCORE and active
     warn = "SISMIS" if overextended else "TESTERE" if chop_trap else None
     badge = ("ERKEN_ROKET" if early else "TEMIZ" if clean else "A_PLUS_ROKET" if rocket
              else "ELIT" if elite else "A_PLUS" if a_plus else None)
@@ -989,7 +994,7 @@ def snapshot() -> dict:
 
 
 def badge_of_key(notification_key) -> str | None:
-    """`sr:<SEMBOL>:V3.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
+    """`sr:<SEMBOL>:V3.1.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
     parts = str(notification_key or "").split(":")
     if len(parts) < 4 or parts[0] != "sr" or not parts[2].startswith(KEY_TAG):
         return None
@@ -1024,7 +1029,7 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
         sql = f"SELECT * FROM auto_paper_trades WHERE {' AND '.join(clauses)} ORDER BY entry_time DESC LIMIT 500"
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
-    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız V3 rozet sistemiyle açılan işlemler;
+    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.1) rozet sistemiyle açılan işlemler;
     # eski kurallarla açılanlar (V3 işaretsiz anahtar) veritabanında kalır, rapora ve toplamlara girmez.
     rows = [r for r in await database._run_db(op) if badge_of_key(r.get("notification_key"))]
     closed = [r for r in rows if r.get("status") == "closed"]

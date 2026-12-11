@@ -145,7 +145,7 @@ export default function SnapshotRiseMonitorTab() {
             </h2>
             <p className="text-xs text-bunker-muted mt-1">
               24s değişime göre ilk 16 TRY çifti dakikada bir puanlanır. TEMİZ A++, ELİT SKOR, ERKEN ROKET, A+ ROKET
-              ya da A+ YÜKSELİR rozetine (hepsi skor 70+) yeni geçen semboller kapısız otonom paper işlem açar. Düz YÜKSELİR ve uyarılı
+              ya da A+ YÜKSELİR rozetine (hepsi skor 70+ ve 1 sa hedef en az %1,2) yeni geçen semboller kapısız otonom paper işlem açar. Düz YÜKSELİR ve uyarılı
               (ŞİŞMİŞ, TESTERE) satırlar işlem açmaz.
             </p>
           </div>

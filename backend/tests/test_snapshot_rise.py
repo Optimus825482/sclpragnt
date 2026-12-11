@@ -128,6 +128,16 @@ def test_every_badge_needs_score_70_and_no_trap():
     assert sr.classify({**FEATS, "score": 95, "chop14": 62.0})["is_elite_score"] is False
 
 
+def test_active_move_gate():
+    # 1 sa hedef < %1,2: TEMİZ, ELİT ve roket rozeti yok; A+ zaten %1,5 ister
+    assert _badge(h60_up=1.19) is None and _badge(h60_up=1.19, score=95) is None
+    assert _badge(h60_up=1.2, btc_ratio_4h_pct=0.0) == "TEMIZ"
+    assert _badge(h60_up=1.2) == "ERKEN_ROKET"
+    assert _badge(h60_up=1.2, ch24=14.0, btc_ratio_4h_pct=0.0, h60_prob=57.0, score=84) == "ELIT"
+    flags = sr.classify({**FEATS, "h60_up": 1.4})
+    assert not flags["is_a_plus"] and not flags["is_rocket"] and flags["is_clean_trend"]
+
+
 def test_plain_yukselir_is_not_a_signal():
     plain = sr.classify({**FEATS, "vpvr_pos": "IN_VA", "h60_prob": 55.0})
     assert plain["badge"] is None and plain["warn"] is None
@@ -291,13 +301,14 @@ def test_badge_in_key_and_source(opener):
     row = {**ROW, "badge": "TEMIZ", "badge_label": "TEMİZ A++"}
     asyncio.run(sr.dispatch([row]))
     notif = opener.call_args.args[0]
-    assert notif["notification_key"] == f"sr:ATRY:V3.TEMIZ:{T0}"
+    assert notif["notification_key"] == f"sr:ATRY:V3.1.TEMIZ:{T0}"
     assert "TEMİZ A++" in notif["title"] and notif["scan_evidence"]["badge"] == "TEMIZ"
     assert auto_paper._entry_source_of(notif["notification_key"]) == ("snapshot_rise", "TEMIZ")
     assert sr.badge_of_key("sr:ATRY:1700000000000") is None  # eski anahtar
     assert sr.badge_of_key("sr:ATRY:TEMIZ:1700000000000") is None  # V3 öncesi rozet anahtarı
-    assert sr.badge_of_key("sr:ATRY:V3.ELIT:1700000000000") == "ELIT"
-    assert sr.badge_of_key("sr:ATRY:V3.ROKET:1700000000000") is None  # sade ROKET artık yok
+    assert sr.badge_of_key("sr:ATRY:V3.1.ELIT:1700000000000") == "ELIT"
+    assert sr.badge_of_key("sr:ATRY:V3.TEMIZ:1700000000000") is None  # V3.0 (hareketlilik şartı öncesi)
+    assert sr.badge_of_key("sr:ATRY:V3.1.ROKET:1700000000000") is None  # sade ROKET artık yok
 
 
 def test_universe_matches_scanner():
@@ -465,7 +476,7 @@ def test_report_filters_source_and_summarises(monkeypatch):
 
         def fetchall(self):
             base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0,
-                    "notification_key": "sr:ATRY:V3.TEMIZ:1700000000000"}
+                    "notification_key": "sr:ATRY:V3.1.TEMIZ:1700000000000"}
             return [
                 # eski kural (rozetsiz anahtar) rapora ve toplamlara girmez
                 {**base, "id": 9, "status": "closed", "pnl": -50.0, "pnl_pct": -5.0, "exit_reason": "time_stop",
