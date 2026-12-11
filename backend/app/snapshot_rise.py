@@ -965,9 +965,42 @@ async def dispatch(rows: list[dict]) -> set[str]:
     return opened
 
 
+STATE_KEY = "snapshot_rise_last_high"
+
+
+def restore_state(raw, now: float | None = None) -> bool:
+    """Kayıtlı rozet geçmişini yükler. Kayıt en fazla `gap` kadar eskiyse geçerlidir: o zaman
+    yeniden başlatma sırasında rozete geçen sembol yeni geçiş sayılır, zaten rozetli olan sayılmaz.
+    Daha eskiyse (uzun kesinti) ilk tarama eskisi gibi yalnız tohumlar."""
+    global _WARMED
+    now = time.time() if now is None else now
+    try:
+        data = json.loads(raw) if raw else None
+        saved_at = float(data["at"])
+        last = {str(k): float(v) for k, v in data["last"].items()}
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return False
+    if not 0.0 <= now - saved_at <= gap_sec():
+        return False
+    _LAST_HIGH_AT.update(last)
+    _WARMED = True
+    return True
+
+
+def dump_state(now: float | None = None) -> str:
+    now = time.time() if now is None else now
+    return json.dumps({"at": now, "last": {k: v for k, v in _LAST_HIGH_AT.items() if now - v <= 3600.0}})
+
+
 async def run_background_loop() -> None:
     """Dakikada bir tarama + kapısız paper denemesi."""
+    from app import database
+
     await asyncio.sleep(45)
+    try:
+        STATS["restored"] = restore_state(await database.get_llm_setting(STATE_KEY))
+    except Exception as exc:  # noqa: BLE001 — okunamazsa ilk tarama tohumlar
+        logger.debug("snapshot_rise durum yüklenemedi: %s", exc)
     while True:
         started = time.time()
         try:
@@ -976,6 +1009,10 @@ async def run_background_loop() -> None:
                 STATS["scans"] += 1
                 STATS["last_scan"] = started
                 await dispatch(rows)
+                try:
+                    await database.set_llm_setting(STATE_KEY, dump_state())
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("snapshot_rise durum kaydedilemedi: %s", exc)
                 try:
                     from app import metrics
 

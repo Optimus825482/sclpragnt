@@ -547,3 +547,20 @@ def test_r5_and_r1_display_fields():
     rows = [{"symbol": "ATRY", "price": 103.0}]
     sr.stamp_r1(rows, now=5000.0)
     assert rows[0]["r1"] is None  # önceki fiyat bayat
+
+
+def test_state_survives_restart(monkeypatch):
+    row = dict(ROW)
+    sr.pick_transitions([row], now=1000.0)  # ATRY rozetli (tohum)
+    saved = sr.dump_state(now=1000.0)
+    # yeniden başlatma: bellek boş, kayıt taze → ATRY devam ediyor (açılmaz), BTRY yeni geçiş (açılır)
+    sr._LAST_HIGH_AT.clear()
+    monkeypatch.setattr(sr, "_WARMED", False)
+    assert sr.restore_state(saved, now=1200.0) is True
+    assert [r["symbol"] for r in sr.pick_transitions([row, {**row, "symbol": "BTRY"}], now=1260.0)] == ["BTRY"]
+    # uzun kesinti: kayıt bayat → eski davranış (ilk tarama yalnız tohumlar)
+    sr._LAST_HIGH_AT.clear()
+    monkeypatch.setattr(sr, "_WARMED", False)
+    assert sr.restore_state(saved, now=1000.0 + 601.0) is False
+    assert sr.pick_transitions([row], now=1700.0) == []
+    assert sr.restore_state(None) is False and sr.restore_state("bozuk") is False
