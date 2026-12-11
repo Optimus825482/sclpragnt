@@ -433,15 +433,21 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
 _PREV_PRICE: dict[str, tuple[float, float]] = {}
 
 
+R1_MAX_AGE_SEC = 600.0
+
+
 def stamp_r1(rows: list[dict], now: float | None = None) -> None:
-    """Her satıra `r1` (önceki taramaya göre ~1 dk değişim, %) yazar. Önceki fiyat 30–150 sn
-    aralığında değilse None. Skoru ve rozeti etkilemez."""
+    """Her satıra `r1` (bir önceki taramadaki fiyata göre değişim, %) ve `r1_age_sec` yazar.
+
+    Taramalar ~60 sn arayla koşar; tarama uzarsa da değer boş kalmasın diye önceki fiyat
+    10 dakikaya kadar kabul edilir, yaşı ayrıca verilir. Skoru ve rozeti etkilemez."""
     now = time.time() if now is None else now
     for row in rows:
         prev = _PREV_PRICE.get(row["symbol"])
-        row["r1"] = None
-        if prev and 30.0 <= now - prev[0] <= 150.0 and prev[1] > 0:
+        row["r1"] = row["r1_age_sec"] = None
+        if prev and 0.0 < now - prev[0] <= R1_MAX_AGE_SEC and prev[1] > 0:
             row["r1"] = (row["price"] / prev[1] - 1.0) * 100.0
+            row["r1_age_sec"] = round(now - prev[0])
         _PREV_PRICE[row["symbol"]] = (now, row["price"])
 
 

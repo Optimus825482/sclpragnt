@@ -16,6 +16,7 @@ type ScanRow = {
   g_buy: number | null;
   f_ratio: number | null;
   r1?: number | null;
+  r1_age_sec?: number | null;
   r5?: number | null;
   r15: number;
   r1h: number;
@@ -229,7 +230,12 @@ export default function SnapshotRiseMonitorTab() {
                     <td className={`py-2 pr-3 font-bold ${r.score >= 6 ? "text-neon-green" : "text-white"}`}>{r.score}</td>
                     <td className="py-2 pr-3"><RowBadge badge={r.badge} label={r.badge_label} warn={r.warn} /></td>
                     <td className="py-2 pr-3 text-white">{formatPrice(r.price)}</td>
-                    <td className={`py-2 pr-3 ${pctCls(r.r1)}`}>{pct(r.r1)}</td>
+                    <td
+                      className={`py-2 pr-3 ${pctCls(r.r1)}`}
+                      title={r.r1_age_sec == null ? "Önceki tarama fiyatı henüz yok" : `Önceki taramaya göre (${r.r1_age_sec} sn önce)`}
+                    >
+                      {pct(r.r1)}
+                    </td>
                     <td className={`py-2 pr-3 ${pctCls(r.r5)}`}>{pct(r.r5)}</td>
                     <td className={`py-2 pr-3 ${pctCls(r.r15)}`}>{pct(r.r15)}</td>
                     <td className={`py-2 pr-3 ${pctCls(r.r1h)}`}>{pct(r.r1h)}</td>

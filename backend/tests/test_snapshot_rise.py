@@ -390,5 +390,8 @@ def test_r5_and_r1_display_fields():
     sr.stamp_r1(rows, now=1060.0)
     assert rows[0]["r1"] == pytest.approx(1.0)
     rows = [{"symbol": "ATRY", "price": 102.0}]
-    sr.stamp_r1(rows, now=2000.0)
+    sr.stamp_r1(rows, now=1300.0)
+    assert rows[0]["r1"] == pytest.approx(100 * (102 / 101 - 1)) and rows[0]["r1_age_sec"] == 240  # geç tarama
+    rows = [{"symbol": "ATRY", "price": 103.0}]
+    sr.stamp_r1(rows, now=5000.0)
     assert rows[0]["r1"] is None  # önceki fiyat bayat
