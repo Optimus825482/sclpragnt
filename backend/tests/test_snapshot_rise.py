@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app import snapshot_rise as sr
+from app import snapshot_rise_watch as srw
 from app.routers import auto_paper
 
 
@@ -33,6 +34,8 @@ def _reset(monkeypatch):
     sr._LAST_ROWS.clear()
     monkeypatch.setattr(sr, "_WARMED", False)
     sr.STATS["blocked"].clear()
+    monkeypatch.setattr(srw, "start", AsyncMock(return_value=None))
+    monkeypatch.setattr(srw, "summary", AsyncMock(return_value={"watch_minutes": 30, "watching": 0, "by_badge": []}))
     for name in ("SNAPSHOT_RISE_ENABLED", "SNAPSHOT_RISE_GAP_MIN", "SNAPSHOT_RISE_COOLDOWN_MIN"):
         monkeypatch.delenv(name, raising=False)
 
@@ -162,6 +165,54 @@ def test_macd_hist_rising_and_new_exclusions():
         return {"symbol": sym, "priceChangePercent": "50", "quoteVolume": "9e9"}
 
     assert sr.pick_universe([t(x) for x in ("MAVTRY", "MAVUSDT", "SOPHTRY", "SOPHUSDT", "FOGOTRY", "FOGOUSDT")]) == []
+
+
+OVER = {"ch24": 20.0, "chop14": 40.0, "atr14_pct": 1.5}
+
+
+def test_parabolic_vs_overextended():
+    para = sr.classify({**FEATS, **OVER, "g_buy": 55.0})
+    assert (para["badge"], para["warn"], para["is_parabolic"]) == ("PARABOLIK", None, True)
+    assert sr.classify({**FEATS, **WAVE, **OVER, "g_buy": 60.0, "ch24": 16.0})["badge"] == "PARABOLIK"  # en önde
+    # skor ve 1 sa hedef şartı yok
+    assert sr.classify({**FEATS, **OVER, "g_buy": 55.0, "score": 10, "h60_up": 0.1})["badge"] == "PARABOLIK"
+    for over in ({"g_buy": 54.9}, {"g_buy": None}, {"cvd_20_pct": 0.0}, {"supertrend_bull": False},
+                 {"is_trap": True}, {"basis_pct": -1.0}):
+        res = sr.classify({**FEATS, **OVER, "g_buy": 55.0, **over})
+        assert (res["badge"], res["warn"]) == (None, "SISMIS"), over
+
+
+def test_basis_safe_blocks_entry_badges():
+    # baz ≤ −%1: A+ ve ELİT dahil hiçbir giriş rozeti yok (baz > −%0,1 istemeyenler de)
+    assert _badge(basis_pct=-0.5) == "A_PLUS" and _badge(basis_pct=-0.5, score=84) == "ELIT"
+    assert _badge(basis_pct=-1.0) is None and _badge(basis_pct=-1.0, score=95) is None
+    assert _badge(basis_pct=-1.0, **WAVE) is None
+
+
+def test_watch_outcome_classification():
+    w = {"entry_price": 100.0, "target_pct": 2.0, "started_at": 0.0, "peak_price": 100.0}
+    assert srw.resolve(w, None, 5000.0) is None  # canlı fiyat yokken kapatma yok
+    assert srw.resolve(w, 101.0, 60.0) == {"peak_price": 101.0, "peak_pct": pytest.approx(1.0)}
+    assert srw.resolve({**w, "peak_price": 101.0}, 100.5, 60.0) is None
+    hit = srw.resolve(w, 102.0, 600.0)
+    assert hit["status"] == "SUCCESS" and hit["final_pct"] == pytest.approx(2.0) and hit["finished_at"] == 600.0
+    assert srw.resolve(w, 100.4, 1800.0)["status"] == "PARTIAL"
+    assert srw.resolve(w, 100.0, 1800.0)["status"] == "FAILED"
+    assert srw.resolve(w, 99.0, 1900.0)["status"] == "FAILED"
+    assert srw.resolve(w, 103.0, 1900.0)["status"] == "SUCCESS"  # süre sonunda hedefin üstünde
+
+
+def test_watch_summary_by_badge():
+    rows = [{"badge": "TEMIZ", "status": "SUCCESS", "final_pct": 2.0},
+            {"badge": "TEMIZ", "status": "PARTIAL", "final_pct": 1.0},
+            {"badge": "TEMIZ", "status": "FAILED", "final_pct": -1.5},
+            {"badge": "TEMIZ", "status": "FAILED", "final_pct": -0.5},
+            {"badge": "ELIT", "status": "WATCHING", "final_pct": None}]
+    out = srw.summarize(rows, sr.BADGE_LABELS)
+    assert out["watching"] == 1 and out["watch_minutes"] == 30 and len(out["by_badge"]) == 1
+    b = out["by_badge"][0]
+    assert (b["label"], b["total"], b["success"], b["partial"], b["failed"]) == ("TEMİZ A++", 4, 1, 1, 2)
+    assert (b["success_rate"], b["in_profit_rate"], b["avg_gain_pct"], b["avg_loss_pct"]) == (25.0, 50.0, 1.5, -1.0)
 
 
 def test_plain_yukselir_is_not_a_signal():
@@ -327,16 +378,18 @@ def test_badge_in_key_and_source(opener):
     row = {**ROW, "badge": "TEMIZ", "badge_label": "TEMİZ A++"}
     asyncio.run(sr.dispatch([row]))
     notif = opener.call_args.args[0]
-    assert notif["notification_key"] == f"sr:ATRY:V3.2.TEMIZ:{T0}"
+    assert notif["notification_key"] == f"sr:ATRY:V3.3.TEMIZ:{T0}"
     assert "TEMİZ A++" in notif["title"] and notif["scan_evidence"]["badge"] == "TEMIZ"
     assert auto_paper._entry_source_of(notif["notification_key"]) == ("snapshot_rise", "TEMIZ")
     assert sr.badge_of_key("sr:ATRY:1700000000000") is None  # eski anahtar
     assert sr.badge_of_key("sr:ATRY:TEMIZ:1700000000000") is None  # V3 öncesi rozet anahtarı
-    assert sr.badge_of_key("sr:ATRY:V3.2.ELIT:1700000000000") == "ELIT"
+    assert sr.badge_of_key("sr:ATRY:V3.3.ELIT:1700000000000") == "ELIT"
     assert sr.badge_of_key("sr:ATRY:V3.TEMIZ:1700000000000") is None  # V3.0 (hareketlilik şartı öncesi)
     assert sr.badge_of_key("sr:ATRY:V3.1.TEMIZ:1700000000000") is None  # 2. DALGA öncesi
-    assert sr.badge_of_key("sr:ATRY:V3.2.DALGA2:1700000000000") == "DALGA2"
-    assert sr.badge_of_key("sr:ATRY:V3.2.ROKET:1700000000000") is None  # sade ROKET artık yok
+    assert sr.badge_of_key("sr:ATRY:V3.3.DALGA2:1700000000000") == "DALGA2"
+    assert sr.badge_of_key("sr:ATRY:V3.2.DALGA2:1700000000000") is None  # PARABOLİK öncesi
+    assert sr.badge_of_key("sr:ATRY:V3.3.PARABOLIK:1700000000000") == "PARABOLIK"
+    assert sr.badge_of_key("sr:ATRY:V3.3.ROKET:1700000000000") is None  # sade ROKET artık yok
 
 
 def test_universe_matches_scanner():
@@ -504,7 +557,7 @@ def test_report_filters_source_and_summarises(monkeypatch):
 
         def fetchall(self):
             base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0,
-                    "notification_key": "sr:ATRY:V3.2.TEMIZ:1700000000000"}
+                    "notification_key": "sr:ATRY:V3.3.TEMIZ:1700000000000"}
             return [
                 # eski kural (rozetsiz anahtar) rapora ve toplamlara girmez
                 {**base, "id": 9, "status": "closed", "pnl": -50.0, "pnl_pct": -5.0, "exit_reason": "time_stop",

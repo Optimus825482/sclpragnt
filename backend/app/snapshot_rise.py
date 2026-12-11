@@ -29,8 +29,12 @@ Giriş: yalnız masaüstü uygulamasının V3 tek çatı rozet kuralları (scann
 Her rozet: uyarı yok, tuzak yok, Skor V2.5 ≥ 70. Sade ROKET kaldırıldı.
 V3.1: TEMİZ A++, ELİT SKOR ve ham roket için 1 sa hedef (h60 yukarı) ≥ %1,2 şartı.
 
-  uyarı        : ŞİŞMİŞ  = ch24 ≥ 15 ve chop14 < 42 ve atr14% ≥ 1,2
+  şişme koşulu : ch24 ≥ 15 ve chop14 < 42 ve atr14% ≥ 1,2
+  PARABOLİK    : şişme koşulu + tuzak yok, baz > −%1, SuperTrend boğa, CVD20 > 0,
+                 alıcı payı ≥ %55 (gerçek ralli devamı; giriş rozeti, en yüksek öncelik)
+  uyarı        : ŞİŞMİŞ  = şişme koşulu ve PARABOLİK değil
                  TESTERE = chop14 ≥ 62            → uyarılı satır HİÇ açmaz
+  ortak        : giriş rozetlerinde baz > −%1 (aşırı negatif baz dump tuzağı)
   ham roket    : atr14% ≥ 1,4, VPVR ABOVE_VA, EMA dizilimi boğa, baz > −%0,1
   2. DALGA     : 1 sa hedef ≥ %1,2, 4 sa getiri ≥ %4, EMA dizilimi ve SuperTrend boğa,
                  20 mum zirvesine uzaklık ≥ −%3,5, EMA20'ye uzaklık 0–%3, ch24 < 18,
@@ -46,7 +50,7 @@ V3.1: TEMİZ A++, ELİT SKOR ve ham roket için 1 sa hedef (h60 yukarı) ≥ %1,
 h60 (1 sa ufuk): scanner 16.000 yollu Monte Carlo koşturur; burada aynı
 GBM'in kapalı formu kullanılır (aynı beklenti, örnekleme gürültüsü yok).
 Sembol en az 10 dk rozetsizken rozete geçince paper açılır. Rozet
-`notification_key` (`sr:<SEMBOL>:V3.2.<ROZET>:<ms>`) ve kanıtta saklanır.
+`notification_key` (`sr:<SEMBOL>:V3.3.<ROZET>:<ms>`) ve kanıtta saklanır.
 `scan_snapshots.csv` (45 saat) üzerinde: 333 rozet geçişi, 60 dk ileri getiri
 ort. +%0,90 (TEMİZ 171 olay +%0,74; A+ 136 olay +%1,35; ROKET 19 ve ERKEN 7
 olay eksi, örnek çok küçük). Komisyon/kayma hariç, tek piyasa dönemi.
@@ -511,28 +515,36 @@ def horizon_stat(sd: float, mu: float, steps: int) -> tuple[float, float]:
     return p * 100.0, (math.exp(m + s * s / 2.0) * _NORM.cdf((m + s * s) / s) / p - 1.0) * 100.0
 
 
-#: Rozet anahtarı → etiket (main.rs rozet sırası: uyarılar, 2. DALGA, ERKEN, TEMİZ, A+ ROKET, ELİT SKOR, A+).
-BADGE_LABELS = {"DALGA2": "2. DALGA", "ERKEN_ROKET": "ERKEN ROKET", "TEMIZ": "TEMİZ A++", "A_PLUS_ROKET": "A+ ROKET",
+#: Rozet anahtarı → etiket (main.rs sırası: uyarılar, PARABOLİK, 2. DALGA, ERKEN, TEMİZ, A+ ROKET, ELİT, A+).
+BADGE_LABELS = {"PARABOLIK": "PARABOLİK", "DALGA2": "2. DALGA", "ERKEN_ROKET": "ERKEN ROKET", "TEMIZ": "TEMİZ A++", "A_PLUS_ROKET": "A+ ROKET",
                 "ELIT": "ELİT SKOR", "A_PLUS": "A+ YÜKSELİR"}
 WARN_LABELS = {"SISMIS": "ŞİŞMİŞ", "TESTERE": "TESTERE"}
 ELITE_SCORE = 84
 #: 1 sa hedef (h60 yukarı) tabanı: altındaki ölü/yavaş coinler TEMİZ, ELİT ve roket rozeti alamaz (V3.1).
 ACTIVE_MOVE_PCT = 1.2
-#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.2.<ROZET>:<ms>`).
-KEY_TAG = "V3.2."
+#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.3.<ROZET>:<ms>`).
+KEY_TAG = "V3.3."
 
 
 def classify(f: dict) -> dict:
-    """V3 tek çatı rozet sistemi (scanner.rs birebir) + gösterilecek rozet (main.rs sırası).
+    """V3.3 tek çatı rozet sistemi (scanner.rs birebir) + gösterilecek rozet (main.rs sırası).
 
-    Her rozet uyarısız, tuzaksız ve Skor V2.5 ≥ 70 ister; sade ROKET rozeti yoktur.
-    V3.1: TEMİZ, ELİT ve ham roket ayrıca 1 sa hedef ≥ %1,2 ister (A+ zaten ≥ %1,5)."""
+    Giriş rozetleri uyarısız, tuzaksız, baz > −%1 (basis_safe) ve Skor V2.5 ≥ 70 ister; TEMİZ, ELİT,
+    2. DALGA ve ham roket ayrıca 1 sa hedef ≥ %1,2. Şişmiş koşulu alıcı akışı güçlüyken PARABOLİK
+    (giriş rozeti), değilken ŞİŞMİŞ (uyarı) olur."""
     basis = f.get("basis_pct")
     basis_ok = True if basis is None else basis > -0.1
-    overextended = f["ch24"] >= 15.0 and f["chop14"] < 42.0 and f["atr14_pct"] >= 1.2
+    basis_safe = True if basis is None else basis > -1.0
+    is_trap = bool(f.get("is_trap"))
+    raw_over = f["ch24"] >= 15.0 and f["chop14"] < 42.0 and f["atr14_pct"] >= 1.2
+    g_buy = f.get("g_buy")
+    parabolic = (raw_over and not is_trap and basis_safe and f["supertrend_bull"] and f["cvd_20_pct"] > 0.0
+                 and g_buy is not None and g_buy >= 55.0)
+    overextended = raw_over and not parabolic
     chop_trap = f["chop14"] >= 62.0
     has_warn = overextended or chop_trap
-    base = not has_warn and not f.get("is_trap") and f["score"] >= RISE_SCORE
+    safe = not has_warn and not is_trap and basis_safe
+    base = safe and f["score"] >= RISE_SCORE
     a_plus = (base and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5 and f["rsi14"] >= 62.0
               and f["cvd_20_pct"] > 0.0 and f["supertrend_bull"] and f["ichi_cloud_pos"] != "INSIDE")
     active = f["h60_up"] >= ACTIVE_MOVE_PCT
@@ -543,17 +555,17 @@ def classify(f: dict) -> dict:
              and f["btc_ratio_4h_pct"] >= 3.0)
     clean = (base and active and f["vpvr_pos"] == "ABOVE_VA" and basis_ok
              and (f["ch24"] < 12.0 or f["h60_prob"] >= 58.0))
-    elite = not has_warn and not f.get("is_trap") and f["score"] >= ELITE_SCORE and active
+    elite = safe and f["score"] >= ELITE_SCORE and active
     # Yüksek bayrak / 2. dalga kırılımı
     wave2 = (base and active and f["r4h"] >= 4.0 and f["ema_ribbon_bull"] and f["supertrend_bull"]
              and f["dist_high20"] >= -3.5 and 0.0 <= f["dist_ema"] <= 3.0 and f["ch24"] < 18.0
              and f["vpvr_pos"] == "ABOVE_VA" and bool(f.get("macd_hist_rising")))
     warn = "SISMIS" if overextended else "TESTERE" if chop_trap else None
-    badge = ("DALGA2" if wave2 else "ERKEN_ROKET" if early else "TEMIZ" if clean else "A_PLUS_ROKET" if rocket
-             else "ELIT" if elite else "A_PLUS" if a_plus else None)
+    badge = ("PARABOLIK" if parabolic else "DALGA2" if wave2 else "ERKEN_ROKET" if early else "TEMIZ" if clean
+             else "A_PLUS_ROKET" if rocket else "ELIT" if elite else "A_PLUS" if a_plus else None)
     return {"is_a_plus": bool(a_plus), "is_rocket": bool(rocket), "is_early_ignition": bool(early),
             "is_clean_trend": bool(clean), "is_elite_score": bool(elite), "is_second_wave": bool(wave2),
-            "warn": warn, "badge": badge,
+            "is_parabolic": bool(parabolic), "warn": warn, "badge": badge,
             "badge_label": BADGE_LABELS.get(badge) if badge else WARN_LABELS.get(warn) if warn else None}
 
 
@@ -964,6 +976,12 @@ async def dispatch(rows: list[dict]) -> set[str]:
             continue
         STATS["attempted"] += 1
         try:
+            from app import snapshot_rise_watch
+
+            await snapshot_rise_watch.start(row, KEY_TAG, now)
+        except Exception as exc:  # noqa: BLE001 — sonuç takibi girişi asla engellemez
+            logger.warning("snapshot_rise izleme kaydı açılamadı (%s): %s", sym, exc)
+        try:
             result = await auto_paper.try_open_from_notification(build_envelope(row))
         except Exception as exc:  # noqa: BLE001
             logger.warning("snapshot_rise paper hatası (%s): %s", sym, exc)
@@ -1030,6 +1048,12 @@ async def run_background_loop() -> None:
                 STATS["last_scan"] = started
                 await dispatch(rows)
                 try:
+                    from app import snapshot_rise_watch
+
+                    await snapshot_rise_watch.evaluate_open({r["symbol"]: r["price"] for r in _LAST_ROWS})
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("snapshot_rise izleme değerlendirilemedi: %s", exc)
+                try:
                     await database.set_llm_setting(STATE_KEY, dump_state())
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("snapshot_rise durum kaydedilemedi: %s", exc)
@@ -1051,7 +1075,7 @@ def snapshot() -> dict:
 
 
 def badge_of_key(notification_key) -> str | None:
-    """`sr:<SEMBOL>:V3.2.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
+    """`sr:<SEMBOL>:V3.3.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
     parts = str(notification_key or "").split(":")
     if len(parts) < 4 or parts[0] != "sr" or not parts[2].startswith(KEY_TAG):
         return None
@@ -1086,9 +1110,16 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
         sql = f"SELECT * FROM auto_paper_trades WHERE {' AND '.join(clauses)} ORDER BY entry_time DESC LIMIT 500"
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
-    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.2, 2. DALGA dahil) rozet sistemiyle açılan işlemler;
+    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.3) rozet sistemiyle açılan işlemler;
     # eski kurallarla açılanlar (V3 işaretsiz anahtar) veritabanında kalır, rapora ve toplamlara girmez.
     rows = [r for r in await database._run_db(op) if badge_of_key(r.get("notification_key"))]
+    try:
+        from app import snapshot_rise_watch
+
+        outcomes = await snapshot_rise_watch.summary(KEY_TAG, BADGE_LABELS, since, until)
+    except Exception as exc:  # noqa: BLE001 — sonuç tablosu yoksa rapor yine döner
+        logger.warning("snapshot_rise sonuç özeti alınamadı: %s", exc)
+        outcomes = {"watch_minutes": 30, "watching": 0, "by_badge": []}
     closed = [r for r in rows if r.get("status") == "closed"]
     open_rows = [r for r in rows if r.get("status") == "open"]
     pnls = [float(r.get("pnl") or 0.0) for r in closed]
@@ -1137,6 +1168,7 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
             "profit_factor": (gain / loss) if loss > 0 else None,
         },
         "by_badge": sorted(by_badge.values(), key=lambda b: -b["total"]),
+        "outcomes": outcomes,
         "by_exit_reason": [{"reason": k, **v} for k, v in sorted(by_reason.items(), key=lambda kv: -kv[1]["n"])],
         "trades": [{k: r.get(k) for k in keep} for r in rows],
     }

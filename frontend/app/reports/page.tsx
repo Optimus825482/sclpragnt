@@ -98,7 +98,7 @@ const SOURCE_BADGE_META: Record<string, { label: string; cls: string }> = {
 // Otonom paper girişinde Vadeli Ateşleme aşaması (backend `entry_stage`) → UI etiketi.
 // Rozet taraması girişinde rozet anahtarı (backend `entry_stage`) → UI etiketi.
 const SNAPSHOT_BADGE_LABEL: Record<string, string> = {
-  DALGA2: "2. DALGA", ERKEN_ROKET: "ERKEN ROKET", TEMIZ: "TEMİZ A++", A_PLUS_ROKET: "A+ ROKET", ELIT: "ELİT SKOR", A_PLUS: "A+ YÜKSELİR",
+  PARABOLIK: "PARABOLİK", DALGA2: "2. DALGA", ERKEN_ROKET: "ERKEN ROKET", TEMIZ: "TEMİZ A++", A_PLUS_ROKET: "A+ ROKET", ELIT: "ELİT SKOR", A_PLUS: "A+ YÜKSELİR",
 };
 const IGNITION_STAGE_LABEL: Record<string, string> = { IGNITION: "ATEŞLEME", BUILDING: "KIVILCIM" };
 
@@ -109,7 +109,7 @@ function EntrySourceBadge({ source, stage }: { source?: string | null; stage?: s
     return (
       <span
         className={`inline-flex items-center rounded border px-1.5 py-0.2 font-mono text-[10px] font-bold ${meta.cls}`}
-        title="Rozet taraması (2. DALGA / TEMİZ A++ / ELİT SKOR / ERKEN ROKET / A+ ROKET / A+ YÜKSELİR) — kapısız otonom paper girişi"
+        title="Rozet taraması (PARABOLİK / 2. DALGA / TEMİZ A++ / ELİT SKOR / ERKEN ROKET / A+ ROKET / A+ YÜKSELİR) — kapısız otonom paper girişi"
       >
         📈 {stage ? SNAPSHOT_BADGE_LABEL[String(stage)] || meta.label : "YÜKSELİR GEÇİŞ"}
       </span>
