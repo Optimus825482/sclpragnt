@@ -105,17 +105,27 @@ def _badge(**over):
 
 
 def test_badges_follow_scanner_priority():
-    # main.rs sırası: ERKEN ROKET > TEMİZ A++ > A+ ROKET > ROKET > A+ YÜKSELİR
+    # main.rs sırası: ERKEN ROKET > TEMİZ A++ > A+ ROKET > ELİT SKOR > A+ YÜKSELİR
     assert _badge() == "ERKEN_ROKET"
     assert _badge(btc_ratio_4h_pct=2.9) == "TEMIZ"
     assert _badge(minus_di14=20.0) == "TEMIZ"
-    # TEMİZ değil (ch24 ≥ 12 ve h60 < 58) ama ROKET + A+
-    assert _badge(ch24=14.0, btc_ratio_4h_pct=0.0, h60_prob=57.0) == "ROKET"
+    not_clean = {"ch24": 14.0, "btc_ratio_4h_pct": 0.0, "h60_prob": 57.0}  # TEMİZ değil
+    # sade ROKET kaldırıldı: ham roket A+ değilse rozet yok
+    assert _badge(**not_clean) is None
+    a_plus_rocket = sr.classify({**FEATS, "ch24": 14.0, "btc_ratio_4h_pct": 0.0, "h60_prob": 60.0,
+                                 "vpvr_pos": "ABOVE_VA", "basis_pct": 0.0})
+    assert a_plus_rocket["is_clean_trend"] and a_plus_rocket["badge"] == "TEMIZ"  # TEMİZ, A+ ROKET'i kapsar
     assert _badge(ch24=14.0, btc_ratio_4h_pct=0.0, vpvr_pos="IN_VA") == "A_PLUS"
+    assert _badge(ch24=14.0, btc_ratio_4h_pct=0.0, vpvr_pos="IN_VA", score=84) == "ELIT"  # ELİT, A+'dan önce
     assert _badge(ch24=14.0, btc_ratio_4h_pct=0.0, vpvr_pos="IN_VA", rsi14=61.9) is None
-    # TEMİZ, ROKET'ten önce gelir; ikisi de yoksa A+ ROKET görünmez (TEMİZ kapsar)
-    both = sr.classify({**FEATS, "btc_ratio_4h_pct": 0.0})
-    assert both["is_rocket"] and both["is_a_plus"] and both["is_clean_trend"] and both["badge"] == "TEMIZ"
+    assert _badge(**not_clean, score=84) == "ELIT"
+    assert _badge(**not_clean, score=83) is None
+
+
+def test_every_badge_needs_score_70_and_no_trap():
+    assert _badge(score=69) is None and _badge(btc_ratio_4h_pct=0.0, score=69) is None
+    assert _badge(is_trap=True) is None and _badge(is_trap=True, score=95) is None
+    assert sr.classify({**FEATS, "score": 95, "chop14": 62.0})["is_elite_score"] is False
 
 
 def test_plain_yukselir_is_not_a_signal():
@@ -134,10 +144,8 @@ def test_warnings_block_every_badge():
 
 
 def test_trap_and_basis_rules():
-    assert _badge(is_trap=True) == "A_PLUS"  # A+ tuzak şartı taşımaz (scanner ile aynı)
     assert _badge(basis_pct=-0.1) == "A_PLUS"
     assert _badge(basis_pct=None) == "ERKEN_ROKET"  # vadeli yoksa baz şartı geçer
-    assert _badge(is_trap=True, score=69) is None
 
 
 # signals.db'den gerçek satırlar (11.12.2026 06:00–07:08, masaüstü skoru; V2.5 terimleri bu satırlarda net 0).
@@ -283,10 +291,13 @@ def test_badge_in_key_and_source(opener):
     row = {**ROW, "badge": "TEMIZ", "badge_label": "TEMİZ A++"}
     asyncio.run(sr.dispatch([row]))
     notif = opener.call_args.args[0]
-    assert notif["notification_key"] == f"sr:ATRY:TEMIZ:{T0}"
+    assert notif["notification_key"] == f"sr:ATRY:V3.TEMIZ:{T0}"
     assert "TEMİZ A++" in notif["title"] and notif["scan_evidence"]["badge"] == "TEMIZ"
     assert auto_paper._entry_source_of(notif["notification_key"]) == ("snapshot_rise", "TEMIZ")
     assert sr.badge_of_key("sr:ATRY:1700000000000") is None  # eski anahtar
+    assert sr.badge_of_key("sr:ATRY:TEMIZ:1700000000000") is None  # V3 öncesi rozet anahtarı
+    assert sr.badge_of_key("sr:ATRY:V3.ELIT:1700000000000") == "ELIT"
+    assert sr.badge_of_key("sr:ATRY:V3.ROKET:1700000000000") is None  # sade ROKET artık yok
 
 
 def test_universe_matches_scanner():
@@ -450,11 +461,13 @@ def test_report_filters_source_and_summarises(monkeypatch):
 
         def fetchall(self):
             base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0,
-                    "notification_key": "sr:ATRY:TEMIZ:1700000000000"}
+                    "notification_key": "sr:ATRY:V3.TEMIZ:1700000000000"}
             return [
                 # eski kural (rozetsiz anahtar) rapora ve toplamlara girmez
                 {**base, "id": 9, "status": "closed", "pnl": -50.0, "pnl_pct": -5.0, "exit_reason": "time_stop",
                  "notification_key": "sr:ATRY:1700000000000"},
+                {**base, "id": 8, "status": "closed", "pnl": -40.0, "pnl_pct": -4.0, "exit_reason": "stop_loss",
+                 "notification_key": "sr:ATRY:ROKET:1700000000000"},  # V3 öncesi rozet sistemi
                 {**base, "id": 1, "status": "closed", "pnl": 20.0, "pnl_pct": 2.0, "exit_reason": "take_profit"},
                 {**base, "id": 2, "status": "closed", "pnl": -10.0, "pnl_pct": -1.0, "exit_reason": "stop_loss"},
                 {**base, "id": 3, "status": "open", "pnl": None, "pnl_pct": None, "exit_reason": None},

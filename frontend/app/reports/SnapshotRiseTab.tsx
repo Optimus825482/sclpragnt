@@ -107,8 +107,9 @@ export default function SnapshotRiseTab({
             )}
           </h2>
           <p className="text-xs text-bunker-muted mt-1">
-            TEMİZ A++, ERKEN ROKET, A+ ROKET, ROKET ya da A+ YÜKSELİR rozetine yeni geçen sembollerde giriş kapıları
-            uygulanmadan açılan paper işlemler. Kâr/zarar komisyon dahil nettir.
+            Yeni rozet sistemi (V3): TEMİZ A++, ELİT SKOR, ERKEN ROKET, A+ ROKET ya da A+ YÜKSELİR rozetine yeni geçen
+            sembollerde giriş kapıları uygulanmadan açılan paper işlemler. Eski kurallarla açılanlar gösterilmez.
+            Kâr/zarar komisyon dahil nettir.
           </p>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-6 gap-3 font-mono tabular-nums">

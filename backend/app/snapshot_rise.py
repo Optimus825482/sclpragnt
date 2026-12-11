@@ -21,30 +21,28 @@ skor aynen:
 Skor V2.5 (`score`, 0–100, taban 48; `score_v2`): trend/yapı, hacim profili, alıcı
 akışı + 1 sa olasılık, vadeli baz/fonlama, tuzak, ADR kullanımı ve emir defteri
 cezaları + devamlılık katmanı (BTC'ye göre 1 sa güç, LinReg R², sıkışma, hacim).
-≥ 70 YÜKSELİR, ≥ 82 altın, 58–69 YÜKSELİR*. A+ tanımı V2 ≥ 70 ister; giriş yine
-yalnız rozetle.
+≥ 70 YÜKSELİR, ≥ 82 altın, 58–69 YÜKSELİR*.
   vol_regime : ATR14% son 100 mumun ATR% dağılımında ≥ p66 HIGH, ≤ p33 LOW
 
-Giriş (2026-12-11, Erkan: "bunlarda otonom işlem açılsın, YÜKSELİR'lerde
-değil"): yalnız masaüstü uygulamasının rozet kuralları (scanner.rs satır
-1565–1601, `main.rs` rozet sırası) paper açar; düz YÜKSELİR açmaz.
+Giriş: yalnız masaüstü uygulamasının V3 tek çatı rozet kuralları (scanner.rs
+"V3 Unified Badge System", `main.rs` rozet sırası) paper açar; düz YÜKSELİR açmaz.
+Her rozet: uyarı yok, tuzak yok, Skor V2.5 ≥ 70. Sade ROKET kaldırıldı.
 
   uyarı        : ŞİŞMİŞ  = ch24 ≥ 15 ve chop14 < 42 ve atr14% ≥ 1,2
                  TESTERE = chop14 ≥ 62            → uyarılı satır HİÇ açmaz
-  ERKEN ROKET  : ROKET ve ch24 < 18 ve Ichimoku ABOVE ve −DI14 < 20 ve
+  ham roket    : atr14% ≥ 1,4, VPVR ABOVE_VA, EMA dizilimi boğa, baz > −%0,1
+  ERKEN ROKET  : ham roket ve ch24 < 18 ve Ichimoku ABOVE ve −DI14 < 20 ve
                  BTC'ye göre 4 sa fark ≥ %3
-  TEMİZ A++    : uyarı yok, tuzak yok, VPVR ABOVE_VA, baz > −%0,1 ve
-                 (ch24 < 12 veya h60 olasılık ≥ %58)
-  A+ ROKET     : A+ ve ROKET birlikte
-  ROKET        : uyarı yok, tuzak yok, atr14% ≥ 1,4, VPVR ABOVE_VA, EMA
-                 dizilimi boğa (9>20>50>SMA99), baz > −%0,1
-  A+ YÜKSELİR  : uyarı yok, YÜKSELİR, h60 olasılık ≥ %60, h60 yukarı ≥ %1,5,
-                 RSI14 ≥ 62, CVD20 > 0, SuperTrend boğa, Ichimoku INSIDE değil
+  TEMİZ A++    : VPVR ABOVE_VA, baz > −%0,1 ve (ch24 < 12 veya h60 olasılık ≥ %58)
+  A+ ROKET     : ham roket ve A+ birlikte
+  ELİT SKOR    : skor ≥ 84 (uyarı ve tuzak yok)
+  A+ YÜKSELİR  : h60 olasılık ≥ %60, h60 yukarı ≥ %1,5, RSI14 ≥ 62, CVD20 > 0,
+                 SuperTrend boğa, Ichimoku INSIDE değil
 
 h60 (1 sa ufuk): scanner 16.000 yollu Monte Carlo koşturur; burada aynı
 GBM'in kapalı formu kullanılır (aynı beklenti, örnekleme gürültüsü yok).
 Sembol en az 10 dk rozetsizken rozete geçince paper açılır. Rozet
-`notification_key` (`sr:<SEMBOL>:<ROZET>:<ms>`) ve kanıtta saklanır.
+`notification_key` (`sr:<SEMBOL>:V3.<ROZET>:<ms>`) ve kanıtta saklanır.
 `scan_snapshots.csv` (45 saat) üzerinde: 333 rozet geçişi, 60 dk ileri getiri
 ort. +%0,90 (TEMİZ 171 olay +%0,74; A+ 136 olay +%1,35; ROKET 19 ve ERKEN 7
 olay eksi, örnek çok küçük). Komisyon/kayma hariç, tek piyasa dönemi.
@@ -500,36 +498,40 @@ def horizon_stat(sd: float, mu: float, steps: int) -> tuple[float, float]:
     return p * 100.0, (math.exp(m + s * s / 2.0) * _NORM.cdf((m + s * s) / s) / p - 1.0) * 100.0
 
 
-#: Rozet anahtarı → etiket (main.rs rozet sırası: uyarılar, ERKEN, TEMİZ, A+ ROKET, ROKET, A+).
+#: Rozet anahtarı → etiket (main.rs rozet sırası: uyarılar, ERKEN, TEMİZ, A+ ROKET, ELİT SKOR, A+).
 BADGE_LABELS = {"ERKEN_ROKET": "ERKEN ROKET", "TEMIZ": "TEMİZ A++", "A_PLUS_ROKET": "A+ ROKET",
-                "ROKET": "ROKET", "A_PLUS": "A+ YÜKSELİR"}
+                "ELIT": "ELİT SKOR", "A_PLUS": "A+ YÜKSELİR"}
 WARN_LABELS = {"SISMIS": "ŞİŞMİŞ", "TESTERE": "TESTERE"}
+ELITE_SCORE = 84
+#: V3 rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.<ROZET>:<ms>`).
+KEY_TAG = "V3."
 
 
 def classify(f: dict) -> dict:
-    """Rozet bayrakları (scanner.rs) + gösterilecek rozet (main.rs sırası). `score` = Skor V2."""
+    """V3 tek çatı rozet sistemi (scanner.rs birebir) + gösterilecek rozet (main.rs sırası).
+
+    Her rozet uyarısız, tuzaksız ve Skor V2.5 ≥ 70 ister; sade ROKET rozeti yoktur."""
     basis = f.get("basis_pct")
     basis_ok = True if basis is None else basis > -0.1
     overextended = f["ch24"] >= 15.0 and f["chop14"] < 42.0 and f["atr14_pct"] >= 1.2
     chop_trap = f["chop14"] >= 62.0
     has_warn = overextended or chop_trap
-    is_trap = bool(f.get("is_trap"))
-    a_plus = (not has_warn and f["score"] >= RISE_SCORE and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5
-              and f["rsi14"] >= 62.0 and f["cvd_20_pct"] > 0.0 and f["supertrend_bull"]
-              and f["ichi_cloud_pos"] != "INSIDE")
-    rocket = (not has_warn and f["atr14_pct"] >= 1.4 and f["vpvr_pos"] == "ABOVE_VA" and f["ema_ribbon_bull"]
-              and not is_trap and basis_ok)
-    early = (rocket and f["ch24"] < 18.0 and f["ichi_cloud_pos"] == "ABOVE" and f["minus_di14"] < 20.0
+    base = not has_warn and not f.get("is_trap") and f["score"] >= RISE_SCORE
+    a_plus = (base and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5 and f["rsi14"] >= 62.0
+              and f["cvd_20_pct"] > 0.0 and f["supertrend_bull"] and f["ichi_cloud_pos"] != "INSIDE")
+    raw_rocket = (base and f["atr14_pct"] >= 1.4 and f["vpvr_pos"] == "ABOVE_VA" and f["ema_ribbon_bull"]
+                  and basis_ok)
+    rocket = raw_rocket and a_plus
+    early = (raw_rocket and f["ch24"] < 18.0 and f["ichi_cloud_pos"] == "ABOVE" and f["minus_di14"] < 20.0
              and f["btc_ratio_4h_pct"] >= 3.0)
-    clean = (not has_warn and not is_trap and f["vpvr_pos"] == "ABOVE_VA" and basis_ok
+    clean = (base and f["vpvr_pos"] == "ABOVE_VA" and basis_ok
              and (f["ch24"] < 12.0 or f["h60_prob"] >= 58.0))
+    elite = not has_warn and not f.get("is_trap") and f["score"] >= ELITE_SCORE
     warn = "SISMIS" if overextended else "TESTERE" if chop_trap else None
-    badge = None
-    if not has_warn:
-        badge = ("ERKEN_ROKET" if early else "TEMIZ" if clean else "A_PLUS_ROKET" if (rocket and a_plus)
-                 else "ROKET" if rocket else "A_PLUS" if a_plus else None)
+    badge = ("ERKEN_ROKET" if early else "TEMIZ" if clean else "A_PLUS_ROKET" if rocket
+             else "ELIT" if elite else "A_PLUS" if a_plus else None)
     return {"is_a_plus": bool(a_plus), "is_rocket": bool(rocket), "is_early_ignition": bool(early),
-            "is_clean_trend": bool(clean), "warn": warn, "badge": badge,
+            "is_clean_trend": bool(clean), "is_elite_score": bool(elite), "warn": warn, "badge": badge,
             "badge_label": BADGE_LABELS.get(badge) if badge else WARN_LABELS.get(warn) if warn else None}
 
 
@@ -892,7 +894,7 @@ def build_envelope(row: dict) -> dict:
         "price": price,
         "source": SOURCE,
         "mode": SOURCE,
-        "notification_key": f"sr:{sym}:{row.get('badge') or 'ROZET'}:{row['bar_ms']}",
+        "notification_key": f"sr:{sym}:{KEY_TAG}{row.get('badge') or 'ROZET'}:{row['bar_ms']}",
         "detected_at": now,
         "sent_via_push": False,
         "push_skipped_reason": "snapshot_rise_no_push",
@@ -979,9 +981,12 @@ def snapshot() -> dict:
 
 
 def badge_of_key(notification_key) -> str | None:
-    """`sr:<SEMBOL>:<ROZET>:<ms>` → rozet anahtarı (eski `sr:<SEMBOL>:<ms>` kayıtlarında None)."""
+    """`sr:<SEMBOL>:V3.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
     parts = str(notification_key or "").split(":")
-    return parts[2] if len(parts) >= 4 and parts[0] == "sr" and parts[2] in BADGE_LABELS else None
+    if len(parts) < 4 or parts[0] != "sr" or not parts[2].startswith(KEY_TAG):
+        return None
+    badge = parts[2][len(KEY_TAG):]
+    return badge if badge in BADGE_LABELS else None
 
 
 def monitor_snapshot() -> dict:
@@ -1011,8 +1016,8 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
         sql = f"SELECT * FROM auto_paper_trades WHERE {' AND '.join(clauses)} ORDER BY entry_time DESC LIMIT 500"
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
-    # 2026-12-11 (Erkan): eski "YÜKSELİR geçişi" kuralıyla açılan (rozetsiz `sr:<SEMBOL>:<ms>`)
-    # işlemler rapora ve toplamlara girmez.
+    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız V3 rozet sistemiyle açılan işlemler;
+    # eski kurallarla açılanlar (V3 işaretsiz anahtar) veritabanında kalır, rapora ve toplamlara girmez.
     rows = [r for r in await database._run_db(op) if badge_of_key(r.get("notification_key"))]
     closed = [r for r in rows if r.get("status") == "closed"]
     open_rows = [r for r in rows if r.get("status") == "open"]

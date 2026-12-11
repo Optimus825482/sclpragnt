@@ -75,10 +75,10 @@ const BADGE_CLS: Record<string, string> = {
   ERKEN_ROKET: "border-yellow-400/60 bg-yellow-500/15 text-yellow-300",
   TEMIZ: "border-emerald-400/60 bg-emerald-500/15 text-emerald-300",
   A_PLUS_ROKET: "border-fuchsia-400/60 bg-fuchsia-500/15 text-fuchsia-300",
-  ROKET: "border-orange-400/60 bg-orange-500/15 text-orange-300",
+  ELIT: "border-amber-400/60 bg-amber-500/15 text-amber-300",
   A_PLUS: "border-lime-400/60 bg-lime-500/15 text-lime-300",
 };
-const BADGE_ICON: Record<string, string> = { ERKEN_ROKET: "⚡", TEMIZ: "✦", A_PLUS_ROKET: "★", ROKET: "▲", A_PLUS: "★" };
+const BADGE_ICON: Record<string, string> = { ERKEN_ROKET: "⚡", TEMIZ: "★", A_PLUS_ROKET: "★", ELIT: "★", A_PLUS: "★" };
 
 function RowBadge({ badge, label, warn }: { badge?: string | null; label?: string | null; warn?: string | null }) {
   if (badge) {
@@ -144,8 +144,8 @@ export default function SnapshotRiseMonitorTab() {
               )}
             </h2>
             <p className="text-xs text-bunker-muted mt-1">
-              24s değişime göre ilk 16 TRY çifti dakikada bir puanlanır. TEMİZ A++, ERKEN ROKET, A+ ROKET, ROKET ya da
-              A+ YÜKSELİR rozetine yeni geçen semboller kapısız otonom paper işlem açar. Düz YÜKSELİR ve uyarılı
+              24s değişime göre ilk 16 TRY çifti dakikada bir puanlanır. TEMİZ A++, ELİT SKOR, ERKEN ROKET, A+ ROKET
+              ya da A+ YÜKSELİR rozetine (hepsi skor 70+) yeni geçen semboller kapısız otonom paper işlem açar. Düz YÜKSELİR ve uyarılı
               (ŞİŞMİŞ, TESTERE) satırlar işlem açmaz.
             </p>
           </div>
