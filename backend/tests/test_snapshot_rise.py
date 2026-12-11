@@ -72,9 +72,9 @@ def test_evaluate_and_flow_inputs():
     assert up["g_buy"] == pytest.approx(60.0) and up["f_ratio"] == pytest.approx(1.5)
     assert (up["s_trend"], up["s_mom"], up["s_global"], up["s_fut"], up["s_trap"], up["s_high"], up["s_vol"]) == (
         2, 2, 2, 1, 2, 2, 1)
-    assert up["score"] == 12
+    assert up["score_v1"] == 12 and 0 <= up["score"] <= 100 and up["dir"] == sr.direction(up["score"])
     bare = sr.evaluate("XTRY", _klines(RISING), 8.0)
-    assert bare["g_buy"] is None and bare["f_ratio"] is None and bare["score"] == 7
+    assert bare["g_buy"] is None and bare["f_ratio"] is None and bare["score_v1"] == 7
     down = sr.evaluate("XTRY", _klines(FALLING, qv_last=50.0), 8.0)
     assert (down["s_trend"], down["s_mom"], down["s_vol"]) == (-1, -2, 0)
     assert sr.evaluate("XTRY", _klines(RISING[:60]), 8.0) is None
@@ -94,7 +94,7 @@ def test_vol_regime_percentiles():
     assert sr.evaluate("XTRY", rows, 8.0)["vol_regime"] == "LOW"
 
 
-FEATS = {"ch24": 9.0, "score": 7, "atr14_pct": 1.5, "chop14": 50.0, "rsi14": 65.0, "minus_di14": 15.0,
+FEATS = {"ch24": 9.0, "score": 75, "atr14_pct": 1.5, "chop14": 50.0, "rsi14": 65.0, "minus_di14": 15.0,
          "supertrend_bull": True, "ichi_cloud_pos": "ABOVE", "vpvr_pos": "ABOVE_VA", "ema_ribbon_bull": True,
          "cvd_20_pct": 5.0, "h60_prob": 61.0, "h60_up": 1.6, "basis_pct": 0.0, "btc_ratio_4h_pct": 3.5,
          "is_trap": False}
@@ -137,7 +137,73 @@ def test_trap_and_basis_rules():
     assert _badge(is_trap=True) == "A_PLUS"  # A+ tuzak şartı taşımaz (scanner ile aynı)
     assert _badge(basis_pct=-0.1) == "A_PLUS"
     assert _badge(basis_pct=None) == "ERKEN_ROKET"  # vadeli yoksa baz şartı geçer
-    assert _badge(is_trap=True, score=5) is None
+    assert _badge(is_trap=True, score=69) is None
+
+
+# signals.db'den gerçek Skor V2 satırları (11.12.2026 03:23 taraması) → masaüstü skoru.
+V2_ROWS = [
+    ({"ema_ribbon_bull": False, "dist_ema": -5.95, "supertrend_bull": False, "ichi_cloud_pos": "BELOW",
+      "mtf_aligned_bull": True, "mtf_15m_supertrend_bull": True, "vpvr_pos": "IN_VA",
+      "donchian_breakout_up": False, "dist_high20": -10.14, "vol_ratio": 3.72, "cvd_20_pct": -4.14,
+      "g_buy": 55.8, "f_ratio": 1.06, "rsi14": 29.52, "h60_prob": 34.2125, "basis_pct": 0.1323,
+      "funding_rate_pct": 0.005, "is_trap": False, "ch24": 49.4, "chop14": 38.44, "atr14_pct": 2.37,
+      "spread_pct": 0.265, "ob_imbalance_20": 30.91, "upper_wick_pct": 1.63, "hma16_rising": False}, 29),  # SHELLTRY
+    ({"ema_ribbon_bull": False, "dist_ema": -0.16, "supertrend_bull": False, "ichi_cloud_pos": "BELOW",
+      "mtf_aligned_bull": False, "mtf_15m_supertrend_bull": False, "vpvr_pos": "BELOW_VA",
+      "donchian_breakout_up": False, "dist_high20": -0.46, "vol_ratio": 1.5, "cvd_20_pct": -3.79,
+      "g_buy": 52.4, "f_ratio": 0.72, "rsi14": 42.04, "h60_prob": 48.40625, "basis_pct": -0.0352,
+      "funding_rate_pct": 0.0042, "is_trap": False, "ch24": -3.3, "chop14": 57.99, "atr14_pct": 0.26,
+      "spread_pct": 0.0189, "ob_imbalance_20": 43.23, "upper_wick_pct": 28.52, "hma16_rising": True}, 46),  # ETHTRY
+    ({"ema_ribbon_bull": False, "dist_ema": -0.04, "supertrend_bull": False, "ichi_cloud_pos": "INSIDE",
+      "mtf_aligned_bull": True, "mtf_15m_supertrend_bull": True, "vpvr_pos": "IN_VA",
+      "donchian_breakout_up": False, "dist_high20": -0.42, "vol_ratio": 0.45, "cvd_20_pct": 5.48,
+      "g_buy": 59.0, "f_ratio": 0.5, "rsi14": 49.94, "h60_prob": 49.68125, "basis_pct": -0.163,
+      "funding_rate_pct": 0.005, "is_trap": False, "ch24": 1.4, "chop14": 44.07, "atr14_pct": 0.15,
+      "spread_pct": 0.2841, "ob_imbalance_20": 13.15, "upper_wick_pct": 0.0, "hma16_rising": False}, 57),  # OPGTRY
+    ({"ema_ribbon_bull": True, "dist_ema": 1.55, "supertrend_bull": True, "ichi_cloud_pos": "ABOVE",
+      "mtf_aligned_bull": False, "mtf_15m_supertrend_bull": False, "vpvr_pos": "IN_VA",
+      "donchian_breakout_up": False, "dist_high20": 0.0, "vol_ratio": 0.0, "cvd_20_pct": 27.04,
+      "g_buy": 89.3, "f_ratio": 0.65, "rsi14": 61.11, "h60_prob": 59.3875, "basis_pct": 0.181,
+      "funding_rate_pct": 0.0237, "is_trap": False, "ch24": -15.7, "chop14": 41.63, "atr14_pct": 0.68,
+      "spread_pct": 0.5263, "ob_imbalance_20": 4.37, "upper_wick_pct": 0.0, "hma16_rising": True}, 85),  # MOVRTRY
+]
+
+
+@pytest.mark.parametrize("feats,score", V2_ROWS)
+def test_score_v2_matches_desktop_rows(feats, score):
+    assert sr.score_v2(feats) == score
+
+
+def test_score_v2_missing_inputs_and_bounds():
+    base = V2_ROWS[3][0]
+    bare = {**base, "g_buy": None, "f_ratio": None, "basis_pct": None, "funding_rate_pct": None,
+            "spread_pct": None, "ob_imbalance_20": None}
+    assert sr.score_v2(bare) == 85 - 5 - 9 + 6  # alıcı payı +5, baz +9 düşer; spread cezası −6 kalkar
+    assert sr.score_v2({**base, "ch24": 15.0, "atr14_pct": 1.2}) == 85 - 15 - 3  # şişmiş (sakin trend +3 de düşer)
+    assert sr.score_v2({**base, "chop14": 62.0}) == 85 - 12 - 3
+    assert sr.score_v2({**base, "upper_wick_pct": 45.0, "hma16_rising": False}) == 80
+    assert [sr.direction(x) for x in (70, 69, 58, 57, 45, 44, 32, 31)] == [
+        "YÜKSELİR", "YÜKSELİR*", "YÜKSELİR*", "YATAY", "YATAY", "DÜŞER*", "DÜŞER*", "DÜŞER"]
+
+
+def test_a_plus_needs_v2_rise():
+    a = {**FEATS, "ch24": 14.0, "btc_ratio_4h_pct": 0.0, "vpvr_pos": "IN_VA"}
+    assert sr.classify({**a, "score": 70})["is_a_plus"] and not sr.classify({**a, "score": 69})["is_a_plus"]
+
+
+def test_v2_inputs_from_klines_and_book():
+    assert sr.hma16_rising(RISING) and not sr.hma16_rising(FALLING) and not sr.hma16_rising(RISING[:21])
+    hi, lo = [c * 1.001 for c in RISING], [c * 0.999 for c in RISING]
+    assert sr.mtf_context(hi, lo, RISING) == (True, True)
+    assert sr.mtf_context([c * 1.001 for c in FALLING], [c * 0.999 for c in FALLING], FALLING)[1] is False
+    book = {"bids": [["100", "3"], ["99", "1"]], "asks": [["101", "1"], ["102", "1"]]}
+    spread, imb = sr.spread_and_imbalance(book)
+    assert spread == pytest.approx(1.0) and imb == pytest.approx((399 - 203) / 602 * 100)
+    assert sr.spread_and_imbalance(None) == (None, None)
+    row = sr.evaluate("XTRY", _klines(RISING), 8.0, funding_rate_pct=0.01, book=book)
+    assert row["spread_pct"] == pytest.approx(1.0) and row["funding_rate_pct"] == 0.01
+    assert not row["donchian_breakout_up"] and row["hma16_rising"] and row["upper_wick_pct"] == pytest.approx(50.0)
+    assert row["score"] == sr.score_v2(row)
 
 
 def test_horizon_closed_form():

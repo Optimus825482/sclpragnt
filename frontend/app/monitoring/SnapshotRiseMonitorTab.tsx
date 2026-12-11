@@ -11,6 +11,7 @@ type ScanRow = {
   price: number;
   ch24: number;
   score: number;
+  score_v1?: number | null;
   vol_regime: string;
   atr14_pct: number | null;
   g_buy: number | null;
@@ -227,7 +228,7 @@ export default function SnapshotRiseMonitorTab() {
                 {rows.map((r) => (
                   <tr key={r.symbol} className={r.is_high ? "bg-lime-500/5" : ""}>
                     <td className="py-2 pr-3 font-bold"><SymbolLink symbol={r.symbol} /></td>
-                    <td className={`py-2 pr-3 font-bold ${r.score >= 6 ? "text-neon-green" : "text-white"}`}>{r.score}</td>
+                    <td className={`py-2 pr-3 font-bold ${r.score >= 82 ? "text-amber-300" : r.score >= 70 ? "text-neon-green" : r.score >= 58 ? "text-lime-200" : "text-white"}`} title={`Skor V2 (0–100): 70+ YÜKSELİR, 82+ altın · eski skor ${r.score_v1 ?? "—"}`}>{r.score}</td>
                     <td className="py-2 pr-3"><RowBadge badge={r.badge} label={r.badge_label} warn={r.warn} /></td>
                     <td className="py-2 pr-3 text-white">{formatPrice(r.price)}</td>
                     <td

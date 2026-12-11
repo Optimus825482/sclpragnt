@@ -16,7 +16,12 @@ skor aynen:
   trap   : f_ratio ≥1,45 ve g_buy <45 → −2; f_ratio ≥1,3 ve g_buy ≥52 → +2
   high   : 20 mum tepesine uzaklık > −%2 → +2, > −%5 → +1, > −%8 → 0, yoksa −1
   vol    : son mum hacmi / önceki mum hacmi ≥ 1 → +1
-  skor   : toplam; ≥ 6 = YÜKSELİR
+  skor_v1: toplam (eski skor; yalnız gösterim)
+
+Skor V2 (`score`, 0–100, taban 48; `score_v2`): trend/yapı, hacim profili, alıcı
+akışı + 1 sa olasılık, vadeli baz/fonlama, tuzak ve emir defteri cezaları.
+≥ 70 YÜKSELİR, ≥ 82 altın, 58–69 YÜKSELİR*. A+ tanımı V2 ≥ 70 ister; giriş yine
+yalnız rozetle.
   vol_regime : ATR14% son 100 mumun ATR% dağılımında ≥ p66 HIGH, ≤ p33 LOW
 
 Giriş (2026-12-11, Erkan: "bunlarda otonom işlem açılsın, YÜKSELİR'lerde
@@ -310,6 +315,116 @@ def choppiness(hi: list[float], lo: list[float], cl: list[float], period: int = 
     return min(100.0, max(0.0, 100.0 * math.log10(sum_tr / rng) / math.log10(period)))
 
 
+def _wma_last(v: list[float], period: int) -> float:
+    if len(v) < period or period == 0:
+        return v[-1] if v else 0.0
+    den = period * (period + 1) / 2.0
+    return sum(x * (i + 1) for i, x in enumerate(v[-period:])) / den
+
+
+def hma16_rising(cl: list[float]) -> bool:
+    """scanner.rs::compute_hma16: HMA16 son değeri bir öncekinden büyük mü."""
+    n = len(cl)
+    if n < 22:
+        return False
+    raw = [2.0 * _wma_last(cl[:end], 8) - _wma_last(cl[:end], 16) for end in range(n - 5, n + 1)]
+    return _wma_last(raw, 4) > _wma_last(raw[:-1], 4)
+
+
+def _resample(hi: list[float], lo: list[float], cl: list[float], step: int):
+    n = len(cl)
+    off = n - (n // step) * step
+    idx = range(off, n, step)
+    return ([max(hi[i:i + step]) for i in idx], [min(lo[i:i + step]) for i in idx], [cl[i + step - 1] for i in idx])
+
+
+def mtf_context(hi: list[float], lo: list[float], cl: list[float]) -> tuple[bool, bool]:
+    """scanner.rs::compute_mtf_context → (15 dk supertrend yukarı, 15 dk + 1 sa hizalı)."""
+    h15, l15, c15 = _resample(hi, lo, cl, 3)
+    ema15_bull = _ema_last(c15, 9) > _ema_last(c15, 20)
+    st15 = supertrend_bull(h15, l15, c15, _atr_series(h15, l15, c15, 14), 3.0)
+    _, _, c1h = _resample(hi, lo, cl, 12)
+    e9_1h = _ema_last(c1h, 9) if c1h else 0.0
+    ema1h_above = bool(c1h) and c1h[-1] > e9_1h > 0.0
+    return st15, ema15_bull and st15 and ema1h_above
+
+
+def spread_and_imbalance(book: dict | None) -> tuple[float | None, float | None]:
+    """İlk 20 kademe: (spread %, alış−satış TRY dengesizliği %)."""
+    try:
+        bids = [(float(p), float(q)) for p, q, *_ in (book or {}).get("bids") or []][:20]
+        asks = [(float(p), float(q)) for p, q, *_ in (book or {}).get("asks") or []][:20]
+    except (TypeError, ValueError):
+        return None, None
+    if not bids or not asks:
+        return None, None
+    sum_b, sum_a = sum(p * q for p, q in bids), sum(p * q for p, q in asks)
+    spread = (asks[0][0] - bids[0][0]) / bids[0][0] * 100.0 if bids[0][0] > 0 and asks[0][0] > 0 else None
+    return spread, ((sum_b - sum_a) / (sum_b + sum_a) * 100.0 if sum_b + sum_a > 0 else None)
+
+
+def direction(score: int) -> str:
+    return ("YÜKSELİR" if score >= 70 else "YÜKSELİR*" if score >= 58 else "YATAY" if score >= 45
+            else "DÜŞER*" if score >= 32 else "DÜŞER")
+
+
+RISE_SCORE = 70
+GOLD_SCORE = 82
+
+
+def score_v2(f: dict) -> int:
+    """Skor V2 (0–100, taban 48; scanner.rs "Quantitative Score V2" birebir). Eksik girdi → o terim 0."""
+    sc = 48
+    # 1) Trend ve yapı
+    sc += 4 if f["ema_ribbon_bull"] else 2 if f["dist_ema"] > 0.0 else -4
+    sc += 5 if f["supertrend_bull"] else -5
+    sc += {"ABOVE": 5, "INSIDE": -2, "BELOW": -5}.get(f["ichi_cloud_pos"], 0)
+    sc += 4 if f.get("mtf_aligned_bull") else 2 if f.get("mtf_15m_supertrend_bull") else 0
+    # 2) Hacim profili ve kırılım
+    sc += {"ABOVE_VA": 10, "BELOW_VA": -3}.get(f["vpvr_pos"], 0)
+    sc += 5 if f.get("donchian_breakout_up") else 0
+    sc += 2 if f["dist_high20"] > -2.5 else -2 if f["dist_high20"] < -8.0 else 0
+    sc += 2 if f["vol_ratio"] >= 1.2 else -3 if f["vol_ratio"] < 0.25 else 0
+    # 3) Alıcı akışı ve 1 sa olasılık
+    cvd = f["cvd_20_pct"]
+    sc += 6 if cvd > 5.0 else 4 if cvd > 0.0 else -8 if cvd < -12.0 else -4 if cvd < -5.0 else 0
+    gb, fr = f.get("g_buy"), f.get("f_ratio")
+    if gb is not None:
+        sc += 5 if gb >= 55.0 else 2 if gb >= 50.0 else -5 if gb < 44.0 else 0
+    rsi = f["rsi14"]
+    sc += 3 if 55.0 <= rsi <= 72.0 else -2 if rsi > 78.0 else -3 if rsi < 45.0 else 0
+    hp = f["h60_prob"]
+    sc += 7 if hp >= 62.0 else 4 if hp >= 58.0 else -5 if hp < 48.0 else 0
+    # 4) Vadeli: baz ve fonlama
+    basis = f.get("basis_pct")
+    if basis is not None:
+        sc += 9 if basis > 0.0 else 7 if basis > -0.10 else -10 if basis < -0.60 else -6 if basis < -0.25 else 0
+    fund = f.get("funding_rate_pct")
+    if fund is not None:
+        sc += 3 if -0.03 <= fund <= 0.02 else -6 if fund < -0.05 else 0
+    if f.get("is_trap"):
+        sc -= 7
+    if fr is not None and gb is not None and fr >= 1.25 and gb >= 52.0:
+        sc += 2
+    # 5) Tuzak, şişme ve emir defteri cezaları
+    ch24, chop = f["ch24"], f["chop14"]
+    if ch24 >= 15.0 and chop < 42.0 and f["atr14_pct"] >= 1.2:
+        sc -= 15
+    if chop >= 62.0:
+        sc -= 12
+    elif chop < 42.0 and ch24 < 12.0:
+        sc += 3
+    sc += -5 if ch24 >= 22.0 else 2 if 3.0 <= ch24 < 12.0 else 0
+    sp, obi = f.get("spread_pct"), f.get("ob_imbalance_20")
+    if sp is not None:
+        sc += -6 if sp >= 0.50 else -3 if sp >= 0.30 else 0
+    if obi is not None:
+        sc += -3 if obi <= -15.0 else 2 if obi >= 15.0 else 0
+    if f.get("upper_wick_pct", 0.0) >= 45.0 and not f.get("hma16_rising"):
+        sc -= 5
+    return max(0, min(100, sc))
+
+
 _NORM = NormalDist()
 
 
@@ -334,14 +449,14 @@ WARN_LABELS = {"SISMIS": "ŞİŞMİŞ", "TESTERE": "TESTERE"}
 
 
 def classify(f: dict) -> dict:
-    """Rozet bayrakları (scanner.rs 1565–1601) + gösterilecek rozet (main.rs sırası)."""
+    """Rozet bayrakları (scanner.rs) + gösterilecek rozet (main.rs sırası). `score` = Skor V2."""
     basis = f.get("basis_pct")
     basis_ok = True if basis is None else basis > -0.1
     overextended = f["ch24"] >= 15.0 and f["chop14"] < 42.0 and f["atr14_pct"] >= 1.2
     chop_trap = f["chop14"] >= 62.0
     has_warn = overextended or chop_trap
     is_trap = bool(f.get("is_trap"))
-    a_plus = (not has_warn and f["score"] >= 6 and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5
+    a_plus = (not has_warn and f["score"] >= RISE_SCORE and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5
               and f["rsi14"] >= 62.0 and f["cvd_20_pct"] > 0.0 and f["supertrend_bull"]
               and f["ichi_cloud_pos"] != "INSIDE")
     rocket = (not has_warn and f["atr14_pct"] >= 1.4 and f["vpvr_pos"] == "ABOVE_VA" and f["ema_ribbon_bull"]
@@ -362,14 +477,18 @@ def classify(f: dict) -> dict:
 
 def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = None,
              fut_klines: list | None = None, now_ms: float | None = None,
-             basis_pct: float | None = None, btc_r4h: float = 0.0) -> dict | None:
+             basis_pct: float | None = None, btc_r4h: float = 0.0,
+             funding_rate_pct: float | None = None, book: dict | None = None) -> dict | None:
     """Tek sembol: 5 dk TRY mumları (son mum açık) + USDT spot + vadeli mumlar. Yetersiz veri → None.
 
-    `basis_pct`: vadeli mark fiyatının USDT spot fiyatına farkı (%); `btc_r4h`: BTCUSDT 4 sa getirisi (%)."""
+    `basis_pct`: vadeli mark fiyatının USDT spot fiyatına farkı (%); `btc_r4h`: BTCUSDT 4 sa getirisi (%);
+    `funding_rate_pct`: vadeli fonlama oranı (%); `book`: TRY emir defteri (ilk 20 kademe).
+    `score` = Skor V2 (0–100); eski 7 bileşenli toplam `score_v1` olarak kalır."""
     if not klines or len(klines) < MIN_BARS:
         return None
     now_ms = time.time() * 1000 if now_ms is None else now_ms
     try:
+        op = [float(k[1]) for k in klines]
         hi = [float(k[2]) for k in klines]
         lo = [float(k[3]) for k in klines]
         cl = [float(k[4]) for k in klines]
@@ -410,8 +529,18 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
     h60_prob, h60_up = horizon_stat(sd, mu, 12)
 
     sum_qv20 = sum(qv[-20:])
+    c_rng = max(hi[-1] - lo[-1], 1e-12)
+    st15, mtf_aligned = mtf_context(hi, lo, cl)
+    spread_pct, ob_imb = spread_and_imbalance(book)
     feats = {
-        "ch24": float(ch24), "score": sub["score"], "atr14_pct": atr14_pct,
+        "ch24": float(ch24), "atr14_pct": atr14_pct, "dist_ema": dist_ema, "dist_high20": dist_high20,
+        "vol_ratio": vol_ratio, "g_buy": g_buy, "f_ratio": f_ratio,
+        "mtf_15m_supertrend_bull": st15, "mtf_aligned_bull": mtf_aligned,
+        "donchian_breakout_up": s0 > max(hi[-21:-1]),
+        "upper_wick_pct": (hi[-1] - max(s0, op[-1])) / c_rng * 100.0, "hma16_rising": hma16_rising(cl),
+        "funding_rate_pct": None if funding_rate_pct is None else round(funding_rate_pct, 4),
+        "spread_pct": None if spread_pct is None else round(spread_pct, 4),
+        "ob_imbalance_20": None if ob_imb is None else round(ob_imb, 2),
         "chop14": choppiness(hi, lo, cl, 14), "rsi14": rsi_last(cl, 14),
         "minus_di14": minus_di_last(hi, lo, cl, 14),
         "supertrend_bull": supertrend_bull(hi, lo, cl, atr, 3.0),
@@ -424,9 +553,10 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
         "btc_ratio_4h_pct": r4h - float(btc_r4h or 0.0),
         "is_trap": g_buy is not None and f_ratio is not None and f_ratio >= 1.45 and g_buy < 45.0,
     }
-    return {"symbol": symbol, "price": s0, **sub, "vol_regime": regime, "g_buy": g_buy, "f_ratio": f_ratio,
-            "r5": r5, "r15": r15, "r1h": r1h, "r4h": r4h, "dist_ema": dist_ema, "dist_high20": dist_high20,
-            "vol_ratio": vol_ratio, **feats, **classify(feats), "bar_ms": int(float(klines[-1][0]))}
+    feats["score"] = score_v2(feats)
+    return {"symbol": symbol, "price": s0, **sub, "score_v1": sub["score"], "vol_regime": regime,
+            "r5": r5, "r15": r15, "r1h": r1h, "r4h": r4h, **feats, "dir": direction(feats["score"]),
+            **classify(feats), "bar_ms": int(float(klines[-1][0]))}
 
 
 #: sembol → (zaman, fiyat): önceki taramadaki fiyat (yalnız gösterim; 1 dk değişim).
@@ -534,7 +664,25 @@ def _fut_get_sync(path: str):
         return json.loads(resp.read().decode("utf-8"))
 
 
-_FUT_SYMS: dict = {"at": 0.0, "syms": set(), "mark": {}}
+_FUT_SYMS: dict = {"at": 0.0, "syms": set(), "mark": {}, "fund": {}}
+#: sembol → (zaman, emir defteri): scanner ile aynı 90 sn önbellek.
+_BOOK_CACHE: dict[str, tuple[float, dict]] = {}
+BOOK_TTL_SEC = 90.0
+
+
+async def _book(sym: str) -> dict | None:
+    from app import binance_public
+
+    hit = _BOOK_CACHE.get(sym)
+    if hit and time.time() - hit[0] < BOOK_TTL_SEC:
+        return hit[1]
+    try:
+        book = await binance_public.depth(sym, 20)
+    except Exception as exc:  # noqa: BLE001 — defter yoksa spread/dengesizlik terimleri 0
+        logger.debug("snapshot_rise %s emir defteri alınamadı: %s", sym, exc)
+        return None
+    _BOOK_CACHE[sym] = (time.time(), book)
+    return book
 
 
 async def _futures_symbols() -> set[str]:
@@ -542,13 +690,18 @@ async def _futures_symbols() -> set[str]:
     if time.time() - _FUT_SYMS["at"] > 60.0:
         try:
             rows = await asyncio.to_thread(_fut_get_sync, "/fapi/v1/premiumIndex")
-            mark = {}
+            mark, fund = {}, {}
             for r in rows or []:
                 try:
                     mark[str(r.get("symbol"))] = float(r.get("markPrice") or 0)
                 except (TypeError, ValueError):
                     continue
-            _FUT_SYMS.update(at=time.time(), syms={str(r.get("symbol")) for r in rows or []}, mark=mark)
+                try:
+                    fund[str(r.get("symbol"))] = float(r["lastFundingRate"]) * 100.0
+                except (KeyError, TypeError, ValueError):
+                    pass
+            _FUT_SYMS.update(at=time.time(), syms={str(r.get("symbol")) for r in rows or []}, mark=mark,
+                             fund=fund)
         except Exception as exc:  # noqa: BLE001 — vadeli yoksa s_fut/s_trap 0 (scanner ile aynı)
             logger.debug("snapshot_rise premiumIndex okunamadı: %s", exc)
     return _FUT_SYMS["syms"]
@@ -602,7 +755,8 @@ async def scan_once() -> list[dict]:
                         fut_kl = None
                 mark, spot = _FUT_SYMS["mark"].get(usd), usd_last.get(usd, 0.0)
                 basis = (mark - spot) / spot * 100.0 if mark and mark > 0 and spot > 0 else None
-                return evaluate(sym, kl, ch, usd_kl, fut_kl, basis_pct=basis, btc_r4h=btc_r4h)
+                return evaluate(sym, kl, ch, usd_kl, fut_kl, basis_pct=basis, btc_r4h=btc_r4h,
+                                funding_rate_pct=_FUT_SYMS["fund"].get(usd), book=await _book(sym))
             except Exception as exc:  # noqa: BLE001
                 logger.debug("snapshot_rise %s puanlanamadı: %s", sym, exc)
                 return None
@@ -645,7 +799,7 @@ def build_envelope(row: dict) -> dict:
         "message": f"24s %{row['ch24']:.1f} · 15dk %{row['r15']:.2f} · 1sa %{row['r1h']:.2f} · 4sa %{row['r4h']:.2f}",
         "tag": f"snapshot-rise-{sym}",
         "url": f"/symbol-analysis?symbol={sym}",
-        "score": round(min(100.0, 80.0 + 20.0 * row["score"] / 13.0), 1),
+        "score": float(row["score"]),
         "scan_evidence": evidence,
         "target_pct": target,
         "horizon_minutes": 60,
