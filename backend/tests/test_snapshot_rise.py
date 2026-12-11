@@ -97,7 +97,7 @@ def test_vol_regime_percentiles():
 FEATS = {"r4h": 0.0, "dist_high20": -10.0, "dist_ema": 1.0, "ch24": 9.0, "score": 75, "atr14_pct": 1.5, "chop14": 50.0, "rsi14": 65.0, "minus_di14": 15.0,
          "supertrend_bull": True, "ichi_cloud_pos": "ABOVE", "vpvr_pos": "ABOVE_VA", "ema_ribbon_bull": True,
          "cvd_20_pct": 5.0, "h60_prob": 61.0, "h60_up": 1.6, "basis_pct": 0.0, "btc_ratio_4h_pct": 3.5,
-         "is_trap": False, "adx14": 30.0, "ob_imbalance_20": 0.0, "adr_used_pct": 80.0}
+         "is_trap": False, "r15": 1.5, "adx14": 30.0, "ob_imbalance_20": 0.0, "adr_used_pct": 80.0}
 
 
 def _badge(**over):
@@ -349,18 +349,18 @@ def test_badge_in_key_and_source(opener):
     row = {**ROW, "badge": "TEMIZ", "badge_label": "TEMİZ A++"}
     asyncio.run(sr.dispatch([row]))
     notif = opener.call_args.args[0]
-    assert notif["notification_key"] == f"sr:ATRY:V3.5.TEMIZ:{T0}"
+    assert notif["notification_key"] == f"sr:ATRY:V3.6.TEMIZ:{T0}"
     assert "TEMİZ A++" in notif["title"] and notif["scan_evidence"]["badge"] == "TEMIZ"
     assert auto_paper._entry_source_of(notif["notification_key"]) == ("snapshot_rise", "TEMIZ")
     assert sr.badge_of_key("sr:ATRY:1700000000000") is None  # eski anahtar
     assert sr.badge_of_key("sr:ATRY:TEMIZ:1700000000000") is None  # V3 öncesi rozet anahtarı
-    assert sr.badge_of_key("sr:ATRY:V3.5.ELIT:1700000000000") == "ELIT"
+    assert sr.badge_of_key("sr:ATRY:V3.6.ELIT:1700000000000") == "ELIT"
     assert sr.badge_of_key("sr:ATRY:V3.TEMIZ:1700000000000") is None  # V3.0 (hareketlilik şartı öncesi)
     assert sr.badge_of_key("sr:ATRY:V3.1.TEMIZ:1700000000000") is None  # 2. DALGA öncesi
-    assert sr.badge_of_key("sr:ATRY:V3.5.DALGA2:1700000000000") == "DALGA2"
+    assert sr.badge_of_key("sr:ATRY:V3.6.DALGA2:1700000000000") == "DALGA2"
     assert sr.badge_of_key("sr:ATRY:V3.2.DALGA2:1700000000000") is None  # PARABOLİK öncesi
-    assert sr.badge_of_key("sr:ATRY:V3.5.PARABOLIK:1700000000000") == "PARABOLIK"
-    assert sr.badge_of_key("sr:ATRY:V3.5.ROKET:1700000000000") is None  # sade ROKET artık yok
+    assert sr.badge_of_key("sr:ATRY:V3.6.PARABOLIK:1700000000000") == "PARABOLIK"
+    assert sr.badge_of_key("sr:ATRY:V3.6.ROKET:1700000000000") is None  # sade ROKET artık yok
 
 
 def test_universe_matches_scanner():
@@ -456,6 +456,8 @@ def ungated(monkeypatch):
     auto_paper._PENDING_MAKER.clear()
     opened = AsyncMock(return_value={"status": "opened", "trade_id": 7, "symbol": "ATRY"})
     monkeypatch.setattr(auto_paper, "_open_new_trade", opened)
+    monkeypatch.setattr(auto_paper, "_badge_recent_loss", AsyncMock(return_value=False))
+    monkeypatch.setattr(auto_paper, "_apply_badge_exit_plan", AsyncMock(return_value=None))
     return opened
 
 
@@ -528,7 +530,7 @@ def test_report_filters_source_and_summarises(monkeypatch):
 
         def fetchall(self):
             base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0,
-                    "notification_key": "sr:ATRY:V3.5.TEMIZ:1700000000000"}
+                    "notification_key": "sr:ATRY:V3.6.TEMIZ:1700000000000"}
             return [
                 # eski kural (rozetsiz anahtar) rapora ve toplamlara girmez
                 {**base, "id": 9, "status": "closed", "pnl": -50.0, "pnl_pct": -5.0, "exit_reason": "time_stop",
@@ -670,4 +672,46 @@ def test_v35_reversal_start_blocks_every_badge():
     # tepeye yakınken (> −%2,5) zayıf MACD/taker tek başına engellemez
     assert _badge(dist_high20=-2.49, macd_hist_rising=False, taker_buy_pct_last=10.0) is not None
     assert sr.classify({**FEATS, **PARA, "upper_wick_pct": 35.0})["warn"] == "SISMIS"
-    assert sr.KEY_TAG == "V3.5."
+
+
+def test_v36_global_buyer_floor_spares_only_parabolic():
+    for over in ({}, WAVE, {"btc_ratio_4h_pct": 0.0}, {"score": 84, "vpvr_pos": "IN_VA"}, {"vpvr_pos": "IN_VA"}):
+        assert _badge(**over, g_buy=51.9) is None, over
+        assert _badge(**over, g_buy=52.0) is not None, over
+        assert _badge(**over, g_buy=None) is not None, over  # veri yoksa geçer
+    assert _badge(**{**PARA, "g_buy": 54.9}) is None and _badge(**PARA) == "PARABOLIK"
+
+
+def test_v36_elite_needs_volatility_and_momentum():
+    elite = {"score": 84, "vpvr_pos": "IN_VA", "h60_prob": 50.0}
+    assert _badge(**elite) == "ELIT" and _badge(**elite, atr14_pct=1.0, r15=1.0) == "ELIT"
+    assert _badge(**elite, atr14_pct=0.99) is None and _badge(**elite, r15=0.99) is None
+    assert _badge(r15=0.0) == "ERKEN_ROKET"  # r15 şartı yalnız ELİT'te
+
+
+def test_v36_paper_levels_and_envelope():
+    assert sr.paper_levels(0.5, 0.8) == (1.5, 1.5)
+    assert sr.paper_levels(2.0, 3.0) == (pytest.approx(2.4), 3.0)
+    assert sr.paper_levels(5.0, 9.0) == (3.0, 6.0)
+    assert sr.paper_levels(None, None) == (1.5, 1.5)
+    notif = sr.build_envelope({**ROW, "atr14_pct": 2.0, "h60_up": 3.0})
+    assert notif["badge_exit"] == {"sl_pct": pytest.approx(2.4), "tp_pct": 3.0}
+    assert sr.KEY_TAG == "V3.6."
+
+
+def test_ungated_open_uses_vip1_fee_and_badge_exit_plan(ungated):
+    seen = {}
+    ungated.side_effect = lambda *a, **k: seen.update(auto_paper._entry_fill_override.get()) or {
+        "status": "opened", "trade_id": 7, "symbol": "ATRY"}
+    notif = {**NOTIF, "badge_exit": {"sl_pct": 2.4, "tp_pct": 3.0}}
+    assert asyncio.run(auto_paper.try_open_from_notification(notif))["status"] == "opened"
+    assert seen == {"slippage": 0.0, "commission_pct": 0.0015}
+    plan = auto_paper._apply_badge_exit_plan
+    assert plan.await_args.args[0] == 7 and plan.await_args.args[1]["badge_exit"]["tp_pct"] == 3.0
+
+
+def test_ungated_loss_cooldown_blocks_quietly(ungated, monkeypatch):
+    monkeypatch.setattr(auto_paper, "_blocked", lambda *a, **k: pytest.fail("ENTRY_BLOCKED yazıldı"))
+    monkeypatch.setattr(auto_paper, "_badge_recent_loss", AsyncMock(return_value=True))
+    res = asyncio.run(auto_paper.try_open_from_notification(dict(NOTIF)))
+    assert (res["status"], res["reason"]) == ("blocked", "loss_cooldown") and ungated.await_count == 0

@@ -50,7 +50,7 @@ V3.1: TEMİZ A++, ELİT SKOR ve ham roket için 1 sa hedef (h60 yukarı) ≥ %1,
 h60 (1 sa ufuk): scanner 16.000 yollu Monte Carlo koşturur; burada aynı
 GBM'in kapalı formu kullanılır (aynı beklenti, örnekleme gürültüsü yok).
 Sembol en az 10 dk rozetsizken rozete geçince paper açılır. Rozet
-`notification_key` (`sr:<SEMBOL>:V3.5.<ROZET>:<ms>`) ve kanıtta saklanır.
+`notification_key` (`sr:<SEMBOL>:V3.6.<ROZET>:<ms>`) ve kanıtta saklanır.
 `scan_snapshots.csv` (45 saat) üzerinde: 333 rozet geçişi, 60 dk ileri getiri
 ort. +%0,90 (TEMİZ 171 olay +%0,74; A+ 136 olay +%1,35; ROKET 19 ve ERKEN 7
 olay eksi, örnek çok küçük). Komisyon/kayma hariç, tek piyasa dönemi.
@@ -67,7 +67,7 @@ Bayraklar (os.getenv):
   SNAPSHOT_RISE_ENABLED         vars. 1
   SNAPSHOT_RISE_GAP_MIN         vars. 10   ("yeni geçiş" için sinyalsiz süre)
   SNAPSHOT_RISE_COOLDOWN_MIN    vars. 60   (sembol başına, açılış sonrası)
-  SNAPSHOT_RISE_TARGET_PCT      vars. 2.0  (paper TP hedefi)
+  (paper TP = clamp(1 sa hedef, 1,5, 6,0), SL = clamp(1,2×ATR14%, 1,5, 3,0); bkz. paper_levels)
 """
 
 from __future__ import annotations
@@ -553,13 +553,14 @@ WARN_LABELS = {"SISMIS": "ŞİŞMİŞ", "TESTERE": "TESTERE"}
 ELITE_SCORE = 84
 #: 1 sa hedef (h60 yukarı) tabanı: altındaki ölü/yavaş coinler TEMİZ, ELİT ve roket rozeti alamaz (V3.1).
 ACTIVE_MOVE_PCT = 1.2
-#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.5.<ROZET>:<ms>`).
-KEY_TAG = "V3.5."
+#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.6.<ROZET>:<ms>`).
+KEY_TAG = "V3.6."
 
 
 def classify(f: dict) -> dict:
-    """V3.5 tek çatı rozet sistemi (scanner.rs birebir) + gösterilecek rozet (main.rs sırası).
+    """V3.6 tek çatı rozet sistemi (scanner.rs birebir) + gösterilecek rozet (main.rs sırası).
 
+    PARABOLİK dışındakiler Global alıcı payı ≥ %52 (veri yoksa geçer), ELİT ayrıca ATR ≥ %1 ve 15 dk ≥ %1 ister.
     Tüm rozetler "dönüş başladı" durumunda verilmez (üst fitil ≥ %35 ya da 20 mum tepesine ≤ −%2,5
     uzaklıkta MACD histogramı düşüyor / son mum taker alış < %40) ve emir defteri dengesi > −%10 ister; PARABOLİK dışındakiler ADR kullanımı < %130,
     TEMİZ ve PARABOLİK dışındakiler ADX ≥ 25 (veri yoksa defter/ADR şartı geçer).
@@ -569,17 +570,19 @@ def classify(f: dict) -> dict:
     basis = f.get("basis_pct")
     basis_ok = True if basis is None else basis > -0.1
     basis_safe = True if basis is None else basis > -1.0
-    # V3.5 başarısızlık önleme kapıları: L2 satış duvarı, ADR tüketimi, trend gücü
+    # V3.6 başarısızlık önleme kapıları: L2 satış duvarı, ADR tüketimi, trend gücü
     obi, used = f.get("ob_imbalance_20"), f.get("adr_used_pct")
     ob_ok = True if obi is None else obi > -10.0
     adr_fresh = True if used is None else used < 130.0
     adx_active = f["adx14"] >= 25.0
-    # V3.5 dönüş başladı engeli: uzun üst fitil ya da tepeden geri çekilmişken zayıf MACD/taker
+    # V3.6 dönüş başladı engeli: uzun üst fitil ya da tepeden geri çekilmişken zayıf MACD/taker
     reversal = (f.get("upper_wick_pct", 0.0) >= 35.0
                 or (f["dist_high20"] <= -2.5
                     and (not f.get("macd_hist_rising", True) or f.get("taker_buy_pct_last", 50.0) < 40.0)))
     no_reversal = not reversal
     is_trap = bool(f.get("is_trap"))
+    # V3.6: Binance Global alıcı baskısı tabanı (veri yoksa geçer); PARABOLİK kendi ≥55 şartını taşır
+    g_buy_ok = f.get("g_buy") is None or f["g_buy"] >= 52.0
     raw_over = f["ch24"] >= 15.0 and f["chop14"] < 42.0 and f["atr14_pct"] >= 1.2
     g_buy = f.get("g_buy")
     parabolic = (raw_over and not is_trap and basis_safe and ob_ok and no_reversal
@@ -589,7 +592,7 @@ def classify(f: dict) -> dict:
     chop_trap = f["chop14"] >= 62.0
     has_warn = overextended or chop_trap
     # TEMİZ A++ düşük ADX'li kırılım öncesi sıkışmayı korur: yalnız ob_ok + adr_fresh
-    safe = not has_warn and not is_trap and basis_safe and ob_ok and adr_fresh and no_reversal
+    safe = not has_warn and not is_trap and basis_safe and ob_ok and adr_fresh and no_reversal and g_buy_ok
     trend = safe and adx_active
     a_plus = (trend and f["score"] >= RISE_SCORE and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5 and f["rsi14"] >= 62.0
               and f["cvd_20_pct"] > 0.0 and f["supertrend_bull"] and f["ichi_cloud_pos"] != "INSIDE")
@@ -601,7 +604,7 @@ def classify(f: dict) -> dict:
              and f["btc_ratio_4h_pct"] >= 3.0)
     clean = (safe and f["score"] >= RISE_SCORE and active and f["vpvr_pos"] == "ABOVE_VA" and basis_ok
              and (f["ch24"] < 12.0 or f["h60_prob"] >= 58.0))
-    elite = trend and f["score"] >= ELITE_SCORE and active
+    elite = trend and f["score"] >= ELITE_SCORE and active and f["atr14_pct"] >= 1.0 and f["r15"] >= 1.0
     # Yüksek bayrak / 2. dalga kırılımı
     wave2 = (trend and f["score"] >= RISE_SCORE and active and f["r4h"] >= 4.0 and f["ema_ribbon_bull"] and f["supertrend_bull"]
              and f["dist_high20"] >= -3.5 and 0.0 <= f["dist_ema"] <= 3.0 and f["ch24"] < 18.0
@@ -675,7 +678,7 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
     spread_pct, ob_imb = spread_and_imbalance(book)
     lr_slope, lr_r2 = linreg(cl, 20)
     feats = {
-        "r4h": r4h, "macd_hist_rising": macd_hist_rising(cl),
+        "r4h": r4h, "r15": r15, "macd_hist_rising": macd_hist_rising(cl),
         "taker_buy_pct_last": tbq[-1] / qv[-1] * 100.0 if qv[-1] > 0 else 50.0,
         "btc_ratio_1h_pct": r1h - float(btc_r1h or 0.0), "linreg_slope_20_pct": lr_slope, "linreg_r2_20": lr_r2,
         "kc_squeeze": kc_squeeze(cl, e20, atr[-1]),
@@ -959,6 +962,14 @@ async def scan_once() -> list[dict]:
 # ---------------------------------------------------------------------------
 # Paper
 # ---------------------------------------------------------------------------
+def paper_levels(atr14_pct: float | None, h60_up: float | None) -> tuple[float, float]:
+    """Rozet paper işleminin stop ve kâr al yüzdeleri (masaüstü main.rs): SL = clamp(1,2×ATR14%, 1,5, 3,0),
+    TP = clamp(1 sa hedef, 1,5, 6,0)."""
+    sl_pct = min(max(1.2 * float(atr14_pct or 0.0), 1.5), 3.0)
+    tp_pct = min(max(float(h60_up or 0.0), 1.5), 6.0)
+    return sl_pct, tp_pct
+
+
 def build_envelope(row: dict) -> dict:
     sym = row["symbol"]
     price = float(row["price"])
@@ -969,7 +980,7 @@ def build_envelope(row: dict) -> dict:
         atr_pct = _ap._atr_pct_15m_cached(sym, price)
     except Exception:  # noqa: BLE001 — ATR yoksa çıkış planı varsayılan stopu kullanır
         atr_pct = None
-    target = _env_float("SNAPSHOT_RISE_TARGET_PCT", 2.0)
+    sl_pct, target = paper_levels(row.get("atr14_pct"), row.get("h60_up"))
     now = time.time()
     evidence = {"sources": [SOURCE], "ungated": True, "price": price, "atr_pct_15m": atr_pct, "detected_at": now,
                 **{k: (round(v, 4) if isinstance(v, float) else v) for k, v in row.items() if k != "symbol"}}
@@ -991,6 +1002,7 @@ def build_envelope(row: dict) -> dict:
         "sent_via_push": False,
         "push_skipped_reason": "snapshot_rise_no_push",
         "atr_pct": atr_pct,
+        "badge_exit": {"sl_pct": sl_pct, "tp_pct": target},
     }
 
 
@@ -1110,7 +1122,7 @@ def snapshot() -> dict:
 
 
 def badge_of_key(notification_key) -> str | None:
-    """`sr:<SEMBOL>:V3.5.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
+    """`sr:<SEMBOL>:V3.6.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
     parts = str(notification_key or "").split(":")
     if len(parts) < 4 or parts[0] != "sr" or not parts[2].startswith(KEY_TAG):
         return None
@@ -1145,7 +1157,7 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
         sql = f"SELECT * FROM auto_paper_trades WHERE {' AND '.join(clauses)} ORDER BY entry_time DESC LIMIT 500"
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
-    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.5) rozet sistemiyle açılan işlemler;
+    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.6) rozet sistemiyle açılan işlemler;
     # eski kurallarla açılanlar (V3 işaretsiz anahtar) veritabanında kalır, rapora ve toplamlara girmez.
     rows = [r for r in await database._run_db(op) if badge_of_key(r.get("notification_key"))]
     closed = [r for r in rows if r.get("status") == "closed"]

@@ -800,6 +800,121 @@ async def try_open_from_notification(notification: dict) -> dict | None:
 UNGATED_SOURCE = "snapshot_rise"
 
 
+# ---------------------------------------------------------------------------
+# 2026-12-11 (Erkan, V3.6): rozet taraması paper işlemleri masaüstü tarayıcının (main.rs) risk
+# yönetimiyle yürür. Yalnız `exit_profile == BADGE_EXIT_PROFILE` satırları; diğer kaynaklar ve
+# bu tarihten önce açılmış rozet işlemleri etkilenmez.
+# ---------------------------------------------------------------------------
+BADGE_EXIT_PROFILE = "badge_paper"
+BADGE_TAKER_FEE = 0.0015  # Binance TR Gümüş (VIP 1) piyasa emri
+BADGE_MAKER_FEE = 0.0009  # Binance TR Gümüş (VIP 1) limit kâr al
+BADGE_BE_TRIGGER_PCT = 1.50  # zirve ≥ +%1,50 → stop girişin %0,50 üstüne
+BADGE_BE_LOCK_MULT = 1.0050
+BADGE_TRAIL_TRIGGER_PCT = 2.00  # zirve ≥ +%2,00 → stop = zirve − %0,85
+BADGE_TRAIL_DIST_PCT = 0.85
+BADGE_STOP_GAP_MULT = 0.9992  # tek tick'lik boşlukta stop dolumu en fazla %0,08 aşağıda
+BADGE_MAX_HOLD_SEC = 3600.0
+BADGE_LOSS_COOLDOWN_SEC = 1800.0
+
+
+def _badge_managed(trade: dict) -> bool:
+    return str((trade or {}).get("exit_profile") or "") == BADGE_EXIT_PROFILE
+
+
+def badge_stop(entry_price: float, initial_stop: float, peak_price: float) -> tuple[float, bool, bool]:
+    """Geçerli stop fiyatı. Dönüş: (stop, başabaş aktif, trailing aktif). Zirve yalnız yükseldiği için durumsuz."""
+    peak_pct = (peak_price / entry_price - 1.0) * 100.0 if entry_price > 0 else 0.0
+    # kayan nokta payı: zirve tam eşikteyken (ör. 101,5/100) eşik kaçmasın
+    if peak_pct >= BADGE_TRAIL_TRIGGER_PCT - 1e-9:
+        return max(initial_stop, peak_price * (1.0 - BADGE_TRAIL_DIST_PCT / 100.0)), True, True
+    if peak_pct >= BADGE_BE_TRIGGER_PCT - 1e-9:
+        return max(initial_stop, entry_price * BADGE_BE_LOCK_MULT), True, False
+    return initial_stop, False, False
+
+
+def _badge_net_pnl(trade: dict, exit_price: float, reason: str) -> float:
+    return float(_final_close_totals(trade, exit_price, reason)["pnl"])
+
+
+def badge_exit_decision(trade: dict, price: float, now: float) -> tuple[str, float] | None:
+    """Sıra: kâr al → stop (başabaş/trailing dahil) → 1 saat. Dönüş: (neden, dolum fiyatı) ya da None.
+
+    Stop etiketi komisyon sonrası net K/Z'ye göre verilir."""
+    entry = float(trade["entry_price"])
+    take_profit = float(trade.get("take_profit") or 0.0)
+    peak = max(float(trade.get("peak_price") or entry), price)
+    stop, be_active, trailing = badge_stop(entry, float(trade.get("stop_loss") or 0.0), peak)
+    if take_profit > 0 and price >= take_profit:
+        return "take_profit", max(take_profit, price)
+    if stop > 0 and price <= stop:
+        fill = max(price, stop * BADGE_STOP_GAP_MULT)
+        net = _badge_net_pnl(trade, fill, "stop_loss")
+        if trailing and net > 0:
+            return "trailing_stop", fill
+        if be_active and net >= 0:
+            return "breakeven_stop", fill
+        return "stop_loss", fill
+    entry_time = trade.get("entry_time")
+    if entry_time is not None and now - float(entry_time) >= BADGE_MAX_HOLD_SEC:
+        return "max_duration", price
+    return None
+
+
+async def _badge_price_exit(trade: dict, symbol: str, trade_id: int, now: float, price: float) -> None:
+    """Taze fiyatla rozet işlemi yönetimi: zirve/stop güncelle, gerekiyorsa kapat."""
+    entry = float(trade["entry_price"])
+    stored_peak = float(trade.get("peak_price") or entry)
+    if price > stored_peak:
+        await database.update_auto_paper_peak(trade_id, price)
+    decision = badge_exit_decision(trade, price, now)
+    if decision is not None:
+        evidence = _exit_evidence.get()
+        if evidence is not None:
+            evidence["raw_price"] = price
+            evidence["trigger_price"] = decision[1]
+        await _close_trade(trade_id, symbol, decision[1], now, decision[0])
+        return
+    stop, be_active, _ = badge_stop(entry, float(trade.get("stop_loss") or 0.0), max(stored_peak, price))
+    if be_active and stop > float(trade.get("breakeven_stop") or 0.0):
+        # Yalnız gösterim/kalıcılık: karar her turda zirveden yeniden türetilir.
+        await database.update_auto_paper_breakeven(trade_id, True, stop)
+
+
+async def _badge_recent_loss(symbol: str, now: float) -> bool:
+    """Sembolde son 30 dk içinde zararla kapanan rozet işlemi var mı (kârlı kapanış soğutmaz)."""
+
+    def op(conn):
+        return conn.execute(
+            "SELECT 1 FROM auto_paper_trades WHERE symbol=? AND status='closed' AND notification_key LIKE ? "
+            "AND pnl < 0 AND exit_time >= ? LIMIT 1",
+            (symbol, "sr:%", now - BADGE_LOSS_COOLDOWN_SEC),
+        ).fetchone() is not None
+
+    return bool(await database._run_db(op))
+
+
+async def _apply_badge_exit_plan(trade_id: int, notification: dict) -> None:
+    """Açılan rozet işlemine ATR stopu, 1 sa hedef kâr alı ve 1 saat süreyi yazar; satırı rozet yönetimine alır."""
+    plan = notification.get("badge_exit") if isinstance(notification.get("badge_exit"), dict) else {}
+    sl_pct = min(max(float(plan.get("sl_pct") or 0.0), 1.5), 3.0)
+    tp_pct = min(max(float(plan.get("tp_pct") or 0.0), 1.5), 6.0)
+    trade = await database.get_auto_paper_trade(trade_id)
+    if not trade:
+        return
+    entry = float(trade["entry_price"])
+
+    def op(conn):
+        conn.execute(
+            "UPDATE auto_paper_trades SET stop_loss=?, take_profit=?, notification_target_pct=?, exit_profile=?, "
+            "max_hold_minutes=?, updated_at=? WHERE id=? AND status='open'",
+            (entry * (1.0 - sl_pct / 100.0), entry * (1.0 + tp_pct / 100.0), tp_pct, BADGE_EXIT_PROFILE,
+             BADGE_MAX_HOLD_SEC / 60.0, time.time(), trade_id),
+        )
+        conn.commit()
+
+    await database._run_db(op)
+
+
 async def _open_ungated(notification: dict) -> dict | None:
     """Kapısız PAPER açılışı — yalnız yapısal sınırlar: ana şalter, sembolde
     açık/bekleyen pozisyon, min emir tutarı (`_open_new_trade` içinde).
@@ -817,6 +932,9 @@ async def _open_ungated(notification: dict) -> dict | None:
         if symbol in _PENDING_MAKER or await database.get_open_auto_paper_trade(symbol):
             # Sembolde zaten pozisyon var: yapısal durum, ENTRY_BLOCKED kaydı yazılmaz.
             return {"status": "blocked", "reason": "already_open", "symbol": symbol}
+        if await _badge_recent_loss(symbol, time.time()):
+            # V3.6: yalnız zararla kapanış sonrası 30 dk bekleme (kârlı kapanışta yok); ENTRY_BLOCKED yazılmaz.
+            return {"status": "blocked", "reason": "loss_cooldown", "symbol": symbol}
         price = 0.0
         try:
             price = float((market.get_ticker(symbol) or {}).get("last_price") or 0.0)
@@ -834,8 +952,15 @@ async def _open_ungated(notification: dict) -> dict | None:
         min_order = float(settings.get("min_order_try", config.AUTO_PAPER_MIN_ORDER_TRY))
         pct = float(settings.get("balance_pct", config.AUTO_PAPER_BALANCE_PCT_DEFAULT)) / 100.0
         order_value = max(balance * pct, min_order) if balance >= min_order * 1.01 else None
-        result = await _open_new_trade(symbol, notification, price, {**settings, "max_open_positions": 0},
-                                       order_value=order_value, balance=balance)
+        # Masaüstüyle aynı dolum: piyasa fiyatından, VIP 1 taker komisyonuyla, kayma eklenmeden.
+        token = _entry_fill_override.set({"slippage": 0.0, "commission_pct": BADGE_TAKER_FEE})
+        try:
+            result = await _open_new_trade(symbol, notification, price, {**settings, "max_open_positions": 0},
+                                           order_value=order_value, balance=balance)
+        finally:
+            _entry_fill_override.reset(token)
+        if isinstance(result, dict) and result.get("status") == "opened" and result.get("trade_id"):
+            await _apply_badge_exit_plan(int(result["trade_id"]), notification)
         if not isinstance(result, dict):
             return _blocked(symbol, "open_rejected", price=price)
         if result.get("status") not in ("opened", "blocked"):
@@ -4217,7 +4342,17 @@ async def _manage_trade_step(trade: dict, now: float, breakeven_trigger_pct: flo
     current_price, price_is_fresh, last_known_price = await _fresh_trade_price(trade, symbol, now)
 
     # 2) Süre tabanlı çıkışlar (stale force close / plan / time-stop / max_hold)
-    if await _check_hold_exit(trade, symbol, trade_id, now, current_price, price_is_fresh, last_known_price, settings):
+    badge_trade = _badge_managed(trade)
+    if badge_trade:
+        # Rozet işlemi: süre çıkışı fiyat çıkışlarından SONRA (aşağıda); burada yalnız fiyatsız kalma güvenliği.
+        _held_min = (now - float(trade.get("entry_time") or now)) / 60.0
+        if await _hold_stale_force_close(
+            symbol, trade_id, now, _held_min, BADGE_MAX_HOLD_SEC / 60.0, price_is_fresh, last_known_price
+        ):
+            return
+    elif await _check_hold_exit(
+        trade, symbol, trade_id, now, current_price, price_is_fresh, last_known_price, settings
+    ):
         return
 
     # 3) SEMBOL STREAM GÜVENLİĞİ: açık pozisyonu olan sembol akışta tutulmalı
@@ -4241,6 +4376,11 @@ async def _manage_trade_step(trade: dict, now: float, breakeven_trigger_pct: flo
         await database.update_auto_paper_excursions(trade_id, min(0.0, gross_now), max(0.0, gross_now))
     except Exception as exc:
         logger.debug("auto_paper %s MAE/MFE güncellenemedi: %s", symbol, exc)
+
+    if badge_trade:
+        # Kısmi kâr al, chandelier, genel başabaş/trailing ve diğer çıkışlar bu işlemlere uygulanmaz.
+        await _badge_price_exit(trade, symbol, trade_id, now, current_price)
+        return
 
     # 4) TP-primary + SL + tepe güncellemesi
     closed, peak_price = await _check_tp_sl_exit(trade, symbol, trade_id, now, current_price, settings)
@@ -4341,6 +4481,13 @@ def _final_close_totals(trade: dict, exit_price: float, reason: str, fills: list
     rem = trade.get("remaining_qty")
     # R4: giriş bacağı satırdaki oranla (maker girişte maker); yoksa efektif taker.
     _ec_row = trade.get("entry_commission_pct")
+    if _badge_managed(trade):
+        # Rozet işlemi: VIP 1 oranları, kayma yok (stop boşluğu dolum fiyatında zaten hesaplı).
+        return paper_ledger.settle_close(
+            entry_price, exit_price, quantity,
+            commission=BADGE_MAKER_FEE if reason == "take_profit" else BADGE_TAKER_FEE, slippage=0.0,
+            entry_commission=BADGE_TAKER_FEE if _ec_row is None else _ec_row,
+        )
     if rem is None:
         return paper_ledger.settle_close(
             entry_price, exit_price, quantity, exit_kind=reason, entry_commission=_ec_row
