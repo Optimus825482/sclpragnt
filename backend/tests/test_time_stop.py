@@ -72,3 +72,40 @@ class TimeStopTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnapshotRiseExemptTest(unittest.IsolatedAsyncioTestCase):
+    """2026-12-11 (Erkan): rozet taraması işlemleri zaman-durdurmadan muaf."""
+
+    def _trade(self, key):
+        return {"entry_price": 100.0, "entry_time": 1_000_000.0 - 45 * 60, "notification_key": key,
+                "stop_loss": 95.0, "take_profit": 110.0}
+
+    async def _run(self, key):
+        close = AsyncMock(return_value=None)
+        with patch.object(auto_paper, "_close_trade", close):
+            closed = await auto_paper._check_hold_exit(
+                self._trade(key), "ATRY", 7, 1_000_000.0, 100.2, True, 100.2, {"max_hold_minutes": 120.0})
+        return closed, close
+
+    async def test_rozet_islemi_time_stop_ile_kapanmaz(self):
+        self.assertTrue(auto_paper._time_stop_exempt({"notification_key": "sr:ATRY:TEMIZ:1"}))
+        closed, close = await self._run("sr:ATRY:TEMIZ:1700000000000")
+        self.assertFalse(closed)
+        close.assert_not_awaited()
+
+    async def test_diger_kaynak_time_stop_ile_kapanir(self):
+        self.assertFalse(auto_paper._time_stop_exempt({"notification_key": "tt:ATRY:1"}))
+        closed, close = await self._run("tt:ATRY:1700000000000")
+        self.assertTrue(closed)
+        self.assertEqual("time_stop", close.await_args.args[4])
+
+    async def test_rozet_islemi_azami_surede_yine_kapanir(self):
+        trade = self._trade("sr:ATRY:TEMIZ:1700000000000")
+        trade["entry_time"] = 1_000_000.0 - 130 * 60
+        close = AsyncMock(return_value=None)
+        with patch.object(auto_paper, "_close_trade", close):
+            closed = await auto_paper._check_hold_exit(
+                trade, "ATRY", 7, 1_000_000.0, 100.2, True, 100.2, {"max_hold_minutes": 120.0})
+        self.assertTrue(closed)
+        self.assertEqual("max_duration", close.await_args.args[4])

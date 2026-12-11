@@ -3343,6 +3343,11 @@ async def _hold_plan_exit(
     return True
 
 
+def _time_stop_exempt(trade: dict) -> bool:
+    """Zaman-durdurmadan muaf işlem mi (rozet taraması girişi)."""
+    return str((trade or {}).get("notification_key") or "").startswith("sr:")
+
+
 async def _hold_time_stop(
     symbol: str,
     trade_id: int,
@@ -3469,7 +3474,9 @@ async def _check_hold_exit(
         current_price,
         price_is_fresh,
         entry_price,
-        is_plan_trade=bool(trade.get("plan_context")),
+        # 2026-12-11 (Erkan): rozet taraması (snapshot_rise, key `sr:`) işlemlerinde
+        # zaman-durdurma YOK; stop, iz süren stop, kâr al ve azami süre aynen çalışır.
+        is_plan_trade=bool(trade.get("plan_context")) or _time_stop_exempt(trade),
     ):
         return True
     return await _hold_max_duration(
