@@ -8,7 +8,7 @@ from app.routers import auto_paper as ap
 
 T = {"id": 7, "symbol": "ATRY", "entry_price": 100.0, "stop_loss": 98.0, "take_profit": 103.0, "peak_price": 100.0,
      "entry_time": 0.0, "quantity": 10.0, "entry_commission_pct": 0.0015, "exit_profile": ap.BADGE_EXIT_PROFILE,
-     "notification_key": "sr:ATRY:V3.6.TEMIZ:1", "status": "open"}
+     "notification_key": "sr:ATRY:V4.2.TEMIZ:1", "status": "open"}
 
 
 def test_only_new_badge_trades_are_managed():

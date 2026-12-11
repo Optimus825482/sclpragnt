@@ -98,7 +98,7 @@ const SOURCE_BADGE_META: Record<string, { label: string; cls: string }> = {
 // Otonom paper girişinde Vadeli Ateşleme aşaması (backend `entry_stage`) → UI etiketi.
 // Rozet taraması girişinde rozet anahtarı (backend `entry_stage`) → UI etiketi.
 const SNAPSHOT_BADGE_LABEL: Record<string, string> = {
-  PARABOLIK: "PARABOLİK", DALGA2: "2. DALGA", ERKEN_ROKET: "ERKEN ROKET", TEMIZ: "TEMİZ A++", A_PLUS_ROKET: "A+ ROKET", ELIT: "ELİT SKOR", A_PLUS: "A+ YÜKSELİR",
+  PARABOLIK: "PARABOLİK", DALGA2: "2. DALGA", ERKEN_ROKET: "ERKEN ROKET", TEMIZ: "TEMİZ A++", A_PLUS_ROKET: "A+ ROKET", ELIT: "ELİT SKOR", A_PLUS: "A+ YÜKSELİR", CIFT_ML: "ÇİFT ML",
 };
 const IGNITION_STAGE_LABEL: Record<string, string> = { IGNITION: "ATEŞLEME", BUILDING: "KIVILCIM" };
 

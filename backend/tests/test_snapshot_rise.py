@@ -349,18 +349,18 @@ def test_badge_in_key_and_source(opener):
     row = {**ROW, "badge": "TEMIZ", "badge_label": "TEMİZ A++"}
     asyncio.run(sr.dispatch([row]))
     notif = opener.call_args.args[0]
-    assert notif["notification_key"] == f"sr:ATRY:V3.6.TEMIZ:{T0}"
+    assert notif["notification_key"] == f"sr:ATRY:V4.2.TEMIZ:{T0}"
     assert "TEMİZ A++" in notif["title"] and notif["scan_evidence"]["badge"] == "TEMIZ"
     assert auto_paper._entry_source_of(notif["notification_key"]) == ("snapshot_rise", "TEMIZ")
     assert sr.badge_of_key("sr:ATRY:1700000000000") is None  # eski anahtar
     assert sr.badge_of_key("sr:ATRY:TEMIZ:1700000000000") is None  # V3 öncesi rozet anahtarı
-    assert sr.badge_of_key("sr:ATRY:V3.6.ELIT:1700000000000") == "ELIT"
+    assert sr.badge_of_key("sr:ATRY:V4.2.ELIT:1700000000000") == "ELIT"
     assert sr.badge_of_key("sr:ATRY:V3.TEMIZ:1700000000000") is None  # V3.0 (hareketlilik şartı öncesi)
     assert sr.badge_of_key("sr:ATRY:V3.1.TEMIZ:1700000000000") is None  # 2. DALGA öncesi
-    assert sr.badge_of_key("sr:ATRY:V3.6.DALGA2:1700000000000") == "DALGA2"
+    assert sr.badge_of_key("sr:ATRY:V4.2.DALGA2:1700000000000") == "DALGA2"
     assert sr.badge_of_key("sr:ATRY:V3.2.DALGA2:1700000000000") is None  # PARABOLİK öncesi
-    assert sr.badge_of_key("sr:ATRY:V3.6.PARABOLIK:1700000000000") == "PARABOLIK"
-    assert sr.badge_of_key("sr:ATRY:V3.6.ROKET:1700000000000") is None  # sade ROKET artık yok
+    assert sr.badge_of_key("sr:ATRY:V4.2.PARABOLIK:1700000000000") == "PARABOLIK"
+    assert sr.badge_of_key("sr:ATRY:V4.2.ROKET:1700000000000") is None  # sade ROKET artık yok
 
 
 def test_universe_matches_scanner():
@@ -530,7 +530,7 @@ def test_report_filters_source_and_summarises(monkeypatch):
 
         def fetchall(self):
             base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0,
-                    "notification_key": "sr:ATRY:V3.6.TEMIZ:1700000000000"}
+                    "notification_key": "sr:ATRY:V4.2.TEMIZ:1700000000000"}
             return [
                 # eski kural (rozetsiz anahtar) rapora ve toplamlara girmez
                 {**base, "id": 9, "status": "closed", "pnl": -50.0, "pnl_pct": -5.0, "exit_reason": "time_stop",
@@ -696,7 +696,6 @@ def test_v36_paper_levels_and_envelope():
     assert sr.paper_levels(None, None) == (1.5, 1.5)
     notif = sr.build_envelope({**ROW, "atr14_pct": 2.0, "h60_up": 3.0})
     assert notif["badge_exit"] == {"sl_pct": pytest.approx(2.4), "tp_pct": 3.0}
-    assert sr.KEY_TAG == "V3.6."
 
 
 def test_ungated_open_uses_vip1_fee_and_badge_exit_plan(ungated):
@@ -715,3 +714,80 @@ def test_ungated_loss_cooldown_blocks_quietly(ungated, monkeypatch):
     monkeypatch.setattr(auto_paper, "_badge_recent_loss", AsyncMock(return_value=True))
     res = asyncio.run(auto_paper.try_open_from_notification(dict(NOTIF)))
     assert (res["status"], res["reason"]) == ("blocked", "loss_cooldown") and ungated.await_count == 0
+
+
+ML_OK = {"spread_pct": 0.3, "last_bar_vol_try": 30_000.0}
+
+
+def _ml(monkeypatch, hakem, base):
+    monkeypatch.setattr(sr.snapshot_rise_ml, "predict_meta_hakem", lambda f, tag: hakem)
+    monkeypatch.setattr(sr.snapshot_rise_ml, "predict_90d", lambda f: base)
+
+
+def _overlay(**over):
+    f = {**FEATS, **over}
+    return sr.ml_overlay(f, sr.classify(f))
+
+
+def test_hakem_gate_decides_badge_entry(monkeypatch):
+    _ml(monkeypatch, 49.9, 80.0)
+    out = _overlay()
+    assert out["badge"] == "ERKEN_ROKET" and out["ml_ok"] is False and out["ml_prob"] == 49.9
+    assert not sr.is_high(out) and sr.is_high({"badge": "TEMIZ"})  # eski satır (ml_ok yok) rozetle yüksek sayılır
+    _ml(monkeypatch, 50.0, 0.0)
+    out = _overlay()
+    assert out["ml_ok"] is True and sr.is_high(out) and out["ml_90d_prob"] == 0.0
+
+
+def test_hakem_gets_desktop_badge_tag(monkeypatch):
+    seen = []
+    monkeypatch.setattr(sr.snapshot_rise_ml, "predict_meta_hakem", lambda f, tag: seen.append(tag) or 55.0)
+    monkeypatch.setattr(sr.snapshot_rise_ml, "predict_90d", lambda f: 0.0)
+    for over in ({}, WAVE, {"btc_ratio_4h_pct": 0.0}, {"score": 84, "vpvr_pos": "IN_VA", "h60_prob": 50.0},
+                 {"vpvr_pos": "IN_VA"}, PARA, {"h60_up": 0.5}):
+        _overlay(**over)
+    assert seen == ["ERKEN", "2.DALGA", "TEMİZ", "ELİT", "A+", "PARABOLİK", ""]
+
+
+def test_dual_ml_channel_opens_without_badge(monkeypatch):
+    plain = {"vpvr_pos": "IN_VA", "h60_prob": 50.0, **ML_OK}  # rozet yok, hareket var
+    _ml(monkeypatch, 50.0, 30.0)
+    out = _overlay(**plain)
+    assert (out["badge"], out["badge_label"], out["ml_ok"]) == ("CIFT_ML", "ÇİFT ML", True) and sr.is_high(out)
+    _ml(monkeypatch, 59.9, 29.9)
+    assert _overlay(**plain)["badge"] is None
+    _ml(monkeypatch, 60.0, 0.0)  # Hakem tek başına
+    assert _overlay(**plain)["badge"] == "CIFT_ML"
+    for over in ({"spread_pct": 0.41}, {"spread_pct": None}, {"last_bar_vol_try": 24_999.0}, {"h60_up": 1.19},
+                 {"ob_imbalance_20": -10.0}, {"upper_wick_pct": 35.0}, {"is_trap": True}, {"chop14": 62.0}):
+        assert _overlay(**{**plain, **over})["badge"] is None, over
+    _ml(monkeypatch, 49.0, 90.0)  # rozet var ama Hakem onaylamıyor: ÇİFT ML'e düşmez
+    out = _overlay(**ML_OK)
+    assert out["badge"] == "ERKEN_ROKET" and out["ml_ok"] is False
+
+
+def test_dual_ml_paper_levels_and_key():
+    assert sr.paper_levels(1.0, 9.0, "CIFT_ML") == (2.0, 4.0)
+    assert sr.paper_levels(4.0, 0.5, "CIFT_ML") == (3.0, 4.0)
+    assert sr.paper_levels(1.0, 9.0, "TEMIZ") == (1.5, 6.0)
+    assert sr.KEY_TAG == "V4.2." and sr.badge_of_key("sr:ATRY:V4.2.CIFT_ML:1") == "CIFT_ML"
+    assert sr.badge_of_key("sr:ATRY:V3.6.TEMIZ:1") is None  # eski sistem raporda görünmez
+
+
+def test_ml_feature_ports():
+    up = _klines(RISING)
+    hi, lo, cl, bv = ([float(k[i]) for k in up] for i in (2, 3, 4, 5))
+    atr = sr._atr_series(hi, lo, cl)
+    bull, dist = sr.supertrend_state(hi, lo, cl, atr)
+    assert bull is True and dist > 0 and bull == sr.supertrend_bull(hi, lo, cl, atr)
+    assert sr.plus_di_last(hi, lo, cl) > 20.0 and sr.mfi_last(hi, lo, cl, bv) == 100.0
+    assert sr.cci_last(hi, lo, cl) > 100.0 and sr.cci_last([1.0] * 30, [1.0] * 30, [1.0] * 30) == 0.0
+    assert sr.mfi_last(hi[:10], lo[:10], cl[:10], bv[:10]) == 50.0
+    rsi15, rsi1h = sr.mtf_rsi(hi, lo, cl)
+    assert rsi15 == 100.0 and rsi1h == 100.0
+    row = sr.evaluate("ATRY", up, 9.0, h24=cl[-1] * 1.1, qv24_try=2.4e7, btc_ch24=1.0)
+    assert row["up24h"] == pytest.approx(10.0) and row["quote_vol_24h_try"] == 2.4e7 and row["rs_vs_btc_24h"] == 8.0
+    assert row["mom_accel"] == pytest.approx(row["r15"] - row["r1h"] / 4.0) and row["btc_ch24"] == 1.0
+    assert 0.0 <= row["ml_prob"] <= 99.0 and 0.0 <= row["ml_90d_prob"] <= 99.0 and "ml_ok" in row
+    from app import snapshot_rise_ml as ml
+    assert ml.PORTED - {"vpvr_above", "ichi_above"} <= set(row), ml.PORTED - set(row)

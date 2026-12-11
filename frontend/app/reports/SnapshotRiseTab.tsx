@@ -107,8 +107,8 @@ export default function SnapshotRiseTab({
             )}
           </h2>
           <p className="text-xs text-bunker-muted mt-1">
-            Güncel rozet sistemi (V3.6): PARABOLİK, 2. DALGA, TEMİZ A++, ELİT SKOR, ERKEN ROKET, A+ ROKET ya da A+ YÜKSELİR rozetine yeni geçen
-            sembollerde giriş kapıları uygulanmadan açılan paper işlemler. Eski kurallarla açılanlar gösterilmez.
+            Güncel sistem (V3.6 rozetleri + V4.2 Meta-ML Hakemi): Hakem onaylı rozet girişleri ve rozetsiz ÇİFT ML girişleriyle
+            açılan paper işlemler. Eski kurallarla açılanlar gösterilmez.
             Kâr/zarar komisyon dahil nettir.
           </p>
         </div>

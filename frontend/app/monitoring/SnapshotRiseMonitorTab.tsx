@@ -33,6 +33,8 @@ type ScanRow = {
   h60_up?: number | null;
   chop14?: number | null;
   vpvr_pos?: string | null;
+  ml_prob?: number | null;
+  ml_90d_prob?: number | null;
 };
 
 type RecentSignal = {
@@ -79,6 +81,7 @@ const BADGE_CLS: Record<string, string> = {
   A_PLUS_ROKET: "border-fuchsia-400/60 bg-fuchsia-500/15 text-fuchsia-300",
   ELIT: "border-amber-400/60 bg-amber-500/15 text-amber-300",
   A_PLUS: "border-lime-400/60 bg-lime-500/15 text-lime-300",
+  CIFT_ML: "border-violet-400/60 bg-violet-500/15 text-violet-300",
 };
 const BADGE_ICON: Record<string, string> = { ERKEN_ROKET: "⚡", TEMIZ: "★", A_PLUS_ROKET: "★", ELIT: "★", A_PLUS: "★" };
 
@@ -147,7 +150,8 @@ export default function SnapshotRiseMonitorTab() {
             </h2>
             <p className="text-xs text-bunker-muted mt-1">
               24s değişime göre ilk 16 TRY çifti dakikada bir puanlanır. PARABOLİK, 2. DALGA, TEMİZ A++, ELİT SKOR, ERKEN ROKET, A+ ROKET
-              ya da A+ YÜKSELİR rozetine (PARABOLİK dışında hepsi skor 70+) yeni geçen semboller kapısız otonom paper işlem açar. Düz YÜKSELİR ve uyarılı
+              ya da A+ YÜKSELİR rozetine yeni geçen semboller, Meta-ML Hakemi %50 ve üstü onay verirse otonom paper işlem açar. Rozet yokken
+              temiz ve likit adayda 90g ML %30+ ve Hakem %50+ (ya da tek başına Hakem %60+) ÇİFT ML girişi açar. Düz YÜKSELİR ve uyarılı
               (ŞİŞMİŞ, TESTERE) satırlar işlem açmaz.
             </p>
           </div>
@@ -213,6 +217,8 @@ export default function SnapshotRiseMonitorTab() {
                   <th className="py-2 pr-3">SEMBOL</th>
                   <th className="py-2 pr-3">SKOR</th>
                   <th className="py-2 pr-3">ROZET</th>
+                  <th className="py-2 pr-3" title="Meta-ML Hakemi: sinyalin hedefe ulaşma olasılığı. Rozet girişi için %50 ve üstü gerekir.">HAKEM</th>
+                  <th className="py-2 pr-3" title="90 günlük TRY ML olasılığı (ÇİFT ML girişinde %30 ve üstü aranır)">90G ML</th>
                   <th className="py-2 pr-3">FİYAT</th>
                   <th className="py-2 pr-3" title="Önceki taramaya göre değişim (yaklaşık 1 dakika)">1DK</th>
                   <th className="py-2 pr-3">5DK</th>
@@ -232,6 +238,12 @@ export default function SnapshotRiseMonitorTab() {
                     <td className="py-2 pr-3 font-bold"><SymbolLink symbol={r.symbol} /></td>
                     <td className={`py-2 pr-3 font-bold ${r.score >= 82 ? "text-amber-300" : r.score >= 70 ? "text-neon-green" : r.score >= 58 ? "text-lime-200" : "text-white"}`} title={`Skor V2.5 (0–100): 70+ YÜKSELİR, 82+ altın, 86+ süper elit · eski skor ${r.score_v1 ?? "—"}`}>{r.score}</td>
                     <td className="py-2 pr-3"><RowBadge badge={r.badge} label={r.badge_label} warn={r.warn} /></td>
+                    <td className={`py-2 pr-3 font-bold ${r.ml_prob == null ? "text-bunker-muted" : r.ml_prob >= 60 ? "text-amber-300" : r.ml_prob >= 50 ? "text-neon-green" : "text-neon-red"}`}>
+                      {r.ml_prob == null ? "—" : `%${r.ml_prob.toFixed(0)}`}
+                    </td>
+                    <td className={`py-2 pr-3 ${r.ml_90d_prob != null && r.ml_90d_prob >= 30 ? "text-neon-green" : "text-bunker-muted"}`}>
+                      {r.ml_90d_prob == null ? "—" : `%${r.ml_90d_prob.toFixed(0)}`}
+                    </td>
                     <td className="py-2 pr-3 text-white">{formatPrice(r.price)}</td>
                     <td
                       className={`py-2 pr-3 ${pctCls(r.r1)}`}
