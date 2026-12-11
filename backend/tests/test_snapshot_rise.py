@@ -97,7 +97,7 @@ def test_vol_regime_percentiles():
 FEATS = {"r4h": 0.0, "dist_high20": -10.0, "dist_ema": 1.0, "ch24": 9.0, "score": 75, "atr14_pct": 1.5, "chop14": 50.0, "rsi14": 65.0, "minus_di14": 15.0,
          "supertrend_bull": True, "ichi_cloud_pos": "ABOVE", "vpvr_pos": "ABOVE_VA", "ema_ribbon_bull": True,
          "cvd_20_pct": 5.0, "h60_prob": 61.0, "h60_up": 1.6, "basis_pct": 0.0, "btc_ratio_4h_pct": 3.5,
-         "is_trap": False}
+         "is_trap": False, "adx14": 30.0, "ob_imbalance_20": 0.0, "adr_used_pct": 80.0}
 
 
 def _badge(**over):
@@ -349,18 +349,18 @@ def test_badge_in_key_and_source(opener):
     row = {**ROW, "badge": "TEMIZ", "badge_label": "TEMİZ A++"}
     asyncio.run(sr.dispatch([row]))
     notif = opener.call_args.args[0]
-    assert notif["notification_key"] == f"sr:ATRY:V3.3.TEMIZ:{T0}"
+    assert notif["notification_key"] == f"sr:ATRY:V3.4.TEMIZ:{T0}"
     assert "TEMİZ A++" in notif["title"] and notif["scan_evidence"]["badge"] == "TEMIZ"
     assert auto_paper._entry_source_of(notif["notification_key"]) == ("snapshot_rise", "TEMIZ")
     assert sr.badge_of_key("sr:ATRY:1700000000000") is None  # eski anahtar
     assert sr.badge_of_key("sr:ATRY:TEMIZ:1700000000000") is None  # V3 öncesi rozet anahtarı
-    assert sr.badge_of_key("sr:ATRY:V3.3.ELIT:1700000000000") == "ELIT"
+    assert sr.badge_of_key("sr:ATRY:V3.4.ELIT:1700000000000") == "ELIT"
     assert sr.badge_of_key("sr:ATRY:V3.TEMIZ:1700000000000") is None  # V3.0 (hareketlilik şartı öncesi)
     assert sr.badge_of_key("sr:ATRY:V3.1.TEMIZ:1700000000000") is None  # 2. DALGA öncesi
-    assert sr.badge_of_key("sr:ATRY:V3.3.DALGA2:1700000000000") == "DALGA2"
+    assert sr.badge_of_key("sr:ATRY:V3.4.DALGA2:1700000000000") == "DALGA2"
     assert sr.badge_of_key("sr:ATRY:V3.2.DALGA2:1700000000000") is None  # PARABOLİK öncesi
-    assert sr.badge_of_key("sr:ATRY:V3.3.PARABOLIK:1700000000000") == "PARABOLIK"
-    assert sr.badge_of_key("sr:ATRY:V3.3.ROKET:1700000000000") is None  # sade ROKET artık yok
+    assert sr.badge_of_key("sr:ATRY:V3.4.PARABOLIK:1700000000000") == "PARABOLIK"
+    assert sr.badge_of_key("sr:ATRY:V3.4.ROKET:1700000000000") is None  # sade ROKET artık yok
 
 
 def test_universe_matches_scanner():
@@ -528,7 +528,7 @@ def test_report_filters_source_and_summarises(monkeypatch):
 
         def fetchall(self):
             base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0,
-                    "notification_key": "sr:ATRY:V3.3.TEMIZ:1700000000000"}
+                    "notification_key": "sr:ATRY:V3.4.TEMIZ:1700000000000"}
             return [
                 # eski kural (rozetsiz anahtar) rapora ve toplamlara girmez
                 {**base, "id": 9, "status": "closed", "pnl": -50.0, "pnl_pct": -5.0, "exit_reason": "time_stop",
@@ -616,3 +616,42 @@ def test_state_survives_restart(monkeypatch):
     assert sr.restore_state(saved, now=1000.0 + 601.0) is False
     assert sr.pick_transitions([row], now=1700.0) == []
     assert sr.restore_state(None) is False and sr.restore_state("bozuk") is False
+
+
+PARA = {"ch24": 20.0, "chop14": 40.0, "g_buy": 60.0}
+
+
+def test_v34_orderbook_gate_applies_to_every_badge():
+    assert _badge(**PARA) == "PARABOLIK" and _badge(**PARA, ob_imbalance_20=-10.0) is None
+    assert sr.classify({**FEATS, **PARA, "ob_imbalance_20": -10.0})["warn"] == "SISMIS"
+    for over in ({}, WAVE, {"btc_ratio_4h_pct": 0.0}, {"score": 84, "vpvr_pos": "IN_VA"}):
+        assert _badge(**over) is not None, over
+        assert _badge(**over, ob_imbalance_20=-10.0) is None, over
+        assert _badge(**over, ob_imbalance_20=-9.99) is not None, over
+        assert _badge(**over, ob_imbalance_20=None) is not None, over  # veri yoksa geçer
+
+
+def test_v34_adr_gate_spares_only_parabolic():
+    assert _badge(**PARA, adr_used_pct=200.0) == "PARABOLIK"
+    for over in ({}, WAVE, {"btc_ratio_4h_pct": 0.0}, {"score": 84, "vpvr_pos": "IN_VA"}):
+        assert _badge(**over, adr_used_pct=130.0) is None, over
+        assert _badge(**over, adr_used_pct=129.9) is not None, over
+        assert _badge(**over, adr_used_pct=None) is not None, over
+
+
+def test_v34_adx_gate_spares_clean_and_parabolic():
+    assert _badge(**PARA, adx14=10.0) == "PARABOLIK"
+    assert _badge(adx14=24.9) == "TEMIZ" and _badge(**WAVE, adx14=24.9) == "TEMIZ"  # roket/2. dalga düşer, TEMİZ kalır
+    assert _badge(score=84, vpvr_pos="IN_VA") == "ELIT" and _badge(score=84, vpvr_pos="IN_VA", adx14=24.9) is None
+    a_plus = {"vpvr_pos": "IN_VA"}
+    assert _badge(**a_plus) == "A_PLUS" and _badge(**a_plus, adx14=24.9) is None and _badge(**a_plus, adx14=25.0) == "A_PLUS"
+
+
+def test_adx_last_matches_scanner_formula():
+    flat = [100.0] * 80
+    assert sr.adx_last(flat, flat, flat) == 0.0
+    cl = [100.0 + i for i in range(80)]
+    hi, lo = [c + 0.5 for c in cl], [c - 0.5 for c in cl]
+    assert sr.adx_last(hi, lo, cl) == pytest.approx(100.0)  # tek yönlü trend: DX hep 100
+    assert sr.adx_last(hi[:10], lo[:10], cl[:10]) == 0.0
+    assert sr.KEY_TAG == "V3.4."

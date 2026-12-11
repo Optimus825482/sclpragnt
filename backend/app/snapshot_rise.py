@@ -50,7 +50,7 @@ V3.1: TEMİZ A++, ELİT SKOR ve ham roket için 1 sa hedef (h60 yukarı) ≥ %1,
 h60 (1 sa ufuk): scanner 16.000 yollu Monte Carlo koşturur; burada aynı
 GBM'in kapalı formu kullanılır (aynı beklenti, örnekleme gürültüsü yok).
 Sembol en az 10 dk rozetsizken rozete geçince paper açılır. Rozet
-`notification_key` (`sr:<SEMBOL>:V3.3.<ROZET>:<ms>`) ve kanıtta saklanır.
+`notification_key` (`sr:<SEMBOL>:V3.4.<ROZET>:<ms>`) ve kanıtta saklanır.
 `scan_snapshots.csv` (45 saat) üzerinde: 333 rozet geçişi, 60 dk ileri getiri
 ort. +%0,90 (TEMİZ 171 olay +%0,74; A+ 136 olay +%1,35; ROKET 19 ve ERKEN 7
 olay eksi, örnek çok küçük). Komisyon/kayma hariç, tek piyasa dönemi.
@@ -248,6 +248,37 @@ def minus_di_last(hi: list[float], lo: list[float], cl: list[float], period: int
         if s_tr > 0:
             last = 100.0 * s_mdm / s_tr
     return last
+
+
+def adx_last(hi: list[float], lo: list[float], cl: list[float], period: int = 14) -> float:
+    """scanner.rs::compute_atr_and_adx içindeki ADX (Wilder)."""
+    n = len(cl)
+    if n < period + 2:
+        return 0.0
+    tr, pdm, mdm = [0.0] * n, [0.0] * n, [0.0] * n
+    for i in range(1, n):
+        tr[i] = max(hi[i] - lo[i], abs(hi[i] - cl[i - 1]), abs(lo[i] - cl[i - 1]))
+        up, dn = hi[i] - hi[i - 1], lo[i - 1] - lo[i]
+        if up > dn and up > 0:
+            pdm[i] = up
+        if dn > up and dn > 0:
+            mdm[i] = dn
+    s_tr, s_pdm, s_mdm = sum(tr[1:period + 1]), sum(pdm[1:period + 1]), sum(mdm[1:period + 1])
+    dx = []
+    for i in range(period + 1, n):
+        s_tr = s_tr - (s_tr / period) + tr[i]
+        s_pdm = s_pdm - (s_pdm / period) + pdm[i]
+        s_mdm = s_mdm - (s_mdm / period) + mdm[i]
+        if s_tr > 0:
+            pdi, mdi = 100.0 * s_pdm / s_tr, 100.0 * s_mdm / s_tr
+            if pdi + mdi > 0:
+                dx.append(100.0 * abs(pdi - mdi) / (pdi + mdi))
+    if len(dx) >= period:
+        a = sum(dx[:period]) / period
+        for d in dx[period:]:
+            a = (a * (period - 1) + d) / period
+        return a
+    return sum(dx) / len(dx) if dx else 0.0
 
 
 def supertrend_bull(hi: list[float], lo: list[float], cl: list[float], atr: list[float], mult: float = 3.0) -> bool:
@@ -522,42 +553,50 @@ WARN_LABELS = {"SISMIS": "ŞİŞMİŞ", "TESTERE": "TESTERE"}
 ELITE_SCORE = 84
 #: 1 sa hedef (h60 yukarı) tabanı: altındaki ölü/yavaş coinler TEMİZ, ELİT ve roket rozeti alamaz (V3.1).
 ACTIVE_MOVE_PCT = 1.2
-#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.3.<ROZET>:<ms>`).
-KEY_TAG = "V3.3."
+#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.4.<ROZET>:<ms>`).
+KEY_TAG = "V3.4."
 
 
 def classify(f: dict) -> dict:
-    """V3.3 tek çatı rozet sistemi (scanner.rs birebir) + gösterilecek rozet (main.rs sırası).
+    """V3.4 tek çatı rozet sistemi (scanner.rs birebir) + gösterilecek rozet (main.rs sırası).
 
+    Tüm rozetler emir defteri dengesi > −%10 ister; PARABOLİK dışındakiler ADR kullanımı < %130,
+    TEMİZ ve PARABOLİK dışındakiler ADX ≥ 25 (veri yoksa defter/ADR şartı geçer).
     Giriş rozetleri uyarısız, tuzaksız, baz > −%1 (basis_safe) ve Skor V2.5 ≥ 70 ister; TEMİZ, ELİT,
     2. DALGA ve ham roket ayrıca 1 sa hedef ≥ %1,2. Şişmiş koşulu alıcı akışı güçlüyken PARABOLİK
     (giriş rozeti), değilken ŞİŞMİŞ (uyarı) olur."""
     basis = f.get("basis_pct")
     basis_ok = True if basis is None else basis > -0.1
     basis_safe = True if basis is None else basis > -1.0
+    # V3.4 başarısızlık önleme kapıları: L2 satış duvarı, ADR tüketimi, trend gücü
+    obi, used = f.get("ob_imbalance_20"), f.get("adr_used_pct")
+    ob_ok = True if obi is None else obi > -10.0
+    adr_fresh = True if used is None else used < 130.0
+    adx_active = f["adx14"] >= 25.0
     is_trap = bool(f.get("is_trap"))
     raw_over = f["ch24"] >= 15.0 and f["chop14"] < 42.0 and f["atr14_pct"] >= 1.2
     g_buy = f.get("g_buy")
-    parabolic = (raw_over and not is_trap and basis_safe and f["supertrend_bull"] and f["cvd_20_pct"] > 0.0
+    parabolic = (raw_over and not is_trap and basis_safe and ob_ok and f["supertrend_bull"] and f["cvd_20_pct"] > 0.0
                  and g_buy is not None and g_buy >= 55.0)
     overextended = raw_over and not parabolic
     chop_trap = f["chop14"] >= 62.0
     has_warn = overextended or chop_trap
-    safe = not has_warn and not is_trap and basis_safe
-    base = safe and f["score"] >= RISE_SCORE
-    a_plus = (base and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5 and f["rsi14"] >= 62.0
+    # TEMİZ A++ düşük ADX'li kırılım öncesi sıkışmayı korur: yalnız ob_ok + adr_fresh
+    safe = not has_warn and not is_trap and basis_safe and ob_ok and adr_fresh
+    trend = safe and adx_active
+    a_plus = (trend and f["score"] >= RISE_SCORE and f["h60_prob"] >= 60.0 and f["h60_up"] >= 1.5 and f["rsi14"] >= 62.0
               and f["cvd_20_pct"] > 0.0 and f["supertrend_bull"] and f["ichi_cloud_pos"] != "INSIDE")
     active = f["h60_up"] >= ACTIVE_MOVE_PCT
-    raw_rocket = (base and active and f["atr14_pct"] >= 1.4 and f["vpvr_pos"] == "ABOVE_VA" and f["ema_ribbon_bull"]
-                  and basis_ok)
+    raw_rocket = (trend and f["score"] >= RISE_SCORE and active and f["atr14_pct"] >= 1.4
+                  and f["vpvr_pos"] == "ABOVE_VA" and f["ema_ribbon_bull"] and basis_ok)
     rocket = raw_rocket and a_plus
     early = (raw_rocket and f["ch24"] < 18.0 and f["ichi_cloud_pos"] == "ABOVE" and f["minus_di14"] < 20.0
              and f["btc_ratio_4h_pct"] >= 3.0)
-    clean = (base and active and f["vpvr_pos"] == "ABOVE_VA" and basis_ok
+    clean = (safe and f["score"] >= RISE_SCORE and active and f["vpvr_pos"] == "ABOVE_VA" and basis_ok
              and (f["ch24"] < 12.0 or f["h60_prob"] >= 58.0))
-    elite = safe and f["score"] >= ELITE_SCORE and active
+    elite = trend and f["score"] >= ELITE_SCORE and active
     # Yüksek bayrak / 2. dalga kırılımı
-    wave2 = (base and active and f["r4h"] >= 4.0 and f["ema_ribbon_bull"] and f["supertrend_bull"]
+    wave2 = (trend and f["score"] >= RISE_SCORE and active and f["r4h"] >= 4.0 and f["ema_ribbon_bull"] and f["supertrend_bull"]
              and f["dist_high20"] >= -3.5 and 0.0 <= f["dist_ema"] <= 3.0 and f["ch24"] < 18.0
              and f["vpvr_pos"] == "ABOVE_VA" and bool(f.get("macd_hist_rising")))
     warn = "SISMIS" if overextended else "TESTERE" if chop_trap else None
@@ -643,7 +682,7 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
         "spread_pct": None if spread_pct is None else round(spread_pct, 4),
         "ob_imbalance_20": None if ob_imb is None else round(ob_imb, 2),
         "chop14": choppiness(hi, lo, cl, 14), "rsi14": rsi_last(cl, 14),
-        "minus_di14": minus_di_last(hi, lo, cl, 14),
+        "minus_di14": minus_di_last(hi, lo, cl, 14), "adx14": adx_last(hi, lo, cl, 14),
         "supertrend_bull": supertrend_bull(hi, lo, cl, atr, 3.0),
         "ichi_cloud_pos": ichimoku_cloud_pos(hi, lo, cl),
         "vpvr_pos": vpvr_pos(hi, lo, cl, qv),
@@ -1063,7 +1102,7 @@ def snapshot() -> dict:
 
 
 def badge_of_key(notification_key) -> str | None:
-    """`sr:<SEMBOL>:V3.3.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
+    """`sr:<SEMBOL>:V3.4.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
     parts = str(notification_key or "").split(":")
     if len(parts) < 4 or parts[0] != "sr" or not parts[2].startswith(KEY_TAG):
         return None
@@ -1098,7 +1137,7 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
         sql = f"SELECT * FROM auto_paper_trades WHERE {' AND '.join(clauses)} ORDER BY entry_time DESC LIMIT 500"
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
-    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.3) rozet sistemiyle açılan işlemler;
+    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.4) rozet sistemiyle açılan işlemler;
     # eski kurallarla açılanlar (V3 işaretsiz anahtar) veritabanında kalır, rapora ve toplamlara girmez.
     rows = [r for r in await database._run_db(op) if badge_of_key(r.get("notification_key"))]
     closed = [r for r in rows if r.get("status") == "closed"]
