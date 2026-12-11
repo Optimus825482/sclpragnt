@@ -674,8 +674,16 @@ def pick_transitions(rows: list[dict], now: float | None = None) -> list[dict]:
 # ---------------------------------------------------------------------------
 # Veri (scanner.rs::run_scan evreni)
 # ---------------------------------------------------------------------------
-_STABLE = frozenset({"USDT", "FDUSD", "USDC", "TUSD", "EUR", "EURI", "AEUR", "TRY", "BRL", "GBP", "BIDR",
-                     "IDRT", "BKRW", "USDP", "DAI"})
+#: Tarama dışı (scanner.rs::run_scan `excluded` birebir). BTCUSDT yalnız BTC'ye göre güç referansı.
+_STABLE = frozenset({
+    # stabil ve fiat
+    "USDT", "FDUSD", "USDC", "TUSD", "EUR", "EURI", "AEUR", "TRY", "BRL", "GBP", "BIDR",
+    "IDRT", "BKRW", "USDP", "DAI", "USDE", "RLUSD", "USD1", "XUSD", "BUSD", "BFUSD",
+    # altın endeksli
+    "PAXG", "XAUT",
+    # yavaş majörler ve sarılı/stake türevleri
+    "BTC", "ETH", "BNB", "TRX", "LTC", "WBTC", "WETH", "BETH", "WBETH", "BNSOL",
+})
 MIN_QUOTE_TRY = 5_000_000.0
 TOP_N = 16
 

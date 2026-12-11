@@ -308,6 +308,10 @@ def test_universe_matches_scanner():
                t("CTRY", 40, 9e6), t("USDTTRY", 1, 9e9), t("DUPTRY", 60, 9e6), t("DUPUSDT", 1, 1),
                t("ETRY", -3, 9e6), t("EUSDT", 1, 1)]
     assert sr.pick_universe(tickers) == [("ATRY", "AUSDT", 30.0), ("ETRY", "EUSDT", -3.0)]
+    # stabil, altın endeksli ve yavaş majörler tarama dışı (scanner.rs listesi)
+    out = ["USDE", "RLUSD", "USD1", "PAXG", "XAUT", "BTC", "ETH", "BNB", "TRX", "LTC", "WBETH", "BNSOL"]
+    extra = [t(f"{b}TRY", 90, 9e9) for b in out] + [t(f"{b}USDT", 1, 1) for b in out]
+    assert sr.pick_universe(tickers + extra) == [("ATRY", "AUSDT", 30.0), ("ETRY", "EUSDT", -3.0)]
     many = [t(f"S{i}TRY", i, 9e6) for i in range(30)] + [t(f"S{i}USDT", 1, 1) for i in range(30)]
     picked = sr.pick_universe(many)
     assert len(picked) == 16 and picked[0][0] == "S29TRY"
