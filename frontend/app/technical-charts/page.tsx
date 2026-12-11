@@ -55,6 +55,7 @@ const FALLBACK_SYMBOLS = [
 const LS_KEY_SLOTS   = "scalper_tech_charts_slots_v2";
 const LS_KEY_LAYOUT  = "scalper_tech_charts_layout_v2";
 const LS_KEY_SIDEBAR = "scalper_tech_charts_sidebar_v2";
+const LS_KEY_COLLAPSED = "scalper_tech_charts_top_collapsed_v1";
 
 type LayoutType = "grid4" | "split2_h" | "split2_v" | "single";
 
@@ -91,6 +92,16 @@ export default function TechnicalChartsPage() {
     const [sidebarHidden, setSidebarHidden] = useState(false);
     const [isPageFullscreen, setIsPageFullscreen] = useState(false);
     const [globalIndOpen, setGlobalIndOpen] = useState(false);
+    // Üst kısımlar (komut çubuğu + kart başlıkları) daraltılınca grafikler büyür.
+    const [topCollapsed, setTopCollapsed] = useState(false);
+    const toggleTopCollapsed = useCallback(() => {
+        setTopCollapsed((v) => {
+            try { localStorage.setItem(LS_KEY_COLLAPSED, v ? "0" : "1"); } catch { }
+            return !v;
+        });
+        setGlobalSearchOpen(false);
+        setGlobalIndOpen(false);
+    }, []);
 
     // ── Sidebar gizle/göster ───────────────────────────────────────────────────
     // body üzerinde class ile AppShell Sidebar'ı gizler
@@ -149,6 +160,7 @@ export default function TechnicalChartsPage() {
             }
             const savedSidebar = localStorage.getItem(LS_KEY_SIDEBAR);
             if (savedSidebar === "1") setSidebarHidden(true);
+            if (localStorage.getItem(LS_KEY_COLLAPSED) === "1") setTopCollapsed(true);
         } catch { }
 
         // URL Query Param (?symbol=...) varsa öncelikli olarak uygula
@@ -329,7 +341,7 @@ export default function TechnicalChartsPage() {
                 }`}
             >
                 {/* ── Komut Çubuğu ─────────────────────────────────────────────── */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-bunker-900 border-b border-bunker-800 shrink-0">
+                <div className={`flex flex-wrap items-center justify-between gap-2 px-3 bg-bunker-900 border-b border-bunker-800 shrink-0 ${topCollapsed ? "py-1" : "py-2"}`}>
 
                     {/* Sol: Başlık + Sidebar Toggle + Tam Ekran */}
                     <div className="flex items-center gap-2">
@@ -361,8 +373,23 @@ export default function TechnicalChartsPage() {
                             {isPageFullscreen ? "⊠" : "⊞"}
                         </button>
 
+                        {/* Üst kısımları daralt / aç */}
+                        <button
+                            type="button"
+                            onClick={toggleTopCollapsed}
+                            aria-pressed={topCollapsed}
+                            className={`px-2 py-1.5 rounded-lg border font-mono text-xs transition-colors ${
+                                topCollapsed
+                                    ? "bg-neon-green/15 border-neon-green/40 text-neon-green font-bold"
+                                    : "bg-bunker-800 border-bunker-700 text-bunker-muted hover:text-white"
+                            }`}
+                            title={topCollapsed ? "Üst kısımları aç" : "Üst kısımları daralt (grafikler büyür)"}
+                        >
+                            {topCollapsed ? "▾ ÜSTÜ AÇ" : "▴ DARALT"}
+                        </button>
+
                         {/* Başlık */}
-                        <div className="hidden sm:block">
+                        <div className={topCollapsed ? "hidden" : "hidden sm:block"}>
                             <h1 className="font-mono text-sm font-bold text-white flex items-center gap-2">
                                 🖥️ TEKNİK GRAFİK
                                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-neon-green/15 text-neon-green border border-neon-green/30">
@@ -373,7 +400,7 @@ export default function TechnicalChartsPage() {
                     </div>
 
                     {/* Orta: Global Sembol + MTF */}
-                    <div className="flex items-center gap-2 flex-wrap">
+                    <div className={topCollapsed ? "hidden" : "flex items-center gap-2 flex-wrap"}>
                         {/* Global Sembol Seçici */}
                         <div className="relative flex items-center">
                             <div className="flex items-center bg-bunker-950 rounded-lg border border-bunker-700 overflow-hidden focus-within:border-neon-green/50">
@@ -588,7 +615,7 @@ export default function TechnicalChartsPage() {
                             })}
                         </div>
 
-                        <ChartAiScoreHeader symbol={globalSymbol} className="order-last basis-full sm:order-none sm:basis-auto" />
+                        {!topCollapsed && <ChartAiScoreHeader symbol={globalSymbol} className="order-last basis-full sm:order-none sm:basis-auto" />}
                         {/* Yenile */}
                         <button
                             type="button"
@@ -605,7 +632,7 @@ export default function TechnicalChartsPage() {
                 {/* ── Grafik Gridi ──────────────────────────────────────────────── */}
                 <div
                     key={refreshKey}
-                    className={`grid gap-2 flex-1 min-h-0 w-full p-2 ${gridLayoutClass}`}
+                    className={`grid flex-1 min-h-0 w-full ${topCollapsed ? "gap-1 p-1" : "gap-2 p-2"} ${gridLayoutClass}`}
                 >
                     {visibleSlots.map((slot) => (
                         <MultiChartCard
@@ -615,6 +642,7 @@ export default function TechnicalChartsPage() {
                             isMaximized={maximizedId === slot.id}
                             onToggleMaximize={() => toggleMaximize(slot.id)}
                             onUpdateConfig={(updated) => updateSlot(slot.id, updated)}
+                            headerCollapsed={topCollapsed}
                         />
                     ))}
                 </div>

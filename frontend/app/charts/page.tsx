@@ -1,5 +1,7 @@
 "use client";
 import ChartAiScoreHeader from "../components/ChartAiScoreHeader";
+import TfRegimeBadge from "../components/TfRegimeBadge";
+import { analyzeTfRegime } from "../lib/tfRegime";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -143,6 +145,8 @@ export default function ChartsPage() {
     const [mode] = useUiMode();
     const isAdvanced = mode === "advanced";
     const [bars, setBars] = useState<Bar[]>([]);
+    // Seçili zaman diliminin trend rejimi: eldeki mumlardan, ek istek yok.
+    const tfRegime = useMemo(() => (bars.length ? analyzeTfRegime(bars) : null), [bars]);
     const [instances, setInstances] = useState<IndicatorInstance[]>(DEFAULT_INSTANCES);
     const [picking, setPicking] = useState(false);
     const [editTarget, setEditTarget] = useState<EditTarget | null>(null);
@@ -1866,6 +1870,12 @@ export default function ChartsPage() {
                   </>
                 )}
               </div>
+              <TfRegimeBadge
+                  regime={tfRegime}
+                  interval={interval}
+                  align="right"
+                  className="rounded-lg border border-bunker-800 bg-bunker-950/80 px-3 py-2"
+              />
             </div>
 
             {isAdvanced && (

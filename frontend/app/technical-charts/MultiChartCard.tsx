@@ -1,5 +1,7 @@
 "use client";
 import ChartAiScoreHeader from "../components/ChartAiScoreHeader";
+import TfRegimeBadge from "../components/TfRegimeBadge";
+import { analyzeTfRegime, type TfRegime } from "../lib/tfRegime";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -55,6 +57,8 @@ interface MultiChartCardProps {
     isMaximized: boolean;
     onToggleMaximize: () => void;
     onUpdateConfig: (updated: Partial<MultiChartConfig>) => void;
+    /** Sayfa genelinde "üst kısımları daralt": başlık tek ince satıra iner. */
+    headerCollapsed?: boolean;
 }
 
 const INTERVALS = [
@@ -144,41 +148,6 @@ function calcRSI(bars: Bar[], period = 14): Point[] {
         result.push({ time: bars[i].time as UTCTimestamp, value: 100 - 100 / (1 + (al === 0 ? 100 : ag / al)) });
     }
     return result;
-}
-
-// ADX-14 (Wilder): TR/+DM/-DM Wilder yumuşatması → DI+/DI- → DX → ADX.
-// Başlıktaki canlı değer son ADX'i döndürür; seri çizilmez.
-function calcADXLatest(bars: Bar[], period = 14): number | null {
-    if (bars.length < period * 2 + 1) return null;
-    const trs: number[] = [], plusDM: number[] = [], minusDM: number[] = [];
-    for (let i = 1; i < bars.length; i++) {
-        const up = bars[i].high - bars[i - 1].high;
-        const down = bars[i - 1].low - bars[i].low;
-        plusDM.push(up > down && up > 0 ? up : 0);
-        minusDM.push(down > up && down > 0 ? down : 0);
-        trs.push(Math.max(bars[i].high - bars[i].low, Math.abs(bars[i].high - bars[i - 1].close), Math.abs(bars[i].low - bars[i - 1].close)));
-    }
-    const dxOf = (tr: number, pdm: number, mdm: number) => {
-        const pdi = tr > 0 ? (100 * pdm) / tr : 0;
-        const mdi = tr > 0 ? (100 * mdm) / tr : 0;
-        const sum = pdi + mdi;
-        return sum > 0 ? (100 * Math.abs(pdi - mdi)) / sum : 0;
-    };
-    let tr = 0, pdm = 0, mdm = 0;
-    for (let i = 0; i < period; i++) { tr += trs[i]; pdm += plusDM[i]; mdm += minusDM[i]; }
-    const dxs: number[] = [dxOf(tr, pdm, mdm)];
-    for (let i = period; i < trs.length; i++) {
-        tr = tr - tr / period + trs[i];
-        pdm = pdm - pdm / period + plusDM[i];
-        mdm = mdm - mdm / period + minusDM[i];
-        dxs.push(dxOf(tr, pdm, mdm));
-    }
-    if (dxs.length < period) return null;
-    let adx = 0;
-    for (let i = 0; i < period; i++) adx += dxs[i];
-    adx /= period;
-    for (let i = period; i < dxs.length; i++) adx = (adx * (period - 1) + dxs[i]) / period;
-    return adx;
 }
 
 function calcMACD(bars: Bar[], fast = 12, slow = 26, signal = 9) {
@@ -369,7 +338,7 @@ const INDICATOR_DEFS: IndicatorDef[] = [
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
-export default function MultiChartCard({ config, availableSymbols, isMaximized, onToggleMaximize, onUpdateConfig }: MultiChartCardProps) {
+export default function MultiChartCard({ config, availableSymbols, isMaximized, onToggleMaximize, onUpdateConfig, headerCollapsed = false }: MultiChartCardProps) {
     const cardRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
@@ -381,8 +350,12 @@ export default function MultiChartCard({ config, availableSymbols, isMaximized, 
     const [searchFilter, setSearchFilter] = useState("");
     const [indicatorCat, setIndicatorCat] = useState<string>("Tümü");
     const [priceData, setPriceData] = useState<{ last: number; changePct: number } | null>(null);
-    // Seçili TF'nin son mumlarından hesaplanan canlı momentum değerleri.
-    const [momentum, setMomentum] = useState<{ rsi14: number | null; adx14: number | null } | null>(null);
+    // Seçili TF'nin son mumlarından hesaplanan trend rejimi.
+    const [regime, setRegime] = useState<TfRegime | null>(null);
+    // Kart bazında geçici aç/kapa; sayfa genel tercihi değişince sıfırlanır.
+    const [collapseOverride, setCollapseOverrideState] = useState<{ base: boolean; value: boolean } | null>(null);
+    const setCollapseOverride = (value: boolean) => setCollapseOverrideState({ base: headerCollapsed, value });
+    const collapsed = collapseOverride && collapseOverride.base === headerCollapsed ? collapseOverride.value : headerCollapsed;
     const [hoverLegend, setHoverLegend] = useState<{ open: number; high: number; low: number; close: number } | null>(null);
     const [isFullscreen, setIsFullscreen] = useState(false);
     const [isDark, setIsDark] = useState(true); // dark varsayılan
@@ -515,14 +488,9 @@ export default function MultiChartCard({ config, availableSymbols, isMaximized, 
                 const dayChangePct = refBar?.open > 0 ? ((last.close - refBar.open) / refBar.open) * 100 : lastChangePct;
                 setPriceData({ last: last.close, changePct: dayChangePct });
             }
-            // Başlık göstergeleri: seçili TF'nin son mumlarından RSI-14 / ADX-14.
-            // Bunlar ucuz (O(n) tek geçiş) ve her turda görünür oldukları için
-            // yenilemeye devam ediyoruz; pahalı olan 14'lük grafik serisi.
-            const rsiSeries = calcRSI(bars, 14);
-            setMomentum({
-                rsi14: rsiSeries.length ? rsiSeries[rsiSeries.length - 1].value : null,
-                adx14: calcADXLatest(bars, 14),
-            });
+            // Başlık: seçili TF'nin trend rejimi (ADX/+DI/-DI, RSI, rozet). O(n) tek
+            // geçiş; eldeki mumlardan hesaplanır, ek istek atmaz.
+            setRegime(analyzeTfRegime(bars));
             const nowAt = Date.now();
             const barClosed = !sameWindow;
             if (barClosed || nowAt - lastIndicatorRebuildAtRef.current >= INDICATOR_REBUILD_MIN_MS) {
@@ -738,7 +706,29 @@ export default function MultiChartCard({ config, availableSymbols, isMaximized, 
                 isFullscreen ? "fixed inset-0 z-[9999] rounded-none border-none" : ""
             }`}
         >
+            {/* ── Daraltılmış başlık: tek ince satır (grafik alanı büyür) ─────── */}
+            {collapsed && (
+                <div className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 py-1 border-b shrink-0 font-mono text-[11px] ${isDark ? "bg-bunker-900/90 border-bunker-800" : "bg-gray-50 border-gray-200"}`}>
+                    <span className="text-[10px] font-bold text-neon-green">#{config.id}</span>
+                    <span className={`font-bold ${isDark ? "text-white" : "text-gray-900"}`}>{config.symbol}</span>
+                    {priceData && (
+                        <span className={`text-[10px] font-bold ${priceData.changePct >= 0 ? "text-neon-green" : "text-neon-red"}`}>
+                            ₺{formatPrice(priceData.last)} {priceData.changePct >= 0 ? "+" : ""}{priceData.changePct.toFixed(2)}%
+                        </span>
+                    )}
+                    <TfRegimeBadge regime={regime} interval={config.interval} compact />
+                    <button
+                        type="button"
+                        onClick={() => setCollapseOverride(false)}
+                        className="ml-auto rounded px-1.5 text-bunker-muted hover:bg-bunker-800 hover:text-white"
+                        title="Bu grafiğin üst kısmını aç"
+                        aria-label={`Grafik ${config.id} üst kısmını aç`}
+                    >▾</button>
+                </div>
+            )}
+
             {/* ── Header ─────────────────────────────────────────────────────── */}
+            {!collapsed && (
             <div className={`flex flex-wrap items-center justify-between gap-1.5 px-3 py-2 border-b shrink-0 text-xs ${isDark ? "bg-bunker-900/90 border-bunker-800" : "bg-gray-50 border-gray-200"}`}>
                 {/* Left: ID + Symbol */}
                 <div className="flex items-center gap-2">
@@ -922,8 +912,21 @@ export default function MultiChartCard({ config, availableSymbols, isMaximized, 
                     >
                         {isFullscreen ? "⊠" : "⊡"}
                     </button>
+
+                    {/* Üst kısmı daralt */}
+                    <button
+                        type="button"
+                        onClick={() => setCollapseOverride(true)}
+                        className="p-1 rounded text-xs text-bunker-muted hover:text-white hover:bg-bunker-800 transition-colors"
+                        title="Üst kısmı daralt (grafik büyür)"
+                        aria-label={`Grafik ${config.id} üst kısmını daralt`}
+                    >▴</button>
                 </div>
+
+                {/* Seçili TF trend rejimi: ADX eğimi, +DI/-DI, RSI ve rozet */}
+                <TfRegimeBadge regime={regime} interval={config.interval} compact className="basis-full" />
             </div>
+            )}
 
             {/* ── Chart Area ─────────────────────────────────────────────────── */}
             <div className="relative flex-1 w-full min-h-[200px] overflow-hidden">
@@ -937,13 +940,6 @@ export default function MultiChartCard({ config, availableSymbols, isMaximized, 
                         <span>K: <strong className="text-white">{formatPrice(hoverLegend.close)}</strong></span>
                     </>) : (<>
                         {priceData && <span>Son: <strong className="text-white">{formatPrice(priceData.last)}</strong></span>}
-                        {/* RSI-14 / ADX-14: seçili TF'nin son mumlarından, her veri tazelemesinde güncellenir */}
-                        {momentum?.rsi14 != null && (
-                            <span>RSI-14: <strong className={momentum.rsi14 >= 50 ? "text-neon-green" : "text-neon-red"}>{momentum.rsi14.toFixed(1)}</strong></span>
-                        )}
-                        {momentum?.adx14 != null && (
-                            <span>ADX-14: <strong className={momentum.adx14 >= 25 ? "text-neon-green" : momentum.adx14 >= 20 ? "text-yellow-300" : "text-bunker-muted"}>{momentum.adx14.toFixed(1)}</strong></span>
-                        )}
                     </>)}
                 </div>
                 <div ref={containerRef} className="w-full h-full" />
