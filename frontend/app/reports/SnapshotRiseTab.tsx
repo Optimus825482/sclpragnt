@@ -38,14 +38,6 @@ type Report = {
     profit_factor: number | null;
   };
   by_badge?: { badge: string | null; label: string; total: number; closed: number; wins: number; win_rate: number; pnl: number; avg_pnl_pct: number }[];
-  outcomes?: {
-    watch_minutes: number;
-    watching: number;
-    by_badge: {
-      badge: string; label: string; total: number; success: number; partial: number; failed: number;
-      success_rate: number; in_profit_rate: number; avg_gain_pct: number | null; avg_loss_pct: number | null;
-    }[];
-  };
   by_exit_reason: { reason: string; n: number; pnl: number }[];
   trades: Trade[];
 };
@@ -184,55 +176,6 @@ export default function SnapshotRiseTab({
                 {b.reason}: <span className="text-white">{b.n}</span> · <span className={cls(b.pnl)}>{formatSignedTL(b.pnl)}</span>
               </span>
             ))}
-          </div>
-        )}
-      </div>
-
-      <div className="card p-5 rounded-2xl border border-bunker-800 bg-bunker-950/60 space-y-3">
-        <div>
-          <h3 className="font-mono text-sm font-bold text-white">
-            {data.outcomes?.watch_minutes ?? 30} DK SONUÇ — ROZET BAZLI
-          </h3>
-          <p className="text-xs text-bunker-muted mt-1">
-            Her rozet sinyali {data.outcomes?.watch_minutes ?? 30} dk izlenir. Başarılı: 1 sa hedefe ulaştı. Kısmen: hedef yok ama süre
-            sonunda girişin üstünde. Başarısız: girişte ya da altında. Paper işlemin kendi çıkışından bağımsızdır.
-            {(data.outcomes?.watching ?? 0) > 0 ? ` Şu an izlenen: ${data.outcomes!.watching}.` : ""}
-          </p>
-        </div>
-        {(data.outcomes?.by_badge.length ?? 0) === 0 ? (
-          <p className="text-xs text-bunker-muted font-mono py-3">Henüz sonuçlanan sinyal yok.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs font-mono tabular-nums">
-              <thead>
-                <tr className="border-b border-bunker-800 text-bunker-muted">
-                  <th className="py-2 pr-3">ROZET</th>
-                  <th className="py-2 pr-3">TOPLAM</th>
-                  <th className="py-2 pr-3">BAŞARILI</th>
-                  <th className="py-2 pr-3">KISMEN</th>
-                  <th className="py-2 pr-3">BAŞARISIZ</th>
-                  <th className="py-2 pr-3">BAŞARI %</th>
-                  <th className="py-2 pr-3">KÂRDA %</th>
-                  <th className="py-2 pr-3">ORT. KAZANÇ</th>
-                  <th className="py-2">ORT. KAYIP</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-bunker-900">
-                {data.outcomes!.by_badge.map((b) => (
-                  <tr key={b.badge}>
-                    <td className="py-2 pr-3 font-bold text-lime-300">{b.label}</td>
-                    <td className="py-2 pr-3 text-white">{b.total}</td>
-                    <td className="py-2 pr-3 text-neon-green">{b.success}</td>
-                    <td className="py-2 pr-3 text-amber-300">{b.partial}</td>
-                    <td className="py-2 pr-3 text-neon-red">{b.failed}</td>
-                    <td className="py-2 pr-3 text-white">%{formatFixed(b.success_rate, 1)}</td>
-                    <td className="py-2 pr-3 text-white">%{formatFixed(b.in_profit_rate, 1)}</td>
-                    <td className="py-2 pr-3 text-neon-green">{b.avg_gain_pct == null ? "—" : `%${formatFixed(b.avg_gain_pct, 2)}`}</td>
-                    <td className="py-2 text-neon-red">{b.avg_loss_pct == null ? "—" : `%${formatFixed(b.avg_loss_pct, 2)}`}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           </div>
         )}
       </div>

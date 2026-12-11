@@ -86,13 +86,6 @@ logger = logging.getLogger("scalper.snapshot_rise")
 
 SOURCE = "snapshot_rise"
 SCAN_INTERVAL_SEC = 60.0
-#: Döngü turu: tarama ve sonuç takibi dakikada bir.
-TICK_SEC = 60.0
-
-
-def scan_due(last_scan: float, now: float) -> bool:
-    """Son taramadan beri tarama aralığı doldu mu (birkaç saniyelik döngü titremesi payıyla)."""
-    return now - float(last_scan or 0.0) >= SCAN_INTERVAL_SEC - 5.0
 KLINE_LIMIT = 200
 MIN_BARS = 65
 CONCURRENCY = 4
@@ -983,12 +976,6 @@ async def dispatch(rows: list[dict]) -> set[str]:
             continue
         STATS["attempted"] += 1
         try:
-            from app import snapshot_rise_watch
-
-            await snapshot_rise_watch.start(row, KEY_TAG, now)
-        except Exception as exc:  # noqa: BLE001 — sonuç takibi girişi asla engellemez
-            logger.warning("snapshot_rise izleme kaydı açılamadı (%s): %s", sym, exc)
-        try:
             result = await auto_paper.try_open_from_notification(build_envelope(row))
         except Exception as exc:  # noqa: BLE001
             logger.warning("snapshot_rise paper hatası (%s): %s", sym, exc)
@@ -1050,19 +1037,10 @@ async def run_background_loop() -> None:
         started = time.time()
         try:
             if enabled():
-                scanned = scan_due(float(STATS.get("last_scan") or 0.0), started)
-                if scanned:
-                    rows = await scan_once()
-                    STATS["scans"] += 1
-                    STATS["last_scan"] = started
-                    await dispatch(rows)
-                try:
-                    from app import snapshot_rise_watch
-
-                    await snapshot_rise_watch.evaluate_open(
-                        {r["symbol"]: r["price"] for r in _LAST_ROWS} if scanned else None)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("snapshot_rise izleme değerlendirilemedi: %s", exc)
+                rows = await scan_once()
+                STATS["scans"] += 1
+                STATS["last_scan"] = started
+                await dispatch(rows)
                 try:
                     await database.set_llm_setting(STATE_KEY, dump_state())
                 except Exception as exc:  # noqa: BLE001
@@ -1075,7 +1053,7 @@ async def run_background_loop() -> None:
                     pass
         except Exception as exc:  # noqa: BLE001
             logger.warning("snapshot_rise_loop hata: %s", exc)
-        await asyncio.sleep(max(5.0, TICK_SEC - (time.time() - started)))
+        await asyncio.sleep(max(5.0, SCAN_INTERVAL_SEC - (time.time() - started)))
 
 
 def snapshot() -> dict:
@@ -1123,13 +1101,6 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
     # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.3) rozet sistemiyle açılan işlemler;
     # eski kurallarla açılanlar (V3 işaretsiz anahtar) veritabanında kalır, rapora ve toplamlara girmez.
     rows = [r for r in await database._run_db(op) if badge_of_key(r.get("notification_key"))]
-    try:
-        from app import snapshot_rise_watch
-
-        outcomes = await snapshot_rise_watch.summary(KEY_TAG, BADGE_LABELS, since, until)
-    except Exception as exc:  # noqa: BLE001 — sonuç tablosu yoksa rapor yine döner
-        logger.warning("snapshot_rise sonuç özeti alınamadı: %s", exc)
-        outcomes = {"watch_minutes": 30, "watching": 0, "by_badge": []}
     closed = [r for r in rows if r.get("status") == "closed"]
     open_rows = [r for r in rows if r.get("status") == "open"]
     pnls = [float(r.get("pnl") or 0.0) for r in closed]
@@ -1178,7 +1149,6 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
             "profit_factor": (gain / loss) if loss > 0 else None,
         },
         "by_badge": sorted(by_badge.values(), key=lambda b: -b["total"]),
-        "outcomes": outcomes,
         "by_exit_reason": [{"reason": k, **v} for k, v in sorted(by_reason.items(), key=lambda kv: -kv[1]["n"])],
         "trades": [{k: r.get(k) for k in keep} for r in rows],
     }

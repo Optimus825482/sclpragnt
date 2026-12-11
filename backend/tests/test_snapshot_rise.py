@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app import snapshot_rise as sr
-from app import snapshot_rise_watch as srw
 from app.routers import auto_paper
 
 
@@ -34,8 +33,6 @@ def _reset(monkeypatch):
     sr._LAST_ROWS.clear()
     monkeypatch.setattr(sr, "_WARMED", False)
     sr.STATS["blocked"].clear()
-    monkeypatch.setattr(srw, "start", AsyncMock(return_value=None))
-    monkeypatch.setattr(srw, "summary", AsyncMock(return_value={"watch_minutes": 30, "watching": 0, "by_badge": []}))
     for name in ("SNAPSHOT_RISE_ENABLED", "SNAPSHOT_RISE_GAP_MIN", "SNAPSHOT_RISE_COOLDOWN_MIN"):
         monkeypatch.delenv(name, raising=False)
 
@@ -187,32 +184,6 @@ def test_basis_safe_blocks_entry_badges():
     assert _badge(basis_pct=-0.5) == "A_PLUS" and _badge(basis_pct=-0.5, score=84) == "ELIT"
     assert _badge(basis_pct=-1.0) is None and _badge(basis_pct=-1.0, score=95) is None
     assert _badge(basis_pct=-1.0, **WAVE) is None
-
-
-def test_watch_outcome_classification():
-    w = {"entry_price": 100.0, "target_pct": 2.0, "started_at": 0.0, "peak_price": 100.0}
-    assert srw.resolve(w, None, 5000.0) is None  # canlı fiyat yokken kapatma yok
-    assert srw.resolve(w, 101.0, 60.0) == {"peak_price": 101.0, "peak_pct": pytest.approx(1.0)}
-    assert srw.resolve({**w, "peak_price": 101.0}, 100.5, 60.0) is None
-    hit = srw.resolve(w, 102.0, 600.0)
-    assert hit["status"] == "SUCCESS" and hit["final_pct"] == pytest.approx(2.0) and hit["finished_at"] == 600.0
-    assert srw.resolve(w, 100.4, 1800.0)["status"] == "PARTIAL"
-    assert srw.resolve(w, 100.0, 1800.0)["status"] == "FAILED"
-    assert srw.resolve(w, 99.0, 1900.0)["status"] == "FAILED"
-    assert srw.resolve(w, 103.0, 1900.0)["status"] == "SUCCESS"  # süre sonunda hedefin üstünde
-
-
-def test_watch_summary_by_badge():
-    rows = [{"badge": "TEMIZ", "status": "SUCCESS", "final_pct": 2.0},
-            {"badge": "TEMIZ", "status": "PARTIAL", "final_pct": 1.0},
-            {"badge": "TEMIZ", "status": "FAILED", "final_pct": -1.5},
-            {"badge": "TEMIZ", "status": "FAILED", "final_pct": -0.5},
-            {"badge": "ELIT", "status": "WATCHING", "final_pct": None}]
-    out = srw.summarize(rows, sr.BADGE_LABELS)
-    assert out["watching"] == 1 and out["watch_minutes"] == 30 and len(out["by_badge"]) == 1
-    b = out["by_badge"][0]
-    assert (b["label"], b["total"], b["success"], b["partial"], b["failed"]) == ("TEMİZ A++", 4, 1, 1, 2)
-    assert (b["success_rate"], b["in_profit_rate"], b["avg_gain_pct"], b["avg_loss_pct"]) == (25.0, 50.0, 1.5, -1.0)
 
 
 def test_plain_yukselir_is_not_a_signal():
@@ -645,11 +616,3 @@ def test_state_survives_restart(monkeypatch):
     assert sr.restore_state(saved, now=1000.0 + 601.0) is False
     assert sr.pick_transitions([row], now=1700.0) == []
     assert sr.restore_state(None) is False and sr.restore_state("bozuk") is False
-
-
-def test_scan_runs_every_minute():
-    assert sr.SCAN_INTERVAL_SEC == 60.0
-    now = 1_000_000.0
-    assert sr.scan_due(0.0, now)
-    assert not sr.scan_due(now - 30.0, now)
-    assert sr.scan_due(now - 58.0, now)  # döngü titremesi taramayı bir tur geciktirmesin
