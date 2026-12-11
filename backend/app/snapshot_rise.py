@@ -106,7 +106,8 @@ def gap_sec() -> float:
 
 
 def cooldown_sec() -> float:
-    return max(0.0, _env_float("SNAPSHOT_RISE_COOLDOWN_MIN", 60.0) * 60.0)
+    # 2026-12-11 (Erkan: "herhangi bir gate'e maruz kalmayacaklar"): sembol beklemesi varsayılan KAPALI.
+    return max(0.0, _env_float("SNAPSHOT_RISE_COOLDOWN_MIN", 0.0) * 60.0)
 
 
 # ---------------------------------------------------------------------------

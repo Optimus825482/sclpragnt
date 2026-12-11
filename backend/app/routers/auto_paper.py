@@ -805,7 +805,8 @@ async def _open_ungated(notification: dict) -> dict | None:
         if not symbol:
             return None
         if symbol in _PENDING_MAKER or await database.get_open_auto_paper_trade(symbol):
-            return _blocked(symbol, "already_open")
+            # Sembolde zaten pozisyon var: yapısal durum, ENTRY_BLOCKED kaydı yazılmaz.
+            return {"status": "blocked", "reason": "already_open", "symbol": symbol}
         price = 0.0
         try:
             price = float((market.get_ticker(symbol) or {}).get("last_price") or 0.0)
@@ -817,7 +818,14 @@ async def _open_ungated(notification: dict) -> dict | None:
             return _blocked(symbol, "no_price")
         notification = {**notification, "_paper_diagnostics": {"schema_version": 1, "ungated": True}}
         # max açık pozisyon tavanı DB işleminde de uygulanır → bu kaynak için 0 (sınırsız).
-        result = await _open_new_trade(symbol, notification, price, {**settings, "max_open_positions": 0})
+        # Bakiye × pay min emrin altına düştüyse (çok açık pozisyon) min emirle açılır;
+        # yalnız cüzdan min emri de karşılamıyorsa açılamaz.
+        balance = await database.get_wallet_balance()
+        min_order = float(settings.get("min_order_try", config.AUTO_PAPER_MIN_ORDER_TRY))
+        pct = float(settings.get("balance_pct", config.AUTO_PAPER_BALANCE_PCT_DEFAULT)) / 100.0
+        order_value = max(balance * pct, min_order) if balance >= min_order * 1.01 else None
+        result = await _open_new_trade(symbol, notification, price, {**settings, "max_open_positions": 0},
+                                       order_value=order_value, balance=balance)
         if not isinstance(result, dict):
             return _blocked(symbol, "open_rejected", price=price)
         if result.get("status") not in ("opened", "blocked"):
@@ -3344,7 +3352,7 @@ async def _hold_plan_exit(
 
 
 def _time_stop_exempt(trade: dict) -> bool:
-    """Zaman-durdurmadan muaf işlem mi (rozet taraması girişi)."""
+    """Süre tabanlı kapanışlardan (zaman-durdurma + azami süre) muaf işlem mi (rozet taraması girişi)."""
     return str((trade or {}).get("notification_key") or "").startswith("sr:")
 
 
@@ -3475,10 +3483,12 @@ async def _check_hold_exit(
         price_is_fresh,
         entry_price,
         # 2026-12-11 (Erkan): rozet taraması (snapshot_rise, key `sr:`) işlemlerinde
-        # zaman-durdurma YOK; stop, iz süren stop, kâr al ve azami süre aynen çalışır.
+        # zaman-durdurma ve azami süre kapanışı YOK; stop, iz süren stop ve kâr al çalışır.
         is_plan_trade=bool(trade.get("plan_context")) or _time_stop_exempt(trade),
     ):
         return True
+    if _time_stop_exempt(trade):
+        return False
     return await _hold_max_duration(
         trade, symbol, trade_id, now, hold_minutes, max_hold_minutes, price_is_fresh, current_price, entry_price
     )

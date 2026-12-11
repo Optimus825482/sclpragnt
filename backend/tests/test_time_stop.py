@@ -75,7 +75,7 @@ if __name__ == "__main__":
 
 
 class SnapshotRiseExemptTest(unittest.IsolatedAsyncioTestCase):
-    """2026-12-11 (Erkan): rozet taraması işlemleri zaman-durdurmadan muaf."""
+    """2026-12-11 (Erkan): rozet taraması işlemleri zaman-durdurma ve azami süreden muaf."""
 
     def _trade(self, key):
         return {"entry_price": 100.0, "entry_time": 1_000_000.0 - 45 * 60, "notification_key": key,
@@ -100,12 +100,20 @@ class SnapshotRiseExemptTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(closed)
         self.assertEqual("time_stop", close.await_args.args[4])
 
-    async def test_rozet_islemi_azami_surede_yine_kapanir(self):
-        trade = self._trade("sr:ATRY:TEMIZ:1700000000000")
+    async def _run_late(self, key):
+        trade = self._trade(key)
         trade["entry_time"] = 1_000_000.0 - 130 * 60
         close = AsyncMock(return_value=None)
         with patch.object(auto_paper, "_close_trade", close):
             closed = await auto_paper._check_hold_exit(
                 trade, "ATRY", 7, 1_000_000.0, 100.2, True, 100.2, {"max_hold_minutes": 120.0})
+        return closed, close
+
+    async def test_rozet_islemi_azami_surede_de_kapanmaz(self):
+        closed, close = await self._run_late("sr:ATRY:TEMIZ:1700000000000")
+        self.assertFalse(closed)
+        close.assert_not_awaited()
+
+    async def test_diger_kaynak_azami_surede_kapanir(self):
+        closed, close = await self._run_late("tt:ATRY:1700000000000")
         self.assertTrue(closed)
-        self.assertEqual("max_duration", close.await_args.args[4])

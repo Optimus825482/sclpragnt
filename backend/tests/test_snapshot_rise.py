@@ -305,7 +305,8 @@ def opener(monkeypatch):
     return mock
 
 
-def test_dispatch_envelope_and_cooldown(opener):
+def test_dispatch_envelope_and_cooldown(opener, monkeypatch):
+    monkeypatch.setenv("SNAPSHOT_RISE_COOLDOWN_MIN", "60")
     row = dict(ROW)
     assert asyncio.run(sr.dispatch([row])) == {"ATRY"}
     notif = opener.call_args.args[0]
@@ -314,6 +315,10 @@ def test_dispatch_envelope_and_cooldown(opener):
     assert notif["scan_evidence"]["ungated"] is True
     assert asyncio.run(sr.dispatch([row])) == set()
     assert opener.await_count == 1
+    # Varsayılan: sembol beklemesi yok, yeni geçiş hemen yeniden açar.
+    monkeypatch.delenv("SNAPSHOT_RISE_COOLDOWN_MIN")
+    assert sr.cooldown_sec() == 0.0
+    assert asyncio.run(sr.dispatch([row])) == {"ATRY"}
 
 
 def test_disabled_flag(opener, monkeypatch):
@@ -341,6 +346,7 @@ def ungated(monkeypatch):
                         AsyncMock(return_value={"enabled": True, "min_score": 99, "max_open_positions": 1}))
     monkeypatch.setattr(auto_paper.database, "get_open_auto_paper_trade", AsyncMock(return_value=None))
     monkeypatch.setattr(auto_paper.market, "get_ticker", lambda s: {"last_price": 12.5})
+    monkeypatch.setattr(auto_paper.database, "get_wallet_balance", AsyncMock(return_value=10_000.0))
     auto_paper._PENDING_MAKER.clear()
     opened = AsyncMock(return_value={"status": "opened", "trade_id": 7, "symbol": "ATRY"})
     monkeypatch.setattr(auto_paper, "_open_new_trade", opened)
@@ -357,6 +363,24 @@ def test_ungated_path_skips_all_gates(ungated):
     assert args[0] == "ATRY" and args[2] == 12.5
     assert args[3]["max_open_positions"] == 0  # DB içi tavan da kalkar
     assert args[1]["_paper_diagnostics"]["ungated"] is True
+
+
+def test_ungated_low_balance_falls_back_to_min_order(ungated, monkeypatch):
+    settings = {"enabled": True, "balance_pct": 10.0, "min_order_try": 100.0}
+    monkeypatch.setattr(auto_paper, "get_auto_paper_settings", AsyncMock(return_value=settings))
+    monkeypatch.setattr(auto_paper.database, "get_wallet_balance", AsyncMock(return_value=400.0))
+    asyncio.run(auto_paper.try_open_from_notification(dict(NOTIF)))
+    assert ungated.call_args.kwargs == {"order_value": 100.0, "balance": 400.0}  # 400×%10=40 < min → min emir
+    monkeypatch.setattr(auto_paper.database, "get_wallet_balance", AsyncMock(return_value=5000.0))
+    asyncio.run(auto_paper.try_open_from_notification(dict(NOTIF)))
+    assert ungated.call_args.kwargs["order_value"] == 500.0
+
+
+def test_ungated_already_open_writes_no_entry_blocked(ungated, monkeypatch):
+    monkeypatch.setattr(auto_paper, "_blocked", lambda *a, **k: pytest.fail("ENTRY_BLOCKED yazıldı"))
+    monkeypatch.setattr(auto_paper.database, "get_open_auto_paper_trade", AsyncMock(return_value={"id": 1}))
+    res = asyncio.run(auto_paper.try_open_from_notification(dict(NOTIF)))
+    assert (res["status"], res["reason"]) == ("blocked", "already_open")
 
 
 def test_ungated_structural_limits(ungated, monkeypatch):
@@ -378,7 +402,8 @@ def test_other_sources_still_gated(monkeypatch):
     assert seen == ["push"]
 
 
-def test_monitor_snapshot_lists_recent_signals(opener):
+def test_monitor_snapshot_lists_recent_signals(opener, monkeypatch):
+    monkeypatch.setenv("SNAPSHOT_RISE_COOLDOWN_MIN", "60")
     asyncio.run(sr.dispatch([dict(ROW)]))
     asyncio.run(sr.dispatch([dict(ROW)]))  # ikinci deneme bekleme süresine takılır
     snap = sr.monitor_snapshot()
