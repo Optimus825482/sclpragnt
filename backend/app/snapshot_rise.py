@@ -32,6 +32,9 @@ V3.1: TEMİZ A++, ELİT SKOR ve ham roket için 1 sa hedef (h60 yukarı) ≥ %1,
   uyarı        : ŞİŞMİŞ  = ch24 ≥ 15 ve chop14 < 42 ve atr14% ≥ 1,2
                  TESTERE = chop14 ≥ 62            → uyarılı satır HİÇ açmaz
   ham roket    : atr14% ≥ 1,4, VPVR ABOVE_VA, EMA dizilimi boğa, baz > −%0,1
+  2. DALGA     : 1 sa hedef ≥ %1,2, 4 sa getiri ≥ %4, EMA dizilimi ve SuperTrend boğa,
+                 20 mum zirvesine uzaklık ≥ −%3,5, EMA20'ye uzaklık 0–%3, ch24 < 18,
+                 VPVR ABOVE_VA, MACD histogramı yükseliyor (yüksek bayrak kırılımı)
   ERKEN ROKET  : ham roket ve ch24 < 18 ve Ichimoku ABOVE ve −DI14 < 20 ve
                  BTC'ye göre 4 sa fark ≥ %3
   TEMİZ A++    : VPVR ABOVE_VA, baz > −%0,1 ve (ch24 < 12 veya h60 olasılık ≥ %58)
@@ -43,7 +46,7 @@ V3.1: TEMİZ A++, ELİT SKOR ve ham roket için 1 sa hedef (h60 yukarı) ≥ %1,
 h60 (1 sa ufuk): scanner 16.000 yollu Monte Carlo koşturur; burada aynı
 GBM'in kapalı formu kullanılır (aynı beklenti, örnekleme gürültüsü yok).
 Sembol en az 10 dk rozetsizken rozete geçince paper açılır. Rozet
-`notification_key` (`sr:<SEMBOL>:V3.1.<ROZET>:<ms>`) ve kanıtta saklanır.
+`notification_key` (`sr:<SEMBOL>:V3.2.<ROZET>:<ms>`) ve kanıtta saklanır.
 `scan_snapshots.csv` (45 saat) üzerinde: 333 rozet geçişi, 60 dk ileri getiri
 ort. +%0,90 (TEMİZ 171 olay +%0,74; A+ 136 olay +%1,35; ROKET 19 ve ERKEN 7
 olay eksi, örnek çok küçük). Komisyon/kayma hariç, tek piyasa dönemi.
@@ -404,6 +407,15 @@ def adr14_from_daily(daily: list | None) -> float | None:
     return adr if adr > 0.1 else None
 
 
+def macd_hist_rising(cl: list[float]) -> bool:
+    """MACD(12, 26, 9) histogramı son mumda bir öncekinden büyük mü (scanner.rs ile aynı)."""
+    if len(cl) < 2:
+        return False
+    line = [a - b for a, b in zip(_ema_series(cl, 12), _ema_series(cl, 26))]
+    sig = _ema_series(line, 9)
+    return line[-1] - sig[-1] > line[-2] - sig[-2]
+
+
 def direction(score: int) -> str:
     return ("YÜKSELİR" if score >= 70 else "YÜKSELİR*" if score >= 58 else "YATAY" if score >= 45
             else "DÜŞER*" if score >= 32 else "DÜŞER")
@@ -499,15 +511,15 @@ def horizon_stat(sd: float, mu: float, steps: int) -> tuple[float, float]:
     return p * 100.0, (math.exp(m + s * s / 2.0) * _NORM.cdf((m + s * s) / s) / p - 1.0) * 100.0
 
 
-#: Rozet anahtarı → etiket (main.rs rozet sırası: uyarılar, ERKEN, TEMİZ, A+ ROKET, ELİT SKOR, A+).
-BADGE_LABELS = {"ERKEN_ROKET": "ERKEN ROKET", "TEMIZ": "TEMİZ A++", "A_PLUS_ROKET": "A+ ROKET",
+#: Rozet anahtarı → etiket (main.rs rozet sırası: uyarılar, 2. DALGA, ERKEN, TEMİZ, A+ ROKET, ELİT SKOR, A+).
+BADGE_LABELS = {"DALGA2": "2. DALGA", "ERKEN_ROKET": "ERKEN ROKET", "TEMIZ": "TEMİZ A++", "A_PLUS_ROKET": "A+ ROKET",
                 "ELIT": "ELİT SKOR", "A_PLUS": "A+ YÜKSELİR"}
 WARN_LABELS = {"SISMIS": "ŞİŞMİŞ", "TESTERE": "TESTERE"}
 ELITE_SCORE = 84
 #: 1 sa hedef (h60 yukarı) tabanı: altındaki ölü/yavaş coinler TEMİZ, ELİT ve roket rozeti alamaz (V3.1).
 ACTIVE_MOVE_PCT = 1.2
-#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.1.<ROZET>:<ms>`).
-KEY_TAG = "V3.1."
+#: Güncel rozet sistemiyle açılan işlemlerin anahtar işareti (`sr:<SEMBOL>:V3.2.<ROZET>:<ms>`).
+KEY_TAG = "V3.2."
 
 
 def classify(f: dict) -> dict:
@@ -532,11 +544,16 @@ def classify(f: dict) -> dict:
     clean = (base and active and f["vpvr_pos"] == "ABOVE_VA" and basis_ok
              and (f["ch24"] < 12.0 or f["h60_prob"] >= 58.0))
     elite = not has_warn and not f.get("is_trap") and f["score"] >= ELITE_SCORE and active
+    # Yüksek bayrak / 2. dalga kırılımı
+    wave2 = (base and active and f["r4h"] >= 4.0 and f["ema_ribbon_bull"] and f["supertrend_bull"]
+             and f["dist_high20"] >= -3.5 and 0.0 <= f["dist_ema"] <= 3.0 and f["ch24"] < 18.0
+             and f["vpvr_pos"] == "ABOVE_VA" and bool(f.get("macd_hist_rising")))
     warn = "SISMIS" if overextended else "TESTERE" if chop_trap else None
-    badge = ("ERKEN_ROKET" if early else "TEMIZ" if clean else "A_PLUS_ROKET" if rocket
+    badge = ("DALGA2" if wave2 else "ERKEN_ROKET" if early else "TEMIZ" if clean else "A_PLUS_ROKET" if rocket
              else "ELIT" if elite else "A_PLUS" if a_plus else None)
     return {"is_a_plus": bool(a_plus), "is_rocket": bool(rocket), "is_early_ignition": bool(early),
-            "is_clean_trend": bool(clean), "is_elite_score": bool(elite), "warn": warn, "badge": badge,
+            "is_clean_trend": bool(clean), "is_elite_score": bool(elite), "is_second_wave": bool(wave2),
+            "warn": warn, "badge": badge,
             "badge_label": BADGE_LABELS.get(badge) if badge else WARN_LABELS.get(warn) if warn else None}
 
 
@@ -600,6 +617,7 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
     spread_pct, ob_imb = spread_and_imbalance(book)
     lr_slope, lr_r2 = linreg(cl, 20)
     feats = {
+        "r4h": r4h, "macd_hist_rising": macd_hist_rising(cl),
         "btc_ratio_1h_pct": r1h - float(btc_r1h or 0.0), "linreg_slope_20_pct": lr_slope, "linreg_r2_20": lr_r2,
         "kc_squeeze": kc_squeeze(cl, e20, atr[-1]),
         "adr14_pct": None if adr14_pct is None else round(adr14_pct, 2),
@@ -626,7 +644,7 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
     }
     feats["score"] = score_v2(feats)
     return {"symbol": symbol, "price": s0, **sub, "score_v1": sub["score"], "vol_regime": regime,
-            "r5": r5, "r15": r15, "r1h": r1h, "r4h": r4h, **feats, "dir": direction(feats["score"]),
+            "r5": r5, "r15": r15, "r1h": r1h, **feats, "dir": direction(feats["score"]),
             **classify(feats), "bar_ms": int(float(klines[-1][0]))}
 
 
@@ -688,6 +706,8 @@ _STABLE = frozenset({
     "PAXG", "XAUT",
     # yavaş majörler ve sarılı/stake türevleri
     "BTC", "ETH", "BNB", "TRX", "LTC", "WBTC", "WETH", "BETH", "WBETH", "BNSOL",
+    # Erkan'ın hariç tuttukları
+    "MAV", "SOPH", "FOGO",
 })
 MIN_QUOTE_TRY = 5_000_000.0
 TOP_N = 16
@@ -1031,7 +1051,7 @@ def snapshot() -> dict:
 
 
 def badge_of_key(notification_key) -> str | None:
-    """`sr:<SEMBOL>:V3.1.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
+    """`sr:<SEMBOL>:V3.2.<ROZET>:<ms>` → rozet anahtarı. Eski sistem anahtarlarında (V3 işaretsiz) None."""
     parts = str(notification_key or "").split(":")
     if len(parts) < 4 or parts[0] != "sr" or not parts[2].startswith(KEY_TAG):
         return None
@@ -1066,7 +1086,7 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
         sql = f"SELECT * FROM auto_paper_trades WHERE {' AND '.join(clauses)} ORDER BY entry_time DESC LIMIT 500"
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
-    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.1) rozet sistemiyle açılan işlemler;
+    # 2026-12-11 (Erkan: "eskilerini göstermeyelim"): yalnız güncel (V3.2, 2. DALGA dahil) rozet sistemiyle açılan işlemler;
     # eski kurallarla açılanlar (V3 işaretsiz anahtar) veritabanında kalır, rapora ve toplamlara girmez.
     rows = [r for r in await database._run_db(op) if badge_of_key(r.get("notification_key"))]
     closed = [r for r in rows if r.get("status") == "closed"]

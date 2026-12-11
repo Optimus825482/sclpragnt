@@ -94,7 +94,7 @@ def test_vol_regime_percentiles():
     assert sr.evaluate("XTRY", rows, 8.0)["vol_regime"] == "LOW"
 
 
-FEATS = {"ch24": 9.0, "score": 75, "atr14_pct": 1.5, "chop14": 50.0, "rsi14": 65.0, "minus_di14": 15.0,
+FEATS = {"r4h": 0.0, "dist_high20": -10.0, "dist_ema": 1.0, "ch24": 9.0, "score": 75, "atr14_pct": 1.5, "chop14": 50.0, "rsi14": 65.0, "minus_di14": 15.0,
          "supertrend_bull": True, "ichi_cloud_pos": "ABOVE", "vpvr_pos": "ABOVE_VA", "ema_ribbon_bull": True,
          "cvd_20_pct": 5.0, "h60_prob": 61.0, "h60_up": 1.6, "basis_pct": 0.0, "btc_ratio_4h_pct": 3.5,
          "is_trap": False}
@@ -136,6 +136,32 @@ def test_active_move_gate():
     assert _badge(h60_up=1.2, ch24=14.0, btc_ratio_4h_pct=0.0, h60_prob=57.0, score=84) == "ELIT"
     flags = sr.classify({**FEATS, "h60_up": 1.4})
     assert not flags["is_a_plus"] and not flags["is_rocket"] and flags["is_clean_trend"]
+
+
+WAVE = {"r4h": 4.0, "dist_high20": -3.5, "dist_ema": 3.0, "macd_hist_rising": True}
+
+
+def test_second_wave_badge_has_top_priority():
+    assert _badge(**WAVE) == "DALGA2"  # ERKEN ROKET ve TEMİZ şartları da tutuyor, 2. DALGA önce
+    for over in ({"r4h": 3.99}, {"dist_high20": -3.51}, {"dist_ema": 3.01}, {"dist_ema": -0.01},
+                 {"macd_hist_rising": False}, {"ch24": 18.0}, {"ema_ribbon_bull": False}):
+        assert sr.classify({**FEATS, **WAVE, **over})["is_second_wave"] is False, over
+    for over in ({"supertrend_bull": False}, {"vpvr_pos": "IN_VA"}, {"score": 69}, {"h60_up": 1.19},
+                 {"is_trap": True}, {"chop14": 62.0}):
+        assert sr.classify({**FEATS, **WAVE, **over})["is_second_wave"] is False, over
+    assert _badge() == "ERKEN_ROKET"  # 2. DALGA girdileri yoksa eski sıra
+
+
+def test_macd_hist_rising_and_new_exclusions():
+    assert sr.macd_hist_rising([100.0] * 40 + [100.0 + i for i in range(1, 6)])
+    assert not sr.macd_hist_rising([100.0] * 40 + [100.0 - i for i in range(1, 6)])
+    row = sr.evaluate("XTRY", _klines(RISING), 8.0)
+    assert isinstance(row["macd_hist_rising"], bool) and row["r4h"] > 0 and "is_second_wave" in row
+
+    def t(sym):
+        return {"symbol": sym, "priceChangePercent": "50", "quoteVolume": "9e9"}
+
+    assert sr.pick_universe([t(x) for x in ("MAVTRY", "MAVUSDT", "SOPHTRY", "SOPHUSDT", "FOGOTRY", "FOGOUSDT")]) == []
 
 
 def test_plain_yukselir_is_not_a_signal():
@@ -301,14 +327,16 @@ def test_badge_in_key_and_source(opener):
     row = {**ROW, "badge": "TEMIZ", "badge_label": "TEMİZ A++"}
     asyncio.run(sr.dispatch([row]))
     notif = opener.call_args.args[0]
-    assert notif["notification_key"] == f"sr:ATRY:V3.1.TEMIZ:{T0}"
+    assert notif["notification_key"] == f"sr:ATRY:V3.2.TEMIZ:{T0}"
     assert "TEMİZ A++" in notif["title"] and notif["scan_evidence"]["badge"] == "TEMIZ"
     assert auto_paper._entry_source_of(notif["notification_key"]) == ("snapshot_rise", "TEMIZ")
     assert sr.badge_of_key("sr:ATRY:1700000000000") is None  # eski anahtar
     assert sr.badge_of_key("sr:ATRY:TEMIZ:1700000000000") is None  # V3 öncesi rozet anahtarı
-    assert sr.badge_of_key("sr:ATRY:V3.1.ELIT:1700000000000") == "ELIT"
+    assert sr.badge_of_key("sr:ATRY:V3.2.ELIT:1700000000000") == "ELIT"
     assert sr.badge_of_key("sr:ATRY:V3.TEMIZ:1700000000000") is None  # V3.0 (hareketlilik şartı öncesi)
-    assert sr.badge_of_key("sr:ATRY:V3.1.ROKET:1700000000000") is None  # sade ROKET artık yok
+    assert sr.badge_of_key("sr:ATRY:V3.1.TEMIZ:1700000000000") is None  # 2. DALGA öncesi
+    assert sr.badge_of_key("sr:ATRY:V3.2.DALGA2:1700000000000") == "DALGA2"
+    assert sr.badge_of_key("sr:ATRY:V3.2.ROKET:1700000000000") is None  # sade ROKET artık yok
 
 
 def test_universe_matches_scanner():
@@ -476,7 +504,7 @@ def test_report_filters_source_and_summarises(monkeypatch):
 
         def fetchall(self):
             base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0,
-                    "notification_key": "sr:ATRY:V3.1.TEMIZ:1700000000000"}
+                    "notification_key": "sr:ATRY:V3.2.TEMIZ:1700000000000"}
             return [
                 # eski kural (rozetsiz anahtar) rapora ve toplamlara girmez
                 {**base, "id": 9, "status": "closed", "pnl": -50.0, "pnl_pct": -5.0, "exit_reason": "time_stop",

@@ -72,6 +72,7 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 const BADGE_CLS: Record<string, string> = {
+  DALGA2: "border-sky-400/60 bg-sky-500/15 text-sky-300",
   ERKEN_ROKET: "border-yellow-400/60 bg-yellow-500/15 text-yellow-300",
   TEMIZ: "border-emerald-400/60 bg-emerald-500/15 text-emerald-300",
   A_PLUS_ROKET: "border-fuchsia-400/60 bg-fuchsia-500/15 text-fuchsia-300",
@@ -144,7 +145,7 @@ export default function SnapshotRiseMonitorTab() {
               )}
             </h2>
             <p className="text-xs text-bunker-muted mt-1">
-              24s değişime göre ilk 16 TRY çifti dakikada bir puanlanır. TEMİZ A++, ELİT SKOR, ERKEN ROKET, A+ ROKET
+              24s değişime göre ilk 16 TRY çifti dakikada bir puanlanır. 2. DALGA, TEMİZ A++, ELİT SKOR, ERKEN ROKET, A+ ROKET
               ya da A+ YÜKSELİR rozetine (hepsi skor 70+ ve 1 sa hedef en az %1,2) yeni geçen semboller kapısız otonom paper işlem açar. Düz YÜKSELİR ve uyarılı
               (ŞİŞMİŞ, TESTERE) satırlar işlem açmaz.
             </p>
