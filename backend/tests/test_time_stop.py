@@ -117,3 +117,12 @@ class SnapshotRiseExemptTest(unittest.IsolatedAsyncioTestCase):
     async def test_diger_kaynak_azami_surede_kapanir(self):
         closed, close = await self._run_late("tt:ATRY:1700000000000")
         self.assertTrue(closed)
+
+
+class BadgeRestFallbackTest(unittest.TestCase):
+    def test_badge_trades_refresh_stale_price_more_often(self):
+        badge = {"notification_key": "sr:ACTTRY:V3.3.TEMIZ:1"}
+        other = {"notification_key": "tt:ACTTRY:1"}
+        self.assertEqual(auto_paper._rest_fallback_interval(other), auto_paper.REST_FALLBACK_INTERVAL_SEC)
+        self.assertLessEqual(auto_paper._rest_fallback_interval(badge), 15.0)
+        self.assertLess(auto_paper._rest_fallback_interval(badge), auto_paper._rest_fallback_interval(other))

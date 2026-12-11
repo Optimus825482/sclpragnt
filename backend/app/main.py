@@ -7234,7 +7234,7 @@ async def _compute_binance_trades_day(
                 )
             except (asyncio.TimeoutError, TimeoutError):
                 slow_symbols.append(sym_concat)
-                logger.warning(
+                logger.debug(
                     "Binance TR gün işlemleri %s: zaman aşımı (%.1fs)", sym_concat, BINANCE_TRADES_SYMBOL_TIMEOUT
                 )
                 return []
@@ -7281,6 +7281,16 @@ async def _compute_binance_trades_day(
     tasks: list = [fetch_symbol(c) for c in valid_syms]
     # Kur (USDTTRY/BNBTRY) sorgusu gün işlemleriyle AYNI gather içinde.
     *results, (usdt_try, bnb_try) = await asyncio.gather(*tasks, fetch_try_rates())
+    if slow_symbols:
+        # Sembol başına ayrı uyarı log'u dolduruyordu; istek başına tek özet satır.
+        logger.warning(
+            "Binance TR gün işlemleri: %d/%d sembol zaman aşımına uğradı (%.1fs): %s%s",
+            len(slow_symbols),
+            len(valid_syms),
+            BINANCE_TRADES_SYMBOL_TIMEOUT,
+            ", ".join(slow_symbols[:5]),
+            " …" if len(slow_symbols) > 5 else "",
+        )
     rows: list[dict] = []
     for part in results:
         rows.extend(part)

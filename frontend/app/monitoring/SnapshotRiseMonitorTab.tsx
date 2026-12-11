@@ -146,7 +146,7 @@ export default function SnapshotRiseMonitorTab() {
               )}
             </h2>
             <p className="text-xs text-bunker-muted mt-1">
-              24s değişime göre ilk 16 TRY çifti dakikada bir puanlanır. PARABOLİK, 2. DALGA, TEMİZ A++, ELİT SKOR, ERKEN ROKET, A+ ROKET
+              24s değişime göre ilk 16 TRY çifti 2 dakikada bir puanlanır. PARABOLİK, 2. DALGA, TEMİZ A++, ELİT SKOR, ERKEN ROKET, A+ ROKET
               ya da A+ YÜKSELİR rozetine (PARABOLİK dışında hepsi skor 70+) yeni geçen semboller kapısız otonom paper işlem açar. Düz YÜKSELİR ve uyarılı
               (ŞİŞMİŞ, TESTERE) satırlar işlem açmaz.
             </p>
@@ -214,7 +214,7 @@ export default function SnapshotRiseMonitorTab() {
                   <th className="py-2 pr-3">SKOR</th>
                   <th className="py-2 pr-3">ROZET</th>
                   <th className="py-2 pr-3">FİYAT</th>
-                  <th className="py-2 pr-3" title="Önceki taramaya göre değişim (yaklaşık 1 dakika)">1DK</th>
+                  <th className="py-2 pr-3" title="Önceki taramaya göre değişim (yaklaşık 2 dakika)">2DK</th>
                   <th className="py-2 pr-3">5DK</th>
                   <th className="py-2 pr-3">15DK</th>
                   <th className="py-2 pr-3">1SA</th>

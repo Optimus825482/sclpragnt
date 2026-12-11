@@ -152,7 +152,17 @@ _STALE_FORCE_CLOSE_FACTOR = float(getattr(config, "AUTO_PAPER_STALE_FORCE_CLOSE_
 # davranış, eşik veya bayraK değişikliği yok; DENEY_KAYDI gerektirmez).
 #: REST fiyat yedeği sembol başına en sık bu aralıkla denenir (sn).
 REST_FALLBACK_INTERVAL_SEC = float(os.getenv("AUTO_PAPER_REST_FALLBACK_SEC", "60"))
+#: Rozet taraması (`sr:`) pozisyonlarında REST yedeği daha sık denenir: bu işlemlerin tek çıkışı
+#: fiyat tabanlı (SL/trailing/TP), bayat fiyatla 60 sn beklemek stop'u geciktirir.
+BADGE_REST_FALLBACK_INTERVAL_SEC = float(os.getenv("AUTO_PAPER_BADGE_REST_FALLBACK_SEC", "15"))
 _REST_FALLBACK_LAST: dict[str, float] = {}
+
+
+def _rest_fallback_interval(trade: dict) -> float:
+    """REST fiyat yedeğinin sembol başına en sık deneme aralığı (sn)."""
+    if str((trade or {}).get("notification_key") or "").startswith("sr:"):
+        return min(BADGE_REST_FALLBACK_INTERVAL_SEC, REST_FALLBACK_INTERVAL_SEC)
+    return REST_FALLBACK_INTERVAL_SEC
 _STALE_TICKER_LOG_INTERVAL_SEC = 300.0
 _STALE_TICKER_LOG_AT: dict[str, float] = {}
 
@@ -3207,7 +3217,7 @@ async def _fresh_trade_price(trade: dict, symbol: str, now: float):
         # 60 sn geri çekilme: bu tur bayat fiyatla devam edilir (yönetim yine
         # çalışır), bir sonraki pencerede yeniden denenir.
         _rest_try_at = _REST_FALLBACK_LAST.get(symbol, 0.0)
-        if now - _rest_try_at < REST_FALLBACK_INTERVAL_SEC:
+        if now - _rest_try_at < _rest_fallback_interval(trade):
             return current_price, price_is_fresh, last_known_price
         _REST_FALLBACK_LAST[symbol] = now
         try:

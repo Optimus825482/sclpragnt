@@ -85,7 +85,14 @@ import urllib.request
 logger = logging.getLogger("scalper.snapshot_rise")
 
 SOURCE = "snapshot_rise"
-SCAN_INTERVAL_SEC = 60.0
+SCAN_INTERVAL_SEC = 120.0
+#: Döngü turu: tarama 2 dakikada bir, 30 dk sonuç takibi her turda (dakikada bir) değerlendirilir.
+TICK_SEC = 60.0
+
+
+def scan_due(last_scan: float, now: float) -> bool:
+    """Son taramadan beri tarama aralığı doldu mu (birkaç saniyelik döngü titremesi payıyla)."""
+    return now - float(last_scan or 0.0) >= SCAN_INTERVAL_SEC - 5.0
 KLINE_LIMIT = 200
 MIN_BARS = 65
 CONCURRENCY = 4
@@ -670,7 +677,7 @@ R1_MAX_AGE_SEC = 600.0
 def stamp_r1(rows: list[dict], now: float | None = None) -> None:
     """Her satıra `r1` (bir önceki taramadaki fiyata göre değişim, %) ve `r1_age_sec` yazar.
 
-    Taramalar ~60 sn arayla koşar; tarama uzarsa da değer boş kalmasın diye önceki fiyat
+    Taramalar ~120 sn arayla koşar; tarama uzarsa da değer boş kalmasın diye önceki fiyat
     10 dakikaya kadar kabul edilir, yaşı ayrıca verilir. Skoru ve rozeti etkilemez."""
     now = time.time() if now is None else now
     for row in rows:
@@ -1031,7 +1038,7 @@ def dump_state(now: float | None = None) -> str:
 
 
 async def run_background_loop() -> None:
-    """Dakikada bir tarama + kapısız paper denemesi."""
+    """2 dakikada bir tarama + kapısız paper denemesi; sonuç takibi dakikada bir."""
     from app import database
 
     await asyncio.sleep(45)
@@ -1043,14 +1050,17 @@ async def run_background_loop() -> None:
         started = time.time()
         try:
             if enabled():
-                rows = await scan_once()
-                STATS["scans"] += 1
-                STATS["last_scan"] = started
-                await dispatch(rows)
+                scanned = scan_due(float(STATS.get("last_scan") or 0.0), started)
+                if scanned:
+                    rows = await scan_once()
+                    STATS["scans"] += 1
+                    STATS["last_scan"] = started
+                    await dispatch(rows)
                 try:
                     from app import snapshot_rise_watch
 
-                    await snapshot_rise_watch.evaluate_open({r["symbol"]: r["price"] for r in _LAST_ROWS})
+                    await snapshot_rise_watch.evaluate_open(
+                        {r["symbol"]: r["price"] for r in _LAST_ROWS} if scanned else None)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("snapshot_rise izleme değerlendirilemedi: %s", exc)
                 try:
@@ -1065,7 +1075,7 @@ async def run_background_loop() -> None:
                     pass
         except Exception as exc:  # noqa: BLE001
             logger.warning("snapshot_rise_loop hata: %s", exc)
-        await asyncio.sleep(max(5.0, SCAN_INTERVAL_SEC - (time.time() - started)))
+        await asyncio.sleep(max(5.0, TICK_SEC - (time.time() - started)))
 
 
 def snapshot() -> dict:
