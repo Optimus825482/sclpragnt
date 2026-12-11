@@ -85,8 +85,8 @@ import urllib.request
 logger = logging.getLogger("scalper.snapshot_rise")
 
 SOURCE = "snapshot_rise"
-SCAN_INTERVAL_SEC = 120.0
-#: Döngü turu: tarama 2 dakikada bir, 30 dk sonuç takibi her turda (dakikada bir) değerlendirilir.
+SCAN_INTERVAL_SEC = 60.0
+#: Döngü turu: tarama ve sonuç takibi dakikada bir.
 TICK_SEC = 60.0
 
 
@@ -677,7 +677,7 @@ R1_MAX_AGE_SEC = 600.0
 def stamp_r1(rows: list[dict], now: float | None = None) -> None:
     """Her satıra `r1` (bir önceki taramadaki fiyata göre değişim, %) ve `r1_age_sec` yazar.
 
-    Taramalar ~120 sn arayla koşar; tarama uzarsa da değer boş kalmasın diye önceki fiyat
+    Taramalar ~60 sn arayla koşar; tarama uzarsa da değer boş kalmasın diye önceki fiyat
     10 dakikaya kadar kabul edilir, yaşı ayrıca verilir. Skoru ve rozeti etkilemez."""
     now = time.time() if now is None else now
     for row in rows:
@@ -1038,7 +1038,7 @@ def dump_state(now: float | None = None) -> str:
 
 
 async def run_background_loop() -> None:
-    """2 dakikada bir tarama + kapısız paper denemesi; sonuç takibi dakikada bir."""
+    """Dakikada bir tarama + kapısız paper denemesi."""
     from app import database
 
     await asyncio.sleep(45)

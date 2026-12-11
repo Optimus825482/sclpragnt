@@ -647,9 +647,9 @@ def test_state_survives_restart(monkeypatch):
     assert sr.restore_state(None) is False and sr.restore_state("bozuk") is False
 
 
-def test_scan_runs_every_two_minutes():
-    assert sr.SCAN_INTERVAL_SEC == 120.0
+def test_scan_runs_every_minute():
+    assert sr.SCAN_INTERVAL_SEC == 60.0
     now = 1_000_000.0
     assert sr.scan_due(0.0, now)
-    assert not sr.scan_due(now - 60.0, now)
-    assert sr.scan_due(now - 118.0, now)  # döngü titremesi taramayı bir tur geciktirmesin
+    assert not sr.scan_due(now - 30.0, now)
+    assert sr.scan_due(now - 58.0, now)  # döngü titremesi taramayı bir tur geciktirmesin
