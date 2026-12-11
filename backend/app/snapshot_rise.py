@@ -905,7 +905,7 @@ def monitor_snapshot() -> dict:
 
 
 async def report(day: str | None = None, include_archived: bool = False) -> dict:
-    """Raporlar sekmesi: bu kaynağın açtığı otonom paper işlemleri (`notification_key` öneki `sr:`)."""
+    """Raporlar sekmesi: rozetle açılan otonom paper işlemleri (`notification_key` = `sr:<SEMBOL>:<ROZET>:<ms>`)."""
     from app import database
 
     since, until = database._resolve_time_bounds(day=day, default_to_today=False)
@@ -926,7 +926,9 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
         sql = f"SELECT * FROM auto_paper_trades WHERE {' AND '.join(clauses)} ORDER BY entry_time DESC LIMIT 500"
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
 
-    rows = await database._run_db(op)
+    # 2026-12-11 (Erkan): eski "YÜKSELİR geçişi" kuralıyla açılan (rozetsiz `sr:<SEMBOL>:<ms>`)
+    # işlemler rapora ve toplamlara girmez.
+    rows = [r for r in await database._run_db(op) if badge_of_key(r.get("notification_key"))]
     closed = [r for r in rows if r.get("status") == "closed"]
     open_rows = [r for r in rows if r.get("status") == "open"]
     pnls = [float(r.get("pnl") or 0.0) for r in closed]
@@ -943,8 +945,8 @@ async def report(day: str | None = None, include_archived: bool = False) -> dict
     for r in rows:
         key = badge_of_key(r.get("notification_key"))
         r["badge"] = key
-        r["badge_label"] = BADGE_LABELS.get(key) if key else "YÜKSELİR geçişi (eski kural)"
-        b = by_badge.setdefault(key or "ESKI", {"badge": key, "label": r["badge_label"], "total": 0, "closed": 0,
+        r["badge_label"] = BADGE_LABELS.get(key)
+        b = by_badge.setdefault(key, {"badge": key, "label": r["badge_label"], "total": 0, "closed": 0,
                                                 "wins": 0, "pnl": 0.0, "pct_sum": 0.0})
         b["total"] += 1
         if r.get("status") == "closed":

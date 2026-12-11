@@ -421,8 +421,12 @@ def test_report_filters_source_and_summarises(monkeypatch):
             return self
 
         def fetchall(self):
-            base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0}
+            base = {"symbol": "ATRY", "entry_price": 10.0, "entry_time": 1.0, "order_value_try": 1000.0,
+                    "notification_key": "sr:ATRY:TEMIZ:1700000000000"}
             return [
+                # eski kural (rozetsiz anahtar) rapora ve toplamlara girmez
+                {**base, "id": 9, "status": "closed", "pnl": -50.0, "pnl_pct": -5.0, "exit_reason": "time_stop",
+                 "notification_key": "sr:ATRY:1700000000000"},
                 {**base, "id": 1, "status": "closed", "pnl": 20.0, "pnl_pct": 2.0, "exit_reason": "take_profit"},
                 {**base, "id": 2, "status": "closed", "pnl": -10.0, "pnl_pct": -1.0, "exit_reason": "stop_loss"},
                 {**base, "id": 3, "status": "open", "pnl": None, "pnl_pct": None, "exit_reason": None},
@@ -440,7 +444,8 @@ def test_report_filters_source_and_summarises(monkeypatch):
     assert (s["total"], s["open"], s["closed"], s["wins"]) == (3, 1, 2, 1)
     assert s["win_rate"] == 50.0 and s["net_pnl_try"] == 10.0 and s["profit_factor"] == 2.0
     assert {b["reason"] for b in rep["by_exit_reason"]} == {"take_profit", "stop_loss"}
-    assert len(rep["trades"]) == 3
+    assert len(rep["trades"]) == 3 and all(t["badge"] == "TEMIZ" for t in rep["trades"])
+    assert [(b["badge"], b["total"]) for b in rep["by_badge"]] == [("TEMIZ", 3)]
 
 
 def sr_database():
