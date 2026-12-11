@@ -140,32 +140,30 @@ def test_trap_and_basis_rules():
     assert _badge(is_trap=True, score=69) is None
 
 
-# signals.db'den gerçek Skor V2 satırları (11.12.2026 03:23 taraması) → masaüstü skoru.
+# signals.db'den gerçek satırlar (11.12.2026 06:00–07:08, masaüstü skoru; V2.5 terimleri bu satırlarda net 0).
+def _v2row(vals, score):
+    keys = ("ema_ribbon_bull dist_ema supertrend_bull ichi_cloud_pos mtf_aligned_bull mtf_15m_supertrend_bull "
+            "vpvr_pos donchian_breakout_up dist_high20 vol_ratio cvd_20_pct g_buy f_ratio rsi14 h60_prob basis_pct "
+            "funding_rate_pct is_trap ch24 chop14 atr14_pct spread_pct ob_imbalance_20 upper_wick_pct hma16_rising "
+            "adr_used_pct btc_ratio_1h_pct linreg_r2_20 linreg_slope_20_pct kc_squeeze").split()
+    assert len(keys) == len(vals)
+    return dict(zip(keys, vals)), score
+
+
+F, T = False, True
 V2_ROWS = [
-    ({"ema_ribbon_bull": False, "dist_ema": -5.95, "supertrend_bull": False, "ichi_cloud_pos": "BELOW",
-      "mtf_aligned_bull": True, "mtf_15m_supertrend_bull": True, "vpvr_pos": "IN_VA",
-      "donchian_breakout_up": False, "dist_high20": -10.14, "vol_ratio": 3.72, "cvd_20_pct": -4.14,
-      "g_buy": 55.8, "f_ratio": 1.06, "rsi14": 29.52, "h60_prob": 34.2125, "basis_pct": 0.1323,
-      "funding_rate_pct": 0.005, "is_trap": False, "ch24": 49.4, "chop14": 38.44, "atr14_pct": 2.37,
-      "spread_pct": 0.265, "ob_imbalance_20": 30.91, "upper_wick_pct": 1.63, "hma16_rising": False}, 29),  # SHELLTRY
-    ({"ema_ribbon_bull": False, "dist_ema": -0.16, "supertrend_bull": False, "ichi_cloud_pos": "BELOW",
-      "mtf_aligned_bull": False, "mtf_15m_supertrend_bull": False, "vpvr_pos": "BELOW_VA",
-      "donchian_breakout_up": False, "dist_high20": -0.46, "vol_ratio": 1.5, "cvd_20_pct": -3.79,
-      "g_buy": 52.4, "f_ratio": 0.72, "rsi14": 42.04, "h60_prob": 48.40625, "basis_pct": -0.0352,
-      "funding_rate_pct": 0.0042, "is_trap": False, "ch24": -3.3, "chop14": 57.99, "atr14_pct": 0.26,
-      "spread_pct": 0.0189, "ob_imbalance_20": 43.23, "upper_wick_pct": 28.52, "hma16_rising": True}, 46),  # ETHTRY
-    ({"ema_ribbon_bull": False, "dist_ema": -0.04, "supertrend_bull": False, "ichi_cloud_pos": "INSIDE",
-      "mtf_aligned_bull": True, "mtf_15m_supertrend_bull": True, "vpvr_pos": "IN_VA",
-      "donchian_breakout_up": False, "dist_high20": -0.42, "vol_ratio": 0.45, "cvd_20_pct": 5.48,
-      "g_buy": 59.0, "f_ratio": 0.5, "rsi14": 49.94, "h60_prob": 49.68125, "basis_pct": -0.163,
-      "funding_rate_pct": 0.005, "is_trap": False, "ch24": 1.4, "chop14": 44.07, "atr14_pct": 0.15,
-      "spread_pct": 0.2841, "ob_imbalance_20": 13.15, "upper_wick_pct": 0.0, "hma16_rising": False}, 57),  # OPGTRY
-    ({"ema_ribbon_bull": True, "dist_ema": 1.55, "supertrend_bull": True, "ichi_cloud_pos": "ABOVE",
-      "mtf_aligned_bull": False, "mtf_15m_supertrend_bull": False, "vpvr_pos": "IN_VA",
-      "donchian_breakout_up": False, "dist_high20": 0.0, "vol_ratio": 0.0, "cvd_20_pct": 27.04,
-      "g_buy": 89.3, "f_ratio": 0.65, "rsi14": 61.11, "h60_prob": 59.3875, "basis_pct": 0.181,
-      "funding_rate_pct": 0.0237, "is_trap": False, "ch24": -15.7, "chop14": 41.63, "atr14_pct": 0.68,
-      "spread_pct": 0.5263, "ob_imbalance_20": 4.37, "upper_wick_pct": 0.0, "hma16_rising": True}, 85),  # MOVRTRY
+    _v2row((F, -1.3, F, "BELOW", F, F, "BELOW_VA", F, -2.83, 4.68, 28.38, 56.4, 0.97, 34.16, 38.8875, -0.5532,
+            -0.4387, F, 21.8, 38.6, 0.72, 0.3336, 5.17, 16.67, F, 177.77, -2.05, 0.2678, -0.0709, F), 15),  # UMATRY
+    _v2row((F, -0.67, F, "BELOW", F, T, "BELOW_VA", F, -2.1, 0.0, -17.47, 36.8, None, 29.21, 33.53125, 0.1157,
+            0.0, F, 2.0, 22.76, 0.24, 0.2857, 3.85, 0.0, T, 11.32, -1.2, 0.8212, -0.1284, F), 30),  # RADTRY
+    _v2row((F, -0.66, F, "BELOW", F, T, "IN_VA", F, -1.44, 0.0, -65.39, 59.9, 1.84, 39.23, 44.19375, -0.0183,
+            -0.0014, F, 1.4, 34.95, 0.31, 0.1087, 25.16, 0.0, F, 18.36, 0.22, 0.3846, -0.045, F), 45),  # LTCTRY
+    _v2row((F, 0.19, T, "INSIDE", F, F, "BELOW_VA", F, -0.72, 0.56, -19.35, 14.5, 1.0, 53.71, 54.65, -0.0248,
+            0.005, F, 3.7, 37.95, 0.35, 0.1456, 19.59, 0.0, F, 19.67, 1.29, 0.5687, 0.0562, F), 60),  # BBTRY
+    _v2row((F, 0.15, F, "ABOVE", T, T, "IN_VA", F, -0.59, 0.0, 6.07, 51.9, 1.17, 52.26, 44.94375, -0.0825,
+            0.0007, F, 2.0, 39.26, 0.33, 0.1077, 37.65, 0.0, T, 25.34, 0.64, 0.2307, -0.0313, F), 75),  # LTCTRY
+    _v2row((F, 0.06, T, "ABOVE", F, F, "IN_VA", F, -0.22, 1.22, 19.26, 78.1, 1.6, 52.02, 49.18125, -0.0744,
+            0.005, F, 2.9, 30.12, 0.11, 0.1004, 6.42, 0.0, T, 15.7, 1.16, 0.4388, -0.0242, F), 94),  # ACTTRY
 ]
 
 
@@ -175,15 +173,45 @@ def test_score_v2_matches_desktop_rows(feats, score):
 
 
 def test_score_v2_missing_inputs_and_bounds():
-    base = V2_ROWS[3][0]
-    bare = {**base, "g_buy": None, "f_ratio": None, "basis_pct": None, "funding_rate_pct": None,
-            "spread_pct": None, "ob_imbalance_20": None}
-    assert sr.score_v2(bare) == 85 - 5 - 9 + 6  # alıcı payı +5, baz +9 düşer; spread cezası −6 kalkar
-    assert sr.score_v2({**base, "ch24": 15.0, "atr14_pct": 1.2}) == 85 - 15 - 3  # şişmiş (sakin trend +3 de düşer)
-    assert sr.score_v2({**base, "chop14": 62.0}) == 85 - 12 - 3
-    assert sr.score_v2({**base, "upper_wick_pct": 45.0, "hma16_rising": False}) == 80
+    base = V2_ROWS[4][0]  # 75
+    sc = lambda **over: sr.score_v2({**base, **over})  # noqa: E731
+    # alıcı payı +2, baz +7, fonlama +3, defter dengesizliği +2 düşer
+    assert sc(g_buy=None, f_ratio=None, basis_pct=None, funding_rate_pct=None, spread_pct=None,
+              ob_imbalance_20=None) == 75 - 14
+    assert sc(ch24=15.0, atr14_pct=1.2) == 75 - 15 - 3  # şişmiş (sakin trend +3 de düşer)
+    assert sc(chop14=62.0) == 75 - 12 - 3
+    assert sc(upper_wick_pct=45.0, hma16_rising=False) == 70
     assert [sr.direction(x) for x in (70, 69, 58, 57, 45, 44, 32, 31)] == [
         "YÜKSELİR", "YÜKSELİR*", "YÜKSELİR*", "YATAY", "YATAY", "DÜŞER*", "DÜŞER*", "DÜŞER"]
+
+
+def test_score_adr_and_v25_layer():
+    base = V2_ROWS[4][0]  # 75; ADR kullanımı %25 (+4), V2.5 terimleri 0
+    sc = lambda **over: sr.score_v2({**base, **over})  # noqa: E731
+    assert (sc(adr_used_pct=None), sc(adr_used_pct=60.0), sc(adr_used_pct=150.0), sc(adr_used_pct=200.0)) == (
+        71, 71, 65, 62)
+    assert sc(ch24=-1.0, adr_used_pct=0.0) == 71  # düşen günde düşük kullanım primi yok
+    assert (sc(btc_ratio_1h_pct=2.0), sc(btc_ratio_1h_pct=-2.0)) == (79, 73)
+    assert (sc(linreg_r2_20=0.6, linreg_slope_20_pct=0.1), sc(linreg_r2_20=0.6), sc(linreg_r2_20=0.19)) == (
+        79, 75, 72)
+    assert sc(kc_squeeze=True) == 69
+    assert sc(vol_ratio=1.5) == 75 + 3 + 2 + 2  # <0,25 cezası kalkar, ≥1,2 ve ≥1,5 primleri
+    assert sc(vpvr_pos="ABOVE_VA") == 75 + 10 + 4  # VPVR üstü + baz > −0,10 + chop < 45 sinerjisi
+    assert sc(vpvr_pos="ABOVE_VA", chop14=45.0) == 75 + 10 - 3
+
+
+def test_linreg_squeeze_adr_helpers():
+    slope, r2 = sr.linreg(RISING, 20)
+    assert r2 == pytest.approx(1.0) and slope == pytest.approx(0.1 / (sum(RISING[-20:]) / 20) * 100)
+    assert sr.linreg(RISING[:10], 20) == (0.0, 0.0)
+    flat = [100.0, 100.1] * 10
+    assert sr.kc_squeeze(flat, 100.05, 1.0) and not sr.kc_squeeze(flat, 100.05, 0.01)
+    day = lambda h, lo: [0, 0, h, lo, 0]  # noqa: E731
+    assert sr.adr14_from_daily([day(110, 100)] * 14 + [day(500, 100)]) == pytest.approx(10.0)  # son (açık) gün hariç
+    assert sr.adr14_from_daily([day(110, 100)] * 6) is None
+    row = sr.evaluate("XTRY", _klines(RISING), 8.0, btc_r1h=0.5, adr14_pct=10.0)
+    assert row["adr_used_pct"] == 80.0 and row["btc_ratio_1h_pct"] == pytest.approx(row["r1h"] - 0.5)
+    assert row["linreg_r2_20"] == pytest.approx(1.0) and row["score"] == sr.score_v2(row)
 
 
 def test_a_plus_needs_v2_rise():

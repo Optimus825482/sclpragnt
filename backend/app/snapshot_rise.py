@@ -18,8 +18,9 @@ skor aynen:
   vol    : son mum hacmi / önceki mum hacmi ≥ 1 → +1
   skor_v1: toplam (eski skor; yalnız gösterim)
 
-Skor V2 (`score`, 0–100, taban 48; `score_v2`): trend/yapı, hacim profili, alıcı
-akışı + 1 sa olasılık, vadeli baz/fonlama, tuzak ve emir defteri cezaları.
+Skor V2.5 (`score`, 0–100, taban 48; `score_v2`): trend/yapı, hacim profili, alıcı
+akışı + 1 sa olasılık, vadeli baz/fonlama, tuzak, ADR kullanımı ve emir defteri
+cezaları + devamlılık katmanı (BTC'ye göre 1 sa güç, LinReg R², sıkışma, hacim).
 ≥ 70 YÜKSELİR, ≥ 82 altın, 58–69 YÜKSELİR*. A+ tanımı V2 ≥ 70 ister; giriş yine
 yalnız rozetle.
   vol_regime : ATR14% son 100 mumun ATR% dağılımında ≥ p66 HIGH, ≤ p33 LOW
@@ -364,6 +365,46 @@ def spread_and_imbalance(book: dict | None) -> tuple[float | None, float | None]
     return spread, ((sum_b - sum_a) / (sum_b + sum_a) * 100.0 if sum_b + sum_a > 0 else None)
 
 
+def linreg(cl: list[float], period: int = 20) -> tuple[float, float]:
+    """scanner.rs::compute_linreg → (eğim %/mum, R²)."""
+    if len(cl) < period or period < 3:
+        return 0.0, 0.0
+    y = cl[-period:]
+    mx, my = (period - 1) / 2.0, sum(y) / period
+    sxy = sum((i - mx) * (v - my) for i, v in enumerate(y))
+    sxx = sum((i - mx) ** 2 for i in range(period))
+    syy = sum((v - my) ** 2 for v in y)
+    slope = sxy / sxx if sxx > 0 else 0.0
+    return (slope / my * 100.0 if my > 0 else 0.0), (sxy * sxy / (sxx * syy) if sxx > 0 and syy > 0 else 0.0)
+
+
+def kc_squeeze(cl: list[float], e20: float, atr14: float) -> bool:
+    """TTM sıkışması: Bollinger(20, 2) bandı Keltner(EMA20 ± 1,5×ATR14) içinde mi."""
+    win = cl[-20:]
+    mid = sum(win) / 20.0
+    sd = math.sqrt(sum((x - mid) ** 2 for x in win) / 20.0)
+    return mid + 2.0 * sd < e20 + 1.5 * atr14 and mid - 2.0 * sd > e20 - 1.5 * atr14
+
+
+def adr14_from_daily(daily: list | None) -> float | None:
+    """Tamamlanmış son 14 günlük mumun ortalama (yüksek−düşük)/düşük %'si; yetersiz veri → None."""
+    rows = list(daily or [])
+    if len(rows) >= 15:
+        rows = rows[:-1]
+    rng = []
+    for k in rows:
+        try:
+            h, lo = float(k[2]), float(k[3])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if h > 0 and lo > 0 and h >= lo:
+            rng.append((h - lo) / lo * 100.0)
+    if len(rng) < 7:
+        return None
+    adr = sum(rng) / len(rng)
+    return adr if adr > 0.1 else None
+
+
 def direction(score: int) -> str:
     return ("YÜKSELİR" if score >= 70 else "YÜKSELİR*" if score >= 58 else "YATAY" if score >= 45
             else "DÜŞER*" if score >= 32 else "DÜŞER")
@@ -423,6 +464,22 @@ def score_v2(f: dict) -> int:
         sc += -3 if obi <= -15.0 else 2 if obi >= 15.0 else 0
     if f.get("upper_wick_pct", 0.0) >= 45.0 and not f.get("hma16_rising"):
         sc -= 5
+    used = f.get("adr_used_pct")  # 24s değişim / ADR(14)
+    if used is not None:
+        sc += 4 if (used < 60.0 and ch24 > 0.0) else -9 if used >= 200.0 else -6 if used >= 150.0 else 0
+    # 6) Skor V2.5: trend devamlılığı ve sıkışma filtresi
+    rs1h = f.get("btc_ratio_1h_pct")
+    if rs1h is not None:
+        sc += 4 if rs1h >= 2.0 else -2 if rs1h <= -2.0 else 0
+    r2 = f.get("linreg_r2_20")
+    if r2 is not None:
+        sc += 4 if (r2 >= 0.60 and f.get("linreg_slope_20_pct", 0.0) > 0.0) else -3 if r2 < 0.20 else 0
+    if f.get("kc_squeeze"):
+        sc -= 6
+    if f["vol_ratio"] >= 1.5:
+        sc += 2
+    if f["vpvr_pos"] == "ABOVE_VA" and basis is not None and basis > -0.10 and chop < 45.0:
+        sc += 4
     return max(0, min(100, sc))
 
 
@@ -479,7 +536,8 @@ def classify(f: dict) -> dict:
 def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = None,
              fut_klines: list | None = None, now_ms: float | None = None,
              basis_pct: float | None = None, btc_r4h: float = 0.0,
-             funding_rate_pct: float | None = None, book: dict | None = None) -> dict | None:
+             funding_rate_pct: float | None = None, book: dict | None = None,
+             btc_r1h: float = 0.0, adr14_pct: float | None = None) -> dict | None:
     """Tek sembol: 5 dk TRY mumları (son mum açık) + USDT spot + vadeli mumlar. Yetersiz veri → None.
 
     `basis_pct`: vadeli mark fiyatının USDT spot fiyatına farkı (%); `btc_r4h`: BTCUSDT 4 sa getirisi (%);
@@ -533,7 +591,12 @@ def evaluate(symbol: str, klines: list, ch24: float, usd_klines: list | None = N
     c_rng = max(hi[-1] - lo[-1], 1e-12)
     st15, mtf_aligned = mtf_context(hi, lo, cl)
     spread_pct, ob_imb = spread_and_imbalance(book)
+    lr_slope, lr_r2 = linreg(cl, 20)
     feats = {
+        "btc_ratio_1h_pct": r1h - float(btc_r1h or 0.0), "linreg_slope_20_pct": lr_slope, "linreg_r2_20": lr_r2,
+        "kc_squeeze": kc_squeeze(cl, e20, atr[-1]),
+        "adr14_pct": None if adr14_pct is None else round(adr14_pct, 2),
+        "adr_used_pct": None if adr14_pct is None else round(max(float(ch24), 0.0) / adr14_pct * 100.0, 1),
         "ch24": float(ch24), "atr14_pct": atr14_pct, "dist_ema": dist_ema, "dist_high20": dist_high20,
         "vol_ratio": vol_ratio, "g_buy": g_buy, "f_ratio": f_ratio,
         "mtf_15m_supertrend_bull": st15, "mtf_aligned_bull": mtf_aligned,
@@ -671,6 +734,26 @@ _BOOK_CACHE: dict[str, tuple[float, dict]] = {}
 BOOK_TTL_SEC = 90.0
 
 
+#: sembol → (zaman, ADR14 %): scanner ile aynı 2 sa önbellek.
+_ADR_CACHE: dict[str, tuple[float, float | None]] = {}
+ADR_TTL_SEC = 7200.0
+
+
+async def _adr14(sym: str) -> float | None:
+    from app import binance_public
+
+    hit = _ADR_CACHE.get(sym)
+    if hit and time.time() - hit[0] < ADR_TTL_SEC:
+        return hit[1]
+    try:
+        adr = adr14_from_daily(await binance_public.klines(sym, "1d", 15))
+    except Exception as exc:  # noqa: BLE001 — ADR yoksa terim 0
+        logger.debug("snapshot_rise %s günlük mumlar alınamadı: %s", sym, exc)
+        return None
+    _ADR_CACHE[sym] = (time.time(), adr)
+    return adr
+
+
 async def _book(sym: str) -> dict | None:
     from app import binance_public
 
@@ -728,11 +811,12 @@ async def scan_once() -> list[dict]:
             usd_last[str(t.get("symbol") or "")] = float(t.get("lastPrice") or 0)
         except (TypeError, ValueError):
             continue
-    btc_r4h = 0.0
+    btc_r4h = btc_r1h = 0.0
     try:  # scanner: BTCUSDT 5 dk ×70, 4 sa getiri (48 mum)
         bcl = [float(k[4]) for k in await binance_public.klines("BTCUSDT", "5m", 70)]
         if len(bcl) >= 50 and bcl[-1] > 0 and bcl[-49] > 0:
             btc_r4h = (bcl[-1] - bcl[-49]) / bcl[-49] * 100.0
+            btc_r1h = (bcl[-1] - bcl[-13]) / bcl[-13] * 100.0 if bcl[-13] > 0 else 0.0
     except Exception as exc:  # noqa: BLE001 — yoksa fark 4 sa getirinin kendisi (scanner ile aynı)
         logger.debug("snapshot_rise BTC mumları alınamadı: %s", exc)
     sem = asyncio.Semaphore(CONCURRENCY)
@@ -757,7 +841,8 @@ async def scan_once() -> list[dict]:
                 mark, spot = _FUT_SYMS["mark"].get(usd), usd_last.get(usd, 0.0)
                 basis = (mark - spot) / spot * 100.0 if mark and mark > 0 and spot > 0 else None
                 return evaluate(sym, kl, ch, usd_kl, fut_kl, basis_pct=basis, btc_r4h=btc_r4h,
-                                funding_rate_pct=_FUT_SYMS["fund"].get(usd), book=await _book(sym))
+                                funding_rate_pct=_FUT_SYMS["fund"].get(usd), book=await _book(sym),
+                                btc_r1h=btc_r1h, adr14_pct=await _adr14(sym))
             except Exception as exc:  # noqa: BLE001
                 logger.debug("snapshot_rise %s puanlanamadı: %s", sym, exc)
                 return None
