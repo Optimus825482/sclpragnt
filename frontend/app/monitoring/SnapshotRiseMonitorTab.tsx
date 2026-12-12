@@ -150,7 +150,7 @@ export default function SnapshotRiseMonitorTab() {
             </h2>
             <p className="text-xs text-bunker-muted mt-1">
               24s değişime göre ilk 16 TRY çifti dakikada bir puanlanır. PARABOLİK, 2. DALGA, TEMİZ A++, ELİT SKOR, ERKEN ROKET, A+ ROKET
-              ya da A+ YÜKSELİR rozetine yeni geçen semboller, Meta-ML Hakemi %50 ve üstü onay verirse otonom paper işlem açar. Rozet yokken
+              ya da A+ YÜKSELİR rozeti taşıyan sembollerde, Meta-ML Hakemi %50 ve üstü onay verdiği anda otonom paper işlem açılır. Rozet yokken
               temiz ve likit adayda 90g ML %30+ ve Hakem %50+ (ya da tek başına Hakem %60+) ÇİFT ML girişi açar. Düz YÜKSELİR ve uyarılı
               (ŞİŞMİŞ, TESTERE) satırlar işlem açmaz.
             </p>

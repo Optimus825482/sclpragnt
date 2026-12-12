@@ -111,7 +111,9 @@ def enabled() -> bool:
 
 
 def gap_sec() -> float:
-    return max(0.0, _env_float("SNAPSHOT_RISE_GAP_MIN", 10.0) * 60.0)
+    # 2026-12-12 (Erkan: "Hakem onaylarsa açılması lazım, README'ye göre ayarla"): masaüstünde "yeni geçiş"
+    # şartı yok; Hakem onaylı her satır her taramada denenir. Varsayılan 0 = şart kapalı.
+    return max(0.0, _env_float("SNAPSHOT_RISE_GAP_MIN", 0.0) * 60.0)
 
 
 def cooldown_sec() -> float:
@@ -844,14 +846,14 @@ def stamp_r1(rows: list[dict], now: float | None = None) -> None:
 
 def is_high(row: dict | None) -> bool:
     """Giriş durumu: uyarısız bir rozet (ya da ÇİFT ML) taşıyor ve Meta-ML Hakemi onaylıyor mu."""
-    return bool(row and row.get("badge") and row.get("ml_ok", True))
+    return bool(row and row.get("badge") and row.get("ml_ok") is True)
 
 
 def pick_transitions(rows: list[dict], now: float | None = None) -> list[dict]:
-    """Yüksek durumdaki satırlardan YENİ geçişleri seçer ve durumu günceller.
+    """Giriş denenecek satırlar: Hakem onaylı rozet/ÇİFT ML satırlarının hepsi (masaüstü main.rs gibi).
 
-    İlk tarama yalnız durumu tohumlar (yeniden başlatmada o an yüksek olan her
-    sembol birden açılmasın)."""
+    `SNAPSHOT_RISE_GAP_MIN` > 0 verilirse eski kural: yalnız o kadar dakika sinyalsiz kalıp dönen ("yeni
+    geçiş") satırlar ve ilk tarama yalnız tohumlar."""
     global _WARMED
     now = time.time() if now is None else now
     out = []
@@ -860,7 +862,7 @@ def pick_transitions(rows: list[dict], now: float | None = None) -> list[dict]:
             continue
         last = _LAST_HIGH_AT.get(row["symbol"])
         _LAST_HIGH_AT[row["symbol"]] = now
-        if _WARMED and (last is None or now - last > gap_sec()):
+        if gap_sec() <= 0 or (_WARMED and (last is None or now - last > gap_sec())):
             out.append(row)
     _WARMED = True
     return sorted(out, key=lambda r: r["score"], reverse=True)
@@ -1150,6 +1152,8 @@ async def dispatch(rows: list[dict]) -> set[str]:
     now = time.time()
     for row in rows or []:
         sym = row["symbol"]
+        if row.get("ml_ok") is not True:  # Meta-ML Hakemi onayı olmadan asla
+            continue
         last = _LAST_OPEN_AT.get(sym)
         if last is not None and now - last < cooldown_sec():
             _bump("cooldown")
@@ -1166,6 +1170,8 @@ async def dispatch(rows: list[dict]) -> set[str]:
             result = {"status": "blocked", "reason": "paper_error"}
         status = (result or {}).get("status")
         reason = (result or {}).get("reason") or ("opened" if status == "opened" else "paper_not_opened")
+        if reason in ("already_open", "loss_cooldown"):
+            continue  # her taramada yinelenen yapısal durum: sinyal listesini doldurmasın
         STATS["last"] = {"symbol": sym, "score": row["score"], "status": status, "reason": reason, "at": now}
         _RECENT.appendleft({"symbol": sym, "score": row["score"], "ch24": row["ch24"], "price": row["price"],
                             "vol_regime": row["vol_regime"], "badge": row.get("badge"),

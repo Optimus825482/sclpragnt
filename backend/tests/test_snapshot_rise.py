@@ -190,7 +190,7 @@ def test_plain_yukselir_is_not_a_signal():
     plain = sr.classify({**FEATS, "vpvr_pos": "IN_VA", "h60_prob": 55.0})
     assert plain["badge"] is None and plain["warn"] is None
     assert not sr.is_high({"score": 9, "badge": None})
-    assert sr.is_high({"score": 2, "badge": "TEMIZ"})
+    assert sr.is_high({"score": 2, "badge": "TEMIZ", "ml_ok": True})
 
 
 def test_warnings_block_every_badge():
@@ -383,10 +383,11 @@ def test_universe_matches_scanner():
 ROW = {"symbol": "ATRY", "price": 10.0, "ch24": 8.0, "score": 7, "vol_regime": "HIGH", "atr14_pct": 1.0,
        "g_buy": None, "f_ratio": None, "r15": 0.3, "r1h": 1.0, "r4h": 2.0, "dist_ema": 1.0, "dist_high20": -0.5,
        "vol_ratio": 1.2, "bar_ms": T0, "s_trend": 2, "s_mom": 2, "s_global": 0, "s_fut": 0, "s_trap": 0,
-       "s_high": 2, "s_vol": 1, "badge": "A_PLUS", "badge_label": "A+ YÜKSELİR"}
+       "s_high": 2, "s_vol": 1, "badge": "A_PLUS", "badge_label": "A+ YÜKSELİR", "ml_ok": True, "ml_prob": 55.0}
 
 
-def test_transitions_warmup_gap_and_new_symbol():
+def test_transitions_warmup_gap_and_new_symbol(monkeypatch):
+    monkeypatch.setenv("SNAPSHOT_RISE_GAP_MIN", "10")  # eski "yeni geçiş" kuralı yalnız env ile
     row = dict(ROW)
     low = {**row, "badge": None}
     # İlk tarama yalnız tohumlar.
@@ -461,7 +462,8 @@ def ungated(monkeypatch):
     return opened
 
 
-NOTIF = {"symbol": "ATRY", "source": "snapshot_rise", "score": 10.0, "price": 12.0, "target_pct": 2.0}
+NOTIF = {"symbol": "ATRY", "source": "snapshot_rise", "score": 10.0, "price": 12.0, "target_pct": 2.0,
+         "scan_evidence": {"ml_ok": True, "ml_prob": 55.0}}
 
 
 def test_ungated_path_skips_all_gates(ungated):
@@ -604,6 +606,7 @@ def test_r5_and_r1_display_fields():
 
 
 def test_state_survives_restart(monkeypatch):
+    monkeypatch.setenv("SNAPSHOT_RISE_GAP_MIN", "10")
     row = dict(ROW)
     sr.pick_transitions([row], now=1000.0)  # ATRY rozetli (tohum)
     saved = sr.dump_state(now=1000.0)
@@ -733,7 +736,7 @@ def test_hakem_gate_decides_badge_entry(monkeypatch):
     _ml(monkeypatch, 49.9, 80.0)
     out = _overlay()
     assert out["badge"] == "ERKEN_ROKET" and out["ml_ok"] is False and out["ml_prob"] == 49.9
-    assert not sr.is_high(out) and sr.is_high({"badge": "TEMIZ"})  # eski satır (ml_ok yok) rozetle yüksek sayılır
+    assert not sr.is_high(out) and not sr.is_high({"badge": "TEMIZ"})  # Hakem sonucu yoksa giriş yok
     _ml(monkeypatch, 50.0, 0.0)
     out = _overlay()
     assert out["ml_ok"] is True and sr.is_high(out) and out["ml_90d_prob"] == 0.0
@@ -791,3 +794,29 @@ def test_ml_feature_ports():
     assert 0.0 <= row["ml_prob"] <= 99.0 and 0.0 <= row["ml_90d_prob"] <= 99.0 and "ml_ok" in row
     from app import snapshot_rise_ml as ml
     assert ml.PORTED - {"vpvr_above", "ichi_above"} <= set(row), ml.PORTED - set(row)
+
+
+def test_every_hakem_approved_row_tries_to_open_each_scan():
+    # Masaüstü main.rs: "yeni geçiş" şartı yok; Hakem onaylı her rozet satırı her taramada denenir.
+    row = dict(ROW)
+    assert [r["symbol"] for r in sr.pick_transitions([row], now=1000.0)] == ["ATRY"]  # ilk taramada da
+    assert [r["symbol"] for r in sr.pick_transitions([row], now=1060.0)] == ["ATRY"]
+    assert sr.pick_transitions([{**row, "ml_ok": False}], now=1120.0) == []
+    assert sr.pick_transitions([{k: v for k, v in row.items() if k != "ml_ok"}], now=1180.0) == []
+
+
+def test_dispatch_never_opens_without_hakem_and_stays_quiet_when_open(monkeypatch):
+    opener = AsyncMock(return_value={"status": "blocked", "reason": "already_open", "symbol": "ATRY"})
+    monkeypatch.setattr(auto_paper, "try_open_from_notification", opener)
+    asyncio.run(sr.dispatch([{**ROW, "ml_ok": False}, {k: v for k, v in ROW.items() if k != "ml_ok"}]))
+    assert opener.await_count == 0
+    asyncio.run(sr.dispatch([dict(ROW)]))
+    assert opener.await_count == 1 and list(sr._RECENT) == []  # açık pozisyon her dakika listeye yazılmaz
+
+
+def test_ungated_requires_hakem_approval_in_envelope(ungated, monkeypatch):
+    monkeypatch.setattr(auto_paper, "_blocked", lambda *a, **k: pytest.fail("ENTRY_BLOCKED yazıldı"))
+    for ev in ({}, {"ml_ok": False}, None):
+        res = asyncio.run(auto_paper.try_open_from_notification({**NOTIF, "scan_evidence": ev}))
+        assert (res["status"], res["reason"]) == ("blocked", "hakem_onayi_yok")
+    assert ungated.await_count == 0

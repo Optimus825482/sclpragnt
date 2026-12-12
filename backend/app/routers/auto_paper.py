@@ -929,6 +929,10 @@ async def _open_ungated(notification: dict) -> dict | None:
             return _blocked(symbol or "?", "auto_paper_disabled")
         if not symbol:
             return None
+        _ev = notification.get("scan_evidence")
+        if not (isinstance(_ev, dict) and _ev.get("ml_ok") is True):
+            # 2026-12-12 (Erkan): rozet paper işlemi yalnız Meta-ML Hakemi onayıyla açılır; onay yoksa kapalı.
+            return {"status": "blocked", "reason": "hakem_onayi_yok", "symbol": symbol}
         if symbol in _PENDING_MAKER or await database.get_open_auto_paper_trade(symbol):
             # Sembolde zaten pozisyon var: yapısal durum, ENTRY_BLOCKED kaydı yazılmaz.
             return {"status": "blocked", "reason": "already_open", "symbol": symbol}
